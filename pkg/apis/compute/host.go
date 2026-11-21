@@ -787,6 +787,13 @@ type HostIsolatedDeviceNumaStatsInput struct {
 	Model string
 }
 
+// HostDetectBmcConsolesOutput reports whether the BMC exposes Java JNLP, HTML5 and SOL consoles.
+type HostDetectBmcConsolesOutput struct {
+	Jnlp bool `json:"jnlp"`
+	H5   bool `json:"h5"`
+	Sol  bool `json:"sol"`
+}
+
 type GuestUploadContainerStatusResponse struct {
 	Error string `json:"error"`
 	OK    bool   `json:"ok"`
