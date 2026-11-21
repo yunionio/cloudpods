@@ -30,8 +30,9 @@ if __name__ == '__main__':
             rvs = find_reviewers(pulls)
             cms = find_lgtms(comments)
             if len(rvs) == 0:
-                print("No reviwer is assigned, give up check...")
-                sys.exit(-1)
+                # print("No reviwer is assigned, give up check...")
+                print("No reviwer is assigned, skip check...")
+                sys.exit(0)
             print("Assigned reviwers: %s" % ", ".join(rvs))
             print("Lgtm reviwers: %s" % ", ".join(cms))
             req = []

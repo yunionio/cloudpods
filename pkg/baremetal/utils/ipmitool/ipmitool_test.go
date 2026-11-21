@@ -460,3 +460,33 @@ func TestIsUsableLanConfig(t *testing.T) {
 		})
 	}
 }
+
+type solIPMIExecutor struct {
+	lines []string
+	err   error
+	args  []string
+}
+
+func (s *solIPMIExecutor) GetMode() string { return "fake-sol" }
+
+func (s *solIPMIExecutor) ExecuteCommand(args ...string) ([]string, error) {
+	s.args = append([]string{}, args...)
+	return s.lines, s.err
+}
+
+func TestSupportsSOL(t *testing.T) {
+	ok := &solIPMIExecutor{lines: []string{"Enabled : false", "Force Encryption : false"}}
+	if !SupportsSOL(ok) {
+		t.Fatal("SupportsSOL() = false, want true when sol info succeeds")
+	}
+	if got := strings.Join(ok.args, " "); got != "sol info" {
+		t.Fatalf("args = %q, want sol info", got)
+	}
+
+	if SupportsSOL(&solIPMIExecutor{err: fmt.Errorf("Invalid command")}) {
+		t.Fatal("SupportsSOL() = true, want false on command error")
+	}
+	if SupportsSOL(nil) {
+		t.Fatal("SupportsSOL(nil) = true, want false")
+	}
+}
