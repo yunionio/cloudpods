@@ -24,6 +24,8 @@ import (
 	"yunion.io/x/pkg/util/httputils"
 
 	"yunion.io/x/onecloud/pkg/appsrv"
+	"yunion.io/x/onecloud/pkg/baremetal/console/hp"
+	_ "yunion.io/x/onecloud/pkg/baremetal/console/loader"
 	o "yunion.io/x/onecloud/pkg/baremetal/options"
 	"yunion.io/x/onecloud/pkg/baremetal/pxe"
 	"yunion.io/x/onecloud/pkg/cloudcommon/agent"
@@ -144,16 +146,32 @@ func (agent *SBaremetalAgent) StartService() error {
 
 	agent.startPXEServices(manager)
 	agent.startFileServer()
+	agent.configureHTML5Proxy()
 
 	agent.DoOnline(agent.GetAdminSession())
 	return nil
 }
 
 func (agent *SBaremetalAgent) StopService() error {
+	hp.CloseHTML5Proxies()
 	if agent.Manager != nil {
 		agent.Manager.Stop()
 	}
 	return nil
+}
+
+func (agent *SBaremetalAgent) configureHTML5Proxy() {
+	host := ""
+	ip, err := agent.GetAccessIP()
+	if err != nil {
+		log.Warningf("ilo html5 proxy access address: %v", err)
+	} else if ip != nil {
+		host = ip.String()
+	}
+	hp.SetHTML5Public(host, o.Options.SslCertfile, o.Options.SslKeyfile,
+		o.Options.Html5ConsoleProxyPortStart, o.Options.Html5ConsoleProxyPortEnd)
+	log.Infof("ilo html5 proxy advertise %s ports %d-%d", host,
+		o.Options.Html5ConsoleProxyPortStart, o.Options.Html5ConsoleProxyPortEnd)
 }
 
 func (agent *SBaremetalAgent) GetManager() *SBaremetalManager {
