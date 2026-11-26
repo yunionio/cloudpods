@@ -271,6 +271,11 @@ func (s *sPodGuestInstance) CleanGuest(ctx context.Context, params interface{}) 
 			return nil, errors.Wrapf(err, "RemovePod with cri_id %q", criId)
 		}
 	}
+	// Unmount container shm tmpfs before mv/rm home dir, otherwise mount points
+	// leak into recycle_bin and stay busy forever.
+	if err := unmountAllContainerShm(s.HomeDir()); err != nil {
+		log.Warningf("unmount all container shm of %s before delete: %v", s.GetId(), err)
+	}
 	return nil, DeleteHomeDir(s)
 }
 
@@ -1398,6 +1403,8 @@ func (s *sPodGuestInstance) StartContainer(ctx context.Context, userCred mcclien
 	}
 	if !hasCtr || needRecreate {
 		log.Infof("recreate container %s before starting. hasCtr: %v, needRecreate: %v", ctrId, hasCtr, needRecreate)
+		// Keep last-run logs as *.previous before CRI recreates the same LogPath.
+		archiveContainerLogForPrevious(filepath.Join(s.getPodLogDir(), s.getContainerLogPath(ctrId)))
 		// delete and recreate the container before starting
 		if hasCtr {
 			if _, err := s.DeleteContainer(ctx, userCred, ctrId); err != nil {
@@ -1575,47 +1582,58 @@ func (s *sPodGuestInstance) StopAll(ctx context.Context) error {
 
 func (s *sPodGuestInstance) StopContainer(ctx context.Context, userCred mcclient.TokenCredential, ctrId string, input *hostapi.ContainerStopInput) (jsonutils.JSONObject, error) {
 	criId, err := s.getContainerCRIId(ctrId)
-	if err != nil {
-		if errors.Cause(err) == errors.ErrNotFound {
-			// cri id not found, should already stopped
-			return nil, nil
-		}
+	criNotFound := err != nil && errors.Cause(err) == errors.ErrNotFound
+	if err != nil && !criNotFound {
 		return nil, errors.Wrap(err, "get container cri id")
 	}
+
 	var timeout int64 = 0
-
-	s.expectedStatus.SetContainerStatus(criId, ctrId, computeapi.CONTAINER_STATUS_EXITED)
-
 	if input.Timeout != 0 {
 		timeout = input.Timeout
 	}
-	shmSizeMB := input.ShmSizeMB
 
-	if shmSizeMB > 64 {
-		name := input.ContainerName
-		if name == "" {
-			return nil, errors.Wrapf(errors.ErrNotFound, "not found container_name from input: %s", jsonutils.Marshal(input))
-		}
-		if err := s.unmountDevShm(name); err != nil {
-			return nil, errors.Wrapf(err, "unmount shm %s", name)
-		}
-	}
-	if err := s.getCRI().StopContainer(ctx, criId, timeout, true, input.Force); err != nil {
-		if !IsContainerNotFoundError(err) {
-			return nil, errors.Wrap(err, "CRI.StopContainer")
-		} else {
+	if !criNotFound {
+		s.expectedStatus.SetContainerStatus(criId, ctrId, computeapi.CONTAINER_STATUS_EXITED)
+		if err := s.getCRI().StopContainer(ctx, criId, timeout, true, input.Force); err != nil {
+			if !IsContainerNotFoundError(err) {
+				return nil, errors.Wrap(err, "CRI.StopContainer")
+			}
 			log.Warningf("CRI.StopContainer %s not found", criId)
 		}
+		if input.Force {
+			// FIXME: Sleep 2s 等待 pleg.PodLifecycleEventGenerator 刷新
+			// 后期可以添加主动通知刷新
+			time.Sleep(2 * time.Second)
+		}
+		if err := s.startStat.RemoveContainerFile(ctrId); err != nil {
+			return nil, errors.Wrap(err, "startStat.RemoveContainerFile")
+		}
 	}
-	if input.Force {
-		// FIXME: Sleep 2s 等待 pleg.PodLifecycleEventGenerator 刷新
-		// 后期可以添加主动通知刷新
-		time.Sleep(2 * time.Second)
-	}
-	if err := s.startStat.RemoveContainerFile(ctrId); err != nil {
-		return nil, errors.Wrap(err, "startStat.RemoveContainerFile")
+
+	// Unmount after CRI stop to reduce "target is busy". Also run when CRI id
+	// is already gone so leftover host tmpfs does not leak into recycle_bin.
+	if err := s.unmountContainerShm(input); err != nil {
+		return nil, err
 	}
 	return nil, nil
+}
+
+func (s *sPodGuestInstance) unmountContainerShm(input *hostapi.ContainerStopInput) error {
+	if input.ShmSizeMB <= 64 {
+		return nil
+	}
+	name := input.ContainerName
+	if name != "" {
+		if err := s.unmountDevShm(name); err != nil {
+			return errors.Wrapf(err, "unmount shm %s", name)
+		}
+		return nil
+	}
+	// Name missing: fall back to scanning the whole shm directory.
+	if err := unmountAllContainerShm(s.HomeDir()); err != nil {
+		return errors.Wrap(err, "unmount all container shm")
+	}
+	return nil
 }
 
 func (s *sPodGuestInstance) GetCRIId() string {
@@ -3030,12 +3048,8 @@ func (s *sPodGuestInstance) mountDevShm(input *hostapi.ContainerCreateInput, mb 
 
 func (s *sPodGuestInstance) unmountDevShm(containerName string) error {
 	shmPath := s.getContainerShmDir(containerName)
-	if err := procutils.NewRemoteCommandAsFarAsPossible("mountpoint", shmPath).Run(); err != nil {
-		return nil
-	}
-	out, err := procutils.NewRemoteCommandAsFarAsPossible("umount", shmPath).Output()
-	if err != nil {
-		return errors.Wrapf(err, "mount tmpfs %s: %s", shmPath, out)
+	if err := mountutils.Unmount(shmPath, true); err != nil {
+		return errors.Wrapf(err, "unmount tmpfs %s", shmPath)
 	}
 	return nil
 }
@@ -3358,6 +3372,20 @@ func (s *sPodGuestInstance) ReadLogs(ctx context.Context, userCred mcclient.Toke
 	// even if we then block waiting for log output from the container.
 	if _, err := stdout.Write([]byte{}); err != nil {
 		return err
+	}
+	if input.Previous {
+		// Previous-run logs are archived locally; do not depend on current CRI status.
+		prevInput := *input
+		prevInput.Follow = false
+		logPath := getContainerPreviousLogPath(filepath.Join(s.getPodLogDir(), s.getContainerLogPath(ctrId)))
+		if _, err := os.Stat(logPath); err != nil {
+			if os.IsNotExist(err) {
+				return errors.Wrap(errors.ErrNotFound, "previous logs are unavailable")
+			}
+			return errors.Wrapf(err, "stat previous log %s", logPath)
+		}
+		opts := logs.NewLogOptions(&prevInput, time.Now())
+		return logs.ReadLogs(ctx, logPath, "", opts, s.getCRI().GetRuntimeClient(), stdout, stderr)
 	}
 	ctrCriId, err := s.getContainerCRIId(ctrId)
 	if err != nil {
