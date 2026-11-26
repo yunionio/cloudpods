@@ -170,6 +170,43 @@ func cleanupRotatedLogs(dir, base string, maxFiles int) {
 	}
 }
 
+const containerLogPreviousSuffix = ".previous"
+
+// getContainerPreviousLogPath returns the archived previous-run log path for a container log file.
+func getContainerPreviousLogPath(logPath string) string {
+	return logPath + containerLogPreviousSuffix
+}
+
+// archiveContainerLogForPrevious renames the current container log to *.previous so the next
+// CreateContainer starts a fresh log file, while previous=true can still read the last run.
+// Size-rotated siblings (*.1, *.2, ...) of the old run are removed. Failures are logged only.
+func archiveContainerLogForPrevious(logPath string) {
+	if logPath == "" {
+		return
+	}
+	info, err := os.Stat(logPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Warningf("stat container log %s before archive: %v", logPath, err)
+		}
+		return
+	}
+	if !info.Mode().IsRegular() {
+		return
+	}
+	prevPath := getContainerPreviousLogPath(logPath)
+	if err := os.Remove(prevPath); err != nil && !os.IsNotExist(err) {
+		log.Warningf("remove old previous container log %s: %v", prevPath, err)
+	}
+	if err := os.Rename(logPath, prevPath); err != nil {
+		log.Warningf("archive container log %s -> %s: %v", logPath, prevPath, err)
+		return
+	}
+	log.Infof("archived container log %s -> %s", logPath, prevPath)
+	// Drop size-rotated leftovers of the previous run; they are not part of the previous archive.
+	cleanupRotatedLogs(filepath.Dir(logPath), filepath.Base(logPath), 1)
+}
+
 // StartContainerLogRotateLoop starts a goroutine that periodically runs container log rotation
 // when options are enabled. Call from guestman after manager and host are ready.
 func StartContainerLogRotateLoop(manager *SGuestManager) {
