@@ -132,6 +132,9 @@ func (m WebConsoleManager) DoContainerLog(s *mcclient.ClientSession, data jsonut
 		if opt.Follow {
 			args = append(args, "-f")
 		}
+		if opt.Previous {
+			args = append(args, "--previous")
+		}
 		args = append(args, containerId)
 		return args
 	})
