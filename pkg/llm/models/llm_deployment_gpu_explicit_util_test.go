@@ -108,6 +108,42 @@ func TestBuildDeploymentResolvedGpuMemoryLLMSpecSkipsExplicitSkuArg(t *testing.T
 	}
 }
 
+func TestBuildDeploymentResolvedGpuMemoryLLMSpecSkipsOmniImageCategory(t *testing.T) {
+	auto := true
+	util := 0.5
+	deploy := &SLLMDeployment{
+		AutoGpuMemoryUtilization: &auto,
+		GpuMemoryUtilization:     &util,
+	}
+	sku := &SLLMSku{
+		LLMType:    string(api.LLM_CONTAINER_VLLM),
+		Categories: []string{api.LLM_MODEL_CATEGORY_IMAGE},
+	}
+	spec, err := BuildDeploymentResolvedGpuMemoryLLMSpec(context.Background(), nil, deploy, sku)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if spec != nil {
+		t.Fatalf("expected nil omni image GPU memory LLMSpec, got %#v", spec)
+	}
+}
+
+func TestBuildDeploymentResolvedGpuMemoryLLMSpecSkipsExplicitTtsStageOverrides(t *testing.T) {
+	deploy := &SLLMDeployment{}
+	sku := &SLLMSku{
+		LLMType:           string(api.LLM_CONTAINER_VLLM),
+		Categories:        []string{api.LLM_MODEL_CATEGORY_TEXT_TO_SPEECH},
+		BackendParameters: []string{`--stage-overrides={"0":{"gpu_memory_utilization":0.2}}`},
+	}
+	spec, err := BuildDeploymentResolvedGpuMemoryLLMSpec(context.Background(), nil, deploy, sku)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if spec != nil {
+		t.Fatalf("expected nil when SKU already sets stage-overrides, got %#v", spec)
+	}
+}
+
 func TestApplyResolvedGpuMemoryLLMSpecStripsStaleAutoArg(t *testing.T) {
 	current := &api.LLMSpec{
 		Vllm: &api.LLMSpecVllm{
