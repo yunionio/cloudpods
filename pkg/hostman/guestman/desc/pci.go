@@ -96,6 +96,23 @@ func (d *PCIDevice) MultiFunction() string {
 	}
 }
 
+func OptionsInterfaceMapToString(options map[string]interface{}) string {
+	var cmd string
+	for key, value := range options {
+		switch v := value.(type) {
+		case string:
+			if v != "" {
+				cmd += fmt.Sprintf(",%s=%s", key, v)
+			} else {
+				cmd += fmt.Sprintf(",%s", key)
+			}
+		default:
+			cmd += fmt.Sprintf(",%s=%v", key, v)
+		}
+	}
+	return cmd
+}
+
 func OptionsToString(options map[string]string) string {
 	var cmd string
 	for key, value := range options {
@@ -156,7 +173,7 @@ type SCSIDevice struct {
 	Id           string
 	DevType      string
 	ControllerId string
-	Options      map[string]string `json:",omitempty"`
+	Options      map[string]interface{} `json:",omitempty"`
 }
 
 type IDEAddr struct {
