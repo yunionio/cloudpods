@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -32,7 +33,30 @@ const (
 	defaultGpuMemoryUtilization = 0.9
 
 	sglangAutoGpuMemoryMetadataReserveMB = 512
+
+	// Omni TTS (qwen3_tts) two-stage shared-GPU auto stage-overrides.
+	ttsStageOverridesLargeGpuMB   = 24 * 1024
+	ttsStageOverridesSmallGpuMB   = 12 * 1024
+	ttsStageOverridesTotalUtilCap = 0.90
+	ttsStageOverridesUtilFloor    = 0.15
+	ttsStageOverridesUtilCeil     = 0.50
+	ttsStageOverridesWeightFrac0  = 0.65
+	ttsStageOverridesWeightFrac1  = 0.35
+	ttsStageOverridesKvFloorUtil  = 0.05
+	ttsStageOverridesRemainFrac0  = 0.70
+	ttsStageOverridesRemainFrac1  = 0.30
+	// Observed on ~8.5GiB: max_model_len=4096 needs ~450 MiB KV for the talker.
+	ttsStageOverridesKvMiBPer4kTok = 450.0
+	ttsStageOverridesDefaultMaxLen = 4096
+	ttsStageOverridesMinMaxLen     = 1024
+	ttsStageOverridesMaxLenAlign   = 256
 )
+
+var omniStageConfigRuntimeArgKeys = []string{
+	"stage-overrides",
+	"stage-configs-path",
+	"deploy-config",
+}
 
 func boolPtrValue(v *bool) bool {
 	return v != nil && *v
@@ -667,8 +691,180 @@ func formatGpuMemoryUtilization(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
+// skuHasExplicitOmniStageConfig reports whether the SKU already sets a
+// vLLM-Omni stage wiring flag (stage-overrides / stage-configs-path / deploy-config).
+func skuHasExplicitOmniStageConfig(sku *SLLMSku) bool {
+	return runtimeHasExplicitArg(sku, omniStageConfigRuntimeArgKeys)
+}
+
+type ttsStageOverride struct {
+	GpuMemoryUtilization float64 `json:"gpu_memory_utilization"`
+	MaxModelLen          int     `json:"max_model_len,omitempty"`
+	MaxNumBatchedTokens  int     `json:"max_num_batched_tokens,omitempty"`
+	MaxNumSeqs           int     `json:"max_num_seqs,omitempty"`
+}
+
+func clampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func roundUtil2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func alignDownMaxModelLen(v int) int {
+	if v < ttsStageOverridesMinMaxLen {
+		return ttsStageOverridesMinMaxLen
+	}
+	if v > ttsStageOverridesDefaultMaxLen {
+		return ttsStageOverridesDefaultMaxLen
+	}
+	aligned := v - (v % ttsStageOverridesMaxLenAlign)
+	if aligned < ttsStageOverridesMinMaxLen {
+		return ttsStageOverridesMinMaxLen
+	}
+	return aligned
+}
+
+// buildTtsStageOverridesJSON derives per-stage budgets for a 2-stage TTS
+// pipeline that shares one physical GPU. Large cards (>=24GiB) keep the
+// image YAML defaults (ok=false).
+func buildTtsStageOverridesJSON(gpuMemoryMB, weightMB int64) (string, bool) {
+	if gpuMemoryMB <= 0 || gpuMemoryMB >= ttsStageOverridesLargeGpuMB {
+		return "", false
+	}
+	if weightMB < 0 {
+		weightMB = 0
+	}
+	gpu := float64(gpuMemoryMB)
+	weight := float64(weightMB)
+
+	minU0 := weight*ttsStageOverridesWeightFrac0/gpu + ttsStageOverridesKvFloorUtil
+	minU1 := weight*ttsStageOverridesWeightFrac1/gpu + ttsStageOverridesKvFloorUtil
+	remain := ttsStageOverridesTotalUtilCap - minU0 - minU1
+	u0 := minU0
+	u1 := minU1
+	if remain > 0 {
+		u0 += remain * ttsStageOverridesRemainFrac0
+		u1 += remain * ttsStageOverridesRemainFrac1
+	}
+	u0 = roundUtil2(clampFloat(u0, ttsStageOverridesUtilFloor, ttsStageOverridesUtilCeil))
+	u1 = roundUtil2(clampFloat(u1, ttsStageOverridesUtilFloor, ttsStageOverridesUtilCeil))
+	if sum := u0 + u1; sum > ttsStageOverridesTotalUtilCap && sum > 0 {
+		scale := ttsStageOverridesTotalUtilCap / sum
+		u0 = roundUtil2(clampFloat(u0*scale, ttsStageOverridesUtilFloor, ttsStageOverridesUtilCeil))
+		u1 = roundUtil2(clampFloat(u1*scale, ttsStageOverridesUtilFloor, ttsStageOverridesUtilCeil))
+		if u0+u1 > ttsStageOverridesTotalUtilCap {
+			u1 = roundUtil2(ttsStageOverridesTotalUtilCap - u0)
+			if u1 < ttsStageOverridesUtilFloor {
+				u1 = ttsStageOverridesUtilFloor
+			}
+		}
+	}
+
+	kvBudgetMB := gpu*u0 - weight*ttsStageOverridesWeightFrac0
+	maxLen0 := ttsStageOverridesDefaultMaxLen
+	if kvBudgetMB > 0 {
+		maxLen0 = int(kvBudgetMB / (ttsStageOverridesKvMiBPer4kTok / float64(ttsStageOverridesDefaultMaxLen)))
+	} else {
+		maxLen0 = ttsStageOverridesMinMaxLen
+	}
+	maxLen0 = alignDownMaxModelLen(maxLen0)
+
+	maxNumSeqs := 8
+	if gpuMemoryMB < ttsStageOverridesSmallGpuMB {
+		maxNumSeqs = 4
+	}
+
+	payload := map[string]ttsStageOverride{
+		"0": {
+			GpuMemoryUtilization: u0,
+			MaxModelLen:          maxLen0,
+			MaxNumBatchedTokens:  maxLen0,
+			MaxNumSeqs:           maxNumSeqs,
+		},
+		"1": {
+			GpuMemoryUtilization: u1,
+			MaxModelLen:          ttsStageOverridesDefaultMaxLen,
+			MaxNumSeqs:           maxNumSeqs,
+		},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+func buildTtsStageOverridesLLMSpec(overridesJSON string) *api.LLMSpec {
+	if overridesJSON == "" {
+		return nil
+	}
+	return &api.LLMSpec{
+		Vllm: &api.LLMSpecVllm{
+			CustomizedArgs: []*api.VllmCustomizedArg{
+				{Key: "stage-overrides", Value: overridesJSON},
+			},
+		},
+	}
+}
+
+func resolveSkuGpuMemoryMB(ctx context.Context, userCred mcclient.TokenCredential, sku *SLLMSku) (int64, error) {
+	if skuDevicesHaveHami(sku) {
+		return resolveHamiAllocatedMemoryMB(sku)
+	}
+	return minGpuMemoryMB(ctx, userCred, sku.Devices)
+}
+
+func buildDeploymentOmniTtsStageOverridesLLMSpec(ctx context.Context, userCred mcclient.TokenCredential, deploy *SLLMDeployment, sku *SLLMSku) (*api.LLMSpec, error) {
+	if deploy == nil || sku == nil {
+		return nil, nil
+	}
+	if api.LLMContainerType(sku.LLMType) != api.LLM_CONTAINER_VLLM {
+		log.Infof("skip TTS stage-overrides: deploy=%s sku=%s llmType=%s not vllm", deploy.Id, sku.Id, sku.LLMType)
+		return nil, nil
+	}
+	if !api.HasLLMModelCategory(sku.Categories, api.LLM_MODEL_CATEGORY_TEXT_TO_SPEECH) {
+		return nil, nil
+	}
+	if skuHasExplicitOmniStageConfig(sku) {
+		log.Infof("skip TTS stage-overrides: sku=%s already has explicit stage config", sku.Id)
+		return nil, nil
+	}
+	gpuMemoryMB, err := resolveSkuGpuMemoryMB(ctx, userCred, sku)
+	if err != nil {
+		return nil, err
+	}
+	weightMB := int64(sku.EstimateModelVramMb())
+	overridesJSON, ok := buildTtsStageOverridesJSON(gpuMemoryMB, weightMB)
+	if !ok {
+		log.Infof("skip TTS stage-overrides: deploy=%s sku=%s gpuMemoryMB=%d weightMB=%d (YAML defaults ok)",
+			deploy.Id, sku.Id, gpuMemoryMB, weightMB)
+		return nil, nil
+	}
+	log.Infof("auto TTS stage-overrides: deploy=%s sku=%s gpuMemoryMB=%d weightMB=%d overrides=%s",
+		deploy.Id, sku.Id, gpuMemoryMB, weightMB, overridesJSON)
+	return buildTtsStageOverridesLLMSpec(overridesJSON), nil
+}
+
 func BuildDeploymentResolvedGpuMemoryLLMSpec(ctx context.Context, userCred mcclient.TokenCredential, deploy *SLLMDeployment, sku *SLLMSku) (*api.LLMSpec, error) {
 	if deploy == nil || sku == nil {
+		return nil, nil
+	}
+	// Omni multi-stage pipelines reject global --gpu-memory-utilization /
+	// --max-model-len. Image keeps YAML defaults; TTS may get auto
+	// --stage-overrides sized to the attached GPU.
+	if api.IsLLMOmniCategory(sku.Categories) {
+		if api.HasLLMModelCategory(sku.Categories, api.LLM_MODEL_CATEGORY_TEXT_TO_SPEECH) {
+			return buildDeploymentOmniTtsStageOverridesLLMSpec(ctx, userCred, deploy, sku)
+		}
+		log.Infof("skip gpu_memory_utilization LLMSpec: deploy=%s sku=%s is omni image category", deploy.Id, sku.Id)
 		return nil, nil
 	}
 	if deploy.GpuMemoryUtilization != nil {
@@ -693,18 +889,12 @@ func BuildDeploymentResolvedGpuMemoryLLMSpec(ctx context.Context, userCred mccli
 	if err != nil {
 		return nil, err
 	}
-	isHami := skuDevicesHaveHami(sku)
-	var gpuMemoryMB int64
-	if isHami {
-		gpuMemoryMB, err = resolveHamiAllocatedMemoryMB(sku)
-	} else {
-		gpuMemoryMB, err = minGpuMemoryMB(ctx, userCred, sku.Devices)
-	}
+	gpuMemoryMB, err := resolveSkuGpuMemoryMB(ctx, userCred, sku)
 	if err != nil {
 		return nil, err
 	}
 	log.Infof("auto gpu_memory_utilization resolve: deploy=%s sku=%s/%s llmType=%s hami=%v requiredModelVramMB=%d (no KV) gpuMemoryMB=%d tensorParallelSize=%d",
-		deploy.Id, sku.Id, sku.Name, sku.LLMType, isHami, requiredVramMB, gpuMemoryMB, tensorParallelSize)
+		deploy.Id, sku.Id, sku.Name, sku.LLMType, skuDevicesHaveHami(sku), requiredVramMB, gpuMemoryMB, tensorParallelSize)
 	utilization, err := calculateDeploymentAutoGpuMemoryUtilization(sku, requiredVramMB, gpuMemoryMB, tensorParallelSize)
 	if err != nil {
 		return nil, err
@@ -866,6 +1056,18 @@ func RefreshLLMGpuMemorySpecFromDeployment(ctx context.Context, userCred mcclien
 		return err
 	}
 	next := applyResolvedGpuMemoryLLMSpec(llm.LLMSpec, resolved, sku.LLMType)
+	// Omni skips auto GMU/max-model-len; also drop a stale max-model-len left by
+	// older auto injection so restart does not re-emit a global stage flag.
+	if api.IsLLMOmniCategory(sku.Categories) {
+		if next == nil {
+			next = cloneLLMSpec(llm.LLMSpec)
+		}
+		stripLLMSpecCustomizedArg(next, sku.LLMType, "max-model-len")
+		stripLLMSpecCustomizedArg(next, sku.LLMType, "gpu-memory-utilization")
+		if next != nil && next.IsZero() {
+			next = nil
+		}
+	}
 	_, err = db.Update(llm, func() error {
 		llm.LLMSpec = next
 		return nil
