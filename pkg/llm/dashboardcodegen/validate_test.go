@@ -93,6 +93,39 @@ func TestNormalizeAllowlist(t *testing.T) {
 	if _, _, err := NormalizeAllowlist([]string{"GET /v1/usages"}); err == nil {
 		t.Fatal("expected legacy /v1/usages blocked")
 	}
+	if _, _, err := NormalizeAllowlist([]string{"GET /v1/compute-scope-resources"}); err != nil {
+		t.Fatalf("scope-resources should be allowed: %v", err)
+	}
+}
+
+func TestValidateSourceScopeResourcesOK(t *testing.T) {
+	src := `
+function mount(root, ctx) {
+  const host = document.createElement('div');
+  host.style.width = '100%';
+  host.style.minHeight = '140px';
+  root.appendChild(host);
+  ctx.request('GET', '/v1/compute-scope-resources', {}).then(function (rows) {
+    rows = rows || [];
+    var map = {};
+    rows.forEach(function (r) {
+      if (r.resource !== 'servers') return;
+      var name = r.tenant || r.tenant_id || r.domain || r.domain_id || '-';
+      map[name] = (map[name] || 0) + (Number(r.res_count) || 0);
+    });
+    var categories = Object.keys(map);
+    var values = categories.map(function (k) { return map[k]; });
+    if (ctx.utils && typeof ctx.utils.renderChart === 'function') {
+      ctx.utils.renderChart(host, { type: 'bar', categories: categories, series: [{ name: '虚拟机', data: values }] });
+    }
+  }).catch(function (err) {
+    host.textContent = String(err);
+  });
+}
+`
+	if _, err := ValidateSource(src, nil); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestExportMountAccepted(t *testing.T) {

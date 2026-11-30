@@ -58,7 +58,7 @@ var (
 	}
 
 	// DefaultAllowlistPrefixes: only GET under these path prefixes may be requested via ctx.request.
-	// Align with dashboard overview widgets (fetchDashboardUsage / Quota / alerts).
+	// Align with dashboard overview widgets (fetchDashboardUsage / Quota / alerts / scope-resources).
 	DefaultAllowlistPrefixes = []string{
 		"/v2/rpc/usages/",
 		"/v2/rpc/quotas",
@@ -80,6 +80,14 @@ var (
 		"/v1/suggestsysalerts",
 		"/v1/notices",
 		"/v1/bill_balances",
+		// per-service scope resource counts (domain/project distribution)
+		"/v1/compute-scope-resources",
+		"/v1/image-scope-resources",
+		"/v1/notify-scope-resources",
+		"/v1/cloudid-scope-resources",
+		"/v1/yunionconf-scope-resources",
+		"/v1/scheduledtask-scope-resources",
+		"/v1/aiproxy-scope-resources",
 	}
 
 	blockedPathPrefixes = []string{
