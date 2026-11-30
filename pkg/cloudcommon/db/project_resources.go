@@ -35,7 +35,7 @@ func AddScopeResourceCountHandler(prefix string, app *appsrv.Application) {
 }
 
 func getAllScopeResourceCountsHandler(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	cnt, err := getAllScopeResourceCounts()
+	cnt, err := getAllScopeResourceCounts(ctx)
 	if err != nil {
 		httperrors.GeneralServerError(ctx, w, err)
 		return
@@ -43,7 +43,7 @@ func getAllScopeResourceCountsHandler(ctx context.Context, w http.ResponseWriter
 	appsrv.SendJSON(w, jsonutils.Marshal(cnt))
 }
 
-func getAllScopeResourceCounts() (map[string][]SScopeResourceCount, error) {
+func getAllScopeResourceCounts(ctx context.Context) (map[string][]SScopeResourceCount, error) {
 	ret := make(map[string][]SScopeResourceCount)
 	for _, manager := range globalTables {
 		if cntMan, ok := manager.(IResourceCountManager); ok {
@@ -54,14 +54,61 @@ func getAllScopeResourceCounts() (map[string][]SScopeResourceCount, error) {
 			ret[cntMan.KeywordPlural()] = resCnt
 		}
 	}
+	enrichScopeResourceNames(ctx, ret)
 	return ret, nil
 }
 
 type SScopeResourceCount struct {
 	TenantId string `json:"tenant_id"`
+	Tenant   string `json:"tenant"`
 	DomainId string `json:"domain_id"`
+	Domain   string `json:"domain"`
 	OwnerId  string `json:"owner_id"`
 	ResCount int    `json:"res_count"`
+}
+
+// enrichScopeResourceNames fills project/domain names from tenant cache.
+func enrichScopeResourceNames(ctx context.Context, cnt map[string][]SScopeResourceCount) {
+	if DefaultProjectsFetcher == nil {
+		return
+	}
+	tenantIds := make([]string, 0)
+	domainIds := make([]string, 0)
+	for _, list := range cnt {
+		for i := range list {
+			if len(list[i].TenantId) > 0 {
+				tenantIds = append(tenantIds, list[i].TenantId)
+			}
+			if len(list[i].DomainId) > 0 {
+				domainIds = append(domainIds, list[i].DomainId)
+			}
+		}
+	}
+	var tenants, domains map[string]STenant
+	if len(tenantIds) > 0 {
+		tenants = DefaultProjectsFetcher(ctx, tenantIds, false)
+	}
+	if len(domainIds) > 0 {
+		domains = DefaultProjectsFetcher(ctx, domainIds, true)
+	}
+	for res, list := range cnt {
+		for i := range list {
+			if len(list[i].TenantId) > 0 && tenants != nil {
+				if proj, ok := tenants[list[i].TenantId]; ok {
+					list[i].Tenant = proj.Name
+					if len(list[i].Domain) == 0 {
+						list[i].Domain = proj.Domain
+					}
+				}
+			}
+			if len(list[i].DomainId) > 0 && domains != nil {
+				if domain, ok := domains[list[i].DomainId]; ok {
+					list[i].Domain = domain.Name
+				}
+			}
+		}
+		cnt[res] = list
+	}
 }
 
 type IResourceCountManager interface {
