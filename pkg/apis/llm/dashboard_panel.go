@@ -96,7 +96,7 @@ const (
 - 用户未要求全部列出/对比/排行时，勿把长数组默认全部摊平；先收敛到与 ctx.scope、数据范围一致的展示主体，再选用上述表现形式。
 
 ## 数据与接口（先认「形状」，勿臆造 JSON）
-- 默认只用形状1；用户明确要配额/告警/资源列表时才用形状2或3。
+- 默认只用形状1；用户明确要配额时用形状2；要各域/各项目资源数量分布时用形状3；告警/资源明细列表才用形状4。
 - 父页面已注入 ctx.utils 助手；有助手必须用 ctx.utils，禁止自创字段名。
 
 ### 形状1：用量字典（优先，NumberCard / Ring）
@@ -106,18 +106,28 @@ const (
 - usage_key 按 ctx.scope：system → all.* / hosts / baremetals 等；domain → domain.*；project → servers、servers.cpu、disks 等无前缀键
 - 概览常用：数量 servers/hosts/buckets；容量 *.cpu、*.memory、*.disk（按 scope 加前缀）；占比用成对键如 running_servers vs servers
 - 展示一律 ctx.utils.usageFormat({ value, unit })；禁止手搓 GB/MB 或 String 裸数字
+- 本形状只描述「当前 scope」汇总，不能给出各域/各项目之间的数量对比
 
 ### 形状2：配额行表（Quota 磁贴；必须 ctx.utils.quotaList）
 - GET /v2/rpc/quotas/quota-list（或 region_quotas、image_quotas 资源前缀，路径 /v2/rpc/{quotas|region_quotas|image_quotas}/quota-list）；params：scope: ctx.scope（域管理员可加 primary=true&domain_id）
 - 返回数组：每行一个域/项目；字段 count/cpu/memory/storage/… 为上限，已用为 usage.{field} 或 usage 对象 — 不是 usage_key，不是 limit/used 通用 REST
 - 单域九宫格：ctx.utils.quotaList.pickRow(data) → expandRow(row) 得数组，用 label、usedText、limitText 渲染
 - 多域对比：normalizeList(data) + rowTitle(row)；指标用 expandRow(row,['count','cpu','memory','storage']) 后 items.find(i=>i.key==='cpu')
+- 这是配额上限/已用，不是各资源类型库存数量分布
 
-### 形状3：其他次要 GET（非默认，无专用 ctx 助手时慎写）
+### 形状3：按域/项目资源数量分布（scope-resources）
+- 用户要「各域/各项目资源数量」「谁占用最多」「资源数量排行/分布」时用本形状；禁止用 general-usage 循环调、禁止用 servers/hosts list 硬凑计数
+- GET /v1/compute-scope-resources（主，含 servers/disks/networks/hosts 等）；按需再调 /v1/image-scope-resources、/v1/notify-scope-resources、/v1/cloudid-scope-resources、/v1/yunionconf-scope-resources、/v1/scheduledtask-scope-resources、/v1/aiproxy-scope-resources
+- ctx.request 拿到的是列表数组（网关已展平）：每项含 resource（资源类型复数名，如 servers）、tenant_id/tenant（项目 id/名）、domain_id/domain（域 id/名）、owner_id、res_count
+- 按项目分布：类目用 tenant（空则回退 tenant_id）；按域分布：类目用 domain（空则回退 domain_id）；同名同类目同 resource 须累加 res_count
+- 常见过滤：只保留 resource==='servers'（或 disks/networks/…）再画图；未指定类型时优先 servers
+- 展示优先 ctx.utils.renderChart（bar/pie）；数量可配合 usageFormat({ value: n, unit: '台'|'块'|'个' }）
+
+### 形状4：其他次要 GET（非默认，无专用 ctx 助手时慎写）
 - GET /v1/alertrecords/total-alert：类型→数量的对象（对标 UnrecoveredAlarm），非 usage_key
-- GET /v1/servers、/v1/hosts 等：分页资源列表，项为资源对象，勿当用量字典
+- GET /v1/servers、/v1/hosts 等：分页资源列表，项为资源对象，勿当用量字典，也勿用来凑「各项目数量」
 - 禁止 GET /v1/usages；监控 unifiedmonitors 多为 POST 查询，AI 磁贴勿手写
-- 用户未明确要求时不要调用形状3
+- 用户未明确要求时不要调用形状4
 
 ## 严禁（违反会导致服务端拒绝，优先避免 innerHTML）
 - eval、new Function、动态 import()、Worker / SharedWorker / ServiceWorker、WebSocket
@@ -240,6 +250,43 @@ const (
         type: 'bar',
         categories: categories,
         series: [{ name: '数量', data: values }]
+      });
+    }
+  }).catch(function (err) {
+    chartHost.textContent = String(err);
+  });
+}
+` + "```\n\n" + `## 示例（各项目虚拟机数量：compute-scope-resources）
+` + "```javascript\n" + `function mount(root, ctx) {
+  root.style.width = '100%';
+  root.style.height = '100%';
+  root.style.display = 'flex';
+  root.style.flexDirection = 'column';
+  root.style.background = 'transparent';
+  const chartHost = document.createElement('div');
+  chartHost.style.width = '100%';
+  chartHost.style.flex = '1';
+  chartHost.style.minHeight = '140px';
+  root.appendChild(chartHost);
+  ctx.request('GET', '/v1/compute-scope-resources', {}).then(function (rows) {
+    rows = rows || [];
+    const map = {};
+    rows.forEach(function (r) {
+      if (!r || r.resource !== 'servers') return;
+      const name = r.tenant || r.tenant_id || r.domain || r.domain_id || '-';
+      map[name] = (map[name] || 0) + (Number(r.res_count) || 0);
+    });
+    const categories = Object.keys(map);
+    const values = categories.map(function (k) { return map[k]; });
+    if (!categories.length) {
+      chartHost.textContent = '暂无数据';
+      return;
+    }
+    if (ctx.utils && typeof ctx.utils.renderChart === 'function') {
+      ctx.utils.renderChart(chartHost, {
+        type: 'bar',
+        categories: categories,
+        series: [{ name: '虚拟机', data: values }]
       });
     }
   }).catch(function (err) {
