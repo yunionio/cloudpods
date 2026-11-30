@@ -47,6 +47,55 @@ var protectedVLLMArgKeys = map[string]struct{}{
 	"tensor-parallel-size": {},
 }
 
+// omniIncompatibleGlobalVLLMArgKeys are CLI flags that vLLM-Omni multi-stage
+// pipelines treat as stage-specific. Emitting them globally fails startup
+// (GPUStack parity: do not inject; strip stale SKU/LLMSpec values too).
+func omniIncompatibleGlobalVLLMArgKeys() map[string]struct{} {
+	return map[string]struct{}{
+		"max-model-len":          {},
+		"gpu-memory-utilization": {},
+		"tensor-parallel-size":   {},
+	}
+}
+
+func filterOmniIncompatibleBackendParameters(items []string) []string {
+	blocked := omniIncompatibleGlobalVLLMArgKeys()
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		arg, ok, err := parseBackendParameterArg(item)
+		if err == nil && ok {
+			if _, drop := blocked[arg.Key]; drop {
+				log.Warningf("drop backend parameter %q: incompatible with vLLM-Omni multi-stage serve", item)
+				continue
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func filterOmniIncompatibleVllmCustomizedArgs(args []*api.VllmCustomizedArg) []*api.VllmCustomizedArg {
+	blocked := omniIncompatibleGlobalVLLMArgKeys()
+	if len(args) == 0 {
+		return args
+	}
+	out := make([]*api.VllmCustomizedArg, 0, len(args))
+	for _, arg := range args {
+		if arg == nil {
+			continue
+		}
+		if _, drop := blocked[strings.TrimSpace(arg.Key)]; drop {
+			log.Warningf("drop vllm customized arg %q: incompatible with vLLM-Omni multi-stage serve", arg.Key)
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
 func validateVLLMArgKey(key string) error {
 	if key == "" {
 		return errors.Error("vllm arg key is empty")
@@ -178,18 +227,22 @@ func appendVLLMRuntimeFlags(flags []string, backendParameters []string, effSpec 
 	return appendRuntimeFlags(flags, mergedArgs)
 }
 
-func buildVLLMServeFlagsWithModelExpr(modelExpr string, servedModelNameExpr string, tensorParallelSize int, backendParameters []string, effSpec *api.LLMSpecVllm, extraFlags []string) []string {
+func buildVLLMServeFlagsWithModelExpr(modelExpr string, servedModelNameExpr string, tensorParallelSize int, backendParameters []string, effSpec *api.LLMSpecVllm, extraFlags []string, omitGlobalTensorParallel bool) []string {
 	flags := []string{
 		fmt.Sprintf("--model %s", modelExpr),
 		fmt.Sprintf("--served-model-name %s", servedModelNameExpr),
 		fmt.Sprintf("--port %d", api.LLM_VLLM_DEFAULT_PORT),
-		fmt.Sprintf("--tensor-parallel-size %d", tensorParallelSize),
+	}
+	// Omni multi-stage pipelines reject global --tensor-parallel-size (GPUStack
+	// parity: leave per-stage TP to the bundled deploy YAML).
+	if !omitGlobalTensorParallel {
+		flags = append(flags, fmt.Sprintf("--tensor-parallel-size %d", tensorParallelSize))
 	}
 	flags = append(flags, extraFlags...)
 	return appendVLLMRuntimeFlags(flags, backendParameters, effSpec)
 }
 
-func buildVLLMServeFlags(modelPath string, tensorParallelSize int, backendParameters []string, effSpec *api.LLMSpecVllm, extraFlags []string) []string {
+func buildVLLMServeFlags(modelPath string, tensorParallelSize int, backendParameters []string, effSpec *api.LLMSpecVllm, extraFlags []string, omitGlobalTensorParallel bool) []string {
 	modelQuoted := shellQuoteSingle(modelPath)
 	return buildVLLMServeFlagsWithModelExpr(
 		modelQuoted,
@@ -198,6 +251,7 @@ func buildVLLMServeFlags(modelPath string, tensorParallelSize int, backendParame
 		backendParameters,
 		effSpec,
 		extraFlags,
+		omitGlobalTensorParallel,
 	)
 }
 
@@ -214,12 +268,12 @@ func buildHygonVLLMEnvSourceLines() []string {
 	}
 }
 
-func buildVLLMEntrypointScript(modelPath string, tensorParallelSize int, backendParameters []string, effSpec *api.LLMSpecVllm, hygon bool, extraFlags []string) string {
+func buildVLLMEntrypointScript(modelPath string, tensorParallelSize int, backendParameters []string, effSpec *api.LLMSpecVllm, hygon bool, extraFlags []string, omitGlobalTensorParallel bool) string {
 	modelPath = strings.TrimSpace(modelPath)
 	if modelPath == "" {
 		return "exec sleep infinity"
 	}
-	serveCmd := strings.Join(buildVLLMServeFlags(modelPath, tensorParallelSize, backendParameters, effSpec, extraFlags), " ")
+	serveCmd := strings.Join(buildVLLMServeFlags(modelPath, tensorParallelSize, backendParameters, effSpec, extraFlags, omitGlobalTensorParallel), " ")
 	lines := []string{"set -e"}
 	if hygon {
 		lines = append(lines, buildHygonVLLMEnvSourceLines()...)
@@ -422,6 +476,11 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	if sku != nil {
 		backendParameters = sku.BackendParameters
 	}
+	// Embedding/reranker models need a pooling runner. Inject the category-derived
+	// default in front so an explicit SKU/user parameter overrides it.
+	backendParameters = prependDefaultServingArgs(
+		string(api.LLM_CONTAINER_VLLM), skuBackendVersion(sku), skuCategories(sku), backendParameters,
+	)
 	// The deployment-level pipeline pin overrides SKU backend parameters; it
 	// must land before the topology/command split so both the topology
 	// derivation and the single-node command see it.
@@ -455,7 +514,19 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	thead := models.HasTHeadDevices(llm, sku)
 	kunlunxin := models.HasKunlunxinDevices(llm, sku)
 	mthreads := models.HasMthreadsDevices(llm, sku)
-	startScript := buildVLLMEntrypointScript(modelPath, tensorParallelSize, backendParameters, effSpec, hygon, distFlags)
+	omitGlobalTP := api.IsLLMOmniCategory(skuCategories(sku))
+	if omitGlobalTP {
+		// Drop stage-sensitive globals left on SKU/LLMSpec (including stale
+		// auto max-model-len from older deploys). vLLM-Omni multi-stage
+		// pipelines reject these when they target more than one stage.
+		backendParameters = filterOmniIncompatibleBackendParameters(backendParameters)
+		if effSpec != nil {
+			cp := *effSpec
+			cp.CustomizedArgs = filterOmniIncompatibleVllmCustomizedArgs(cp.CustomizedArgs)
+			effSpec = &cp
+		}
+	}
+	startScript := buildVLLMEntrypointScript(modelPath, tensorParallelSize, backendParameters, effSpec, hygon, distFlags, omitGlobalTP)
 	needsDPEnv := distShape == scheduler.ShapeDPOnly || distShape == scheduler.ShapeNested
 	if llm != nil && llm.IsDistributedMember() {
 		prefix := distributedStartScriptPrefix()
@@ -493,7 +564,9 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	}
 	// Followers run headless and do not expose the OpenAI HTTP API.
 	if hasMountedModels && (llm == nil || !llm.IsDistFollower()) {
-		spec.StartupProbe = newLLMHTTPStartupProbe(api.LLM_VLLM_DEFAULT_PORT, "/v1/models")
+		spec.StartupProbe = newLLMInferenceStartupProbe(
+			api.LLM_VLLM_DEFAULT_PORT, servedModelNameForPath(modelPath), skuCategories(sku),
+		)
 	}
 
 	// GPU Devices
