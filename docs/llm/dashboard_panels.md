@@ -10,7 +10,7 @@
 { "dashboard_panels": { /* 业务字段 */ } }
 ```
 
-前端约定：沙箱 iframe 渲染 `mount(root, ctx)`（只画内容，标题由 `return { title }` 交给父页面）；用量数据对齐 overview 的 `GET /v2/rpc/usages/general-usage`。
+前端约定：沙箱 iframe 渲染 `mount(root, ctx)`（只画内容，标题由父页面编辑）；当前 scope 用量对齐 `GET /v2/rpc/usages/general-usage`；各域/各项目资源数量分布用 `GET /v1/compute-scope-resources`（及 image/notify 等 `*-scope-resources`）。
 
 ---
 
