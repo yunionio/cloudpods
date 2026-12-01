@@ -1,6 +1,7 @@
 package llm_client
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -26,5 +27,35 @@ func TestFormatLLMHTTPErrorUnsupportedModel(t *testing.T) {
 	}
 	if strings.Contains(msg, "\n") {
 		t.Fatalf("error should be single line, got %q", msg)
+	}
+}
+
+func TestDisableThinkingMarshalsVendorToggles(t *testing.T) {
+	off := false
+	req := OpenAIChatRequest{
+		Model:           "deepseek-chat",
+		Messages:        []OpenAIChatMessage{{Role: "user", Content: "hi"}},
+		MaxTokens:       4096,
+		EnableThinking:  &off,
+		Thinking:        &OpenAIThinkingToggle{Type: "disabled"},
+		ReasoningEffort: "none",
+		ChatTemplateKwargs: map[string]interface{}{
+			"enable_thinking": false,
+		},
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{
+		`"enable_thinking":false`,
+		`"thinking":{"type":"disabled"}`,
+		`"reasoning_effort":"none"`,
+		`"chat_template_kwargs"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("expected %s in body, got %s", want, s)
+		}
 	}
 }
