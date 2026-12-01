@@ -57,8 +57,8 @@ var (
 		{"setTimeout string", regexp.MustCompile(`(?i)\bset(?:Timeout|Interval)\s*\(\s*['"]`)},
 	}
 
-	// DefaultAllowlistPrefixes: only GET under these path prefixes may be requested via ctx.request.
-	// Align with dashboard overview widgets (fetchDashboardUsage / Quota / alerts / scope-resources).
+	// DefaultAllowlistPrefixes: GET under these path prefixes may be requested via ctx.request.
+	// Align with dashboard overview widgets (fetchDashboardUsage / Quota / alerts / scope-resources / Top5).
 	DefaultAllowlistPrefixes = []string{
 		"/v2/rpc/usages/",
 		"/v2/rpc/quotas",
@@ -88,6 +88,11 @@ var (
 		"/v1/yunionconf-scope-resources",
 		"/v1/scheduledtask-scope-resources",
 		"/v1/aiproxy-scope-resources",
+	}
+
+	// AllowedPostPaths: POST is otherwise forbidden; Top5 monitor query is the only exception.
+	AllowedPostPaths = []string{
+		"/v1/unifiedmonitors/query",
 	}
 
 	blockedPathPrefixes = []string{
@@ -203,11 +208,23 @@ func ValidateSource(source string, allowlist []string) (*Result, error) {
 }
 
 func defaultAllowlistEntries() []string {
-	out := make([]string, 0, len(DefaultAllowlistPrefixes))
+	out := make([]string, 0, len(DefaultAllowlistPrefixes)+len(AllowedPostPaths))
 	for _, p := range DefaultAllowlistPrefixes {
 		out = append(out, "GET "+p)
 	}
+	for _, p := range AllowedPostPaths {
+		out = append(out, "POST "+p)
+	}
 	return out
+}
+
+func isAllowedPostPath(path string) bool {
+	for _, p := range AllowedPostPaths {
+		if path == p {
+			return true
+		}
+	}
+	return false
 }
 
 // NormalizeAllowlist validates and canonicalizes entries like "GET /v1/usages".
@@ -224,11 +241,17 @@ func NormalizeAllowlist(entries []string) ([]string, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		if method != "GET" {
-			return nil, nil, errors.Errorf("only GET is allowed in api_allowlist, got %s", method)
-		}
-		if err := assertAllowedPath(path); err != nil {
-			return nil, nil, err
+		switch method {
+		case "GET":
+			if err := assertAllowedPath(path); err != nil {
+				return nil, nil, err
+			}
+		case "POST":
+			if !isAllowedPostPath(path) {
+				return nil, nil, errors.Errorf("POST only allowed for %v, got %s", AllowedPostPaths, path)
+			}
+		default:
+			return nil, nil, errors.Errorf("only GET (and POST /v1/unifiedmonitors/query) allowed in api_allowlist, got %s", method)
 		}
 		key := method + " " + path
 		if _, ok := seen[key]; ok {

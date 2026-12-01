@@ -44,6 +44,16 @@ func Generate(ctx context.Context, userCred mcclient.TokenCredential, input api.
 		return nil, err
 	}
 
+	pre := Preflight(input)
+	if !pre.Ready {
+		return &api.DashboardPanelGenerateOutput{
+			Status:    api.DashboardPanelGenerateStatusNeedsInput,
+			Message:   pre.Message,
+			Questions: pre.Questions,
+			Scope:     scope,
+		}, nil
+	}
+
 	userId := ""
 	if userCred != nil {
 		userId = userCred.GetUserId()
@@ -95,7 +105,13 @@ func Generate(ctx context.Context, userCred mcclient.TokenCredential, input api.
 	if scope != "" {
 		scopeHint = fmt.Sprintf("请求侧提示作用域为 %s；仍须用 ctx.scope 取实际 scope，并按 usage_key 前缀规则适配", scope)
 	}
-	userPrompt := fmt.Sprintf("作用域：%s\n用户请求（JSON，含需求描述与内容区参考宽高 px）：\n%s", scopeHint, input.Prompt)
+	llmPrompt := pre.EnrichedPrompt
+	if strings.TrimSpace(llmPrompt) == "" {
+		llmPrompt = input.Prompt
+	}
+	contextHint := formatGenerateContextHint(input.Context)
+	userPrompt := fmt.Sprintf("作用域：%s\n%s\n用户请求（JSON，含需求描述与内容区参考宽高 px）：\n%s",
+		scopeHint, contextHint, llmPrompt)
 	msgs = append(msgs, llm_client.OpenAIChatMessage{Role: "user", Content: userPrompt})
 
 	// Disable thinking + max_tokens: DeepSeek/Qwen thinking models otherwise burn tokens on
@@ -150,6 +166,7 @@ func Generate(ctx context.Context, userCred mcclient.TokenCredential, input api.
 	}
 
 	out := &api.DashboardPanelGenerateOutput{
+		Status:        api.DashboardPanelGenerateStatusOk,
 		Source:        result.Source,
 		Entry:         result.Entry,
 		Scope:         scope,
@@ -158,4 +175,24 @@ func Generate(ctx context.Context, userCred mcclient.TokenCredential, input api.
 		Warnings:      result.Warnings,
 	}
 	return out, nil
+}
+
+func formatGenerateContextHint(ctx *api.DashboardPanelGenerateContext) string {
+	if ctx == nil {
+		return "运行时提示：前端仪表盘数据范围由 mount 时 ctx 与数据范围选择器注入；不要写死 domain_id/project_id 除非用户需求指定。"
+	}
+	var parts []string
+	if s := strings.TrimSpace(ctx.DataRangeScope); s != "" {
+		parts = append(parts, "仪表盘数据范围 scope="+s)
+	}
+	if s := strings.TrimSpace(ctx.DomainID); s != "" {
+		parts = append(parts, "已选 domain_id="+s)
+	}
+	if s := strings.TrimSpace(ctx.ProjectID); s != "" {
+		parts = append(parts, "已选 project_id="+s)
+	}
+	if len(parts) == 0 {
+		return "运行时提示：前端仪表盘数据范围由 mount 时注入。"
+	}
+	return "运行时提示：" + strings.Join(parts, "；") + "。监控过滤用 metric tags，用量/配额用 request 参数，勿臆造 body 顶层 id。"
 }

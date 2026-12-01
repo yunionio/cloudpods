@@ -87,6 +87,9 @@ func TestNormalizeAllowlist(t *testing.T) {
 	if _, _, err := NormalizeAllowlist([]string{"POST /v1/servers"}); err == nil {
 		t.Fatal("expected POST rejected")
 	}
+	if _, _, err := NormalizeAllowlist([]string{"POST /v1/unifiedmonitors/query"}); err != nil {
+		t.Fatalf("monitor query POST should be allowed: %v", err)
+	}
 	if _, _, err := NormalizeAllowlist([]string{"GET /v1/users"}); err == nil {
 		t.Fatal("expected blocked path")
 	}
@@ -95,6 +98,23 @@ func TestNormalizeAllowlist(t *testing.T) {
 	}
 	if _, _, err := NormalizeAllowlist([]string{"GET /v1/compute-scope-resources"}); err != nil {
 		t.Fatalf("scope-resources should be allowed: %v", err)
+	}
+}
+
+func TestDefaultAllowlistIncludesMonitorQueryPOST(t *testing.T) {
+	res, err := ValidateSource(`function mount(root, ctx) {}`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range res.ApiAllowlist {
+		if e == "POST /v1/unifiedmonitors/query" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("default allowlist missing POST monitor query: %#v", res.ApiAllowlist)
 	}
 }
 
