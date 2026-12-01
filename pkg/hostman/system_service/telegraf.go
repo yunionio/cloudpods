@@ -373,6 +373,8 @@ func (s *STelegraf) GetConfig(kwargs map[string]interface{}) string {
 			telegrafutil.ConfigOption{Key: "sensors", Value: []string{"sdr"}})
 	}
 
+	config.Processors = append(config.Processors, telegrafutil.GpuProcessorSection(false))
+
 	conf, err := telegrafutil.RenderConfig(config)
 	if err != nil {
 		log.Errorf("render telegraf config: %v", err)
