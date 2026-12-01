@@ -38,6 +38,16 @@ func StartService() {
 		Secure:    opts.ArtifactS3Secure,
 		Prefix:    opts.ArtifactS3Prefix,
 	})
+	// Capability evaluation artifacts live under their own prefix so that
+	// deleting a benchmark can never reach an evaluation's reports.
+	bench.ConfigureEvalArtifactStore(bench.ArtifactStoreOptions{
+		Endpoint:  opts.ArtifactS3Endpoint,
+		AccessKey: opts.ArtifactS3AccessKey,
+		SecretKey: opts.ArtifactS3SecretKey,
+		Bucket:    opts.ArtifactS3Bucket,
+		Secure:    opts.ArtifactS3Secure,
+		Prefix:    opts.ArtifactS3EvalPrefix,
+	})
 
 	llmTask.InitInstantModelSyncTaskManager()
 	app_common.InitAuth(commonOpts, func() {
