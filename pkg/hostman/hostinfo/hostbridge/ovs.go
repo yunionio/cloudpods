@@ -15,7 +15,9 @@
 package hostbridge
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -99,13 +101,27 @@ func (o *SOVSBridgeDriver) SetupBridgeDev() error {
 	return nil
 }
 
+func (d *SBaseBridgeDriver) genFakeMac() string {
+	hash := sha256.Sum256([]byte(d.bridge.String()))
+	mac := make(net.HardwareAddr, 6)
+	mac[0] = 0xee
+	copy(mac[1:], hash[:5])
+	return mac.String()
+}
+
 func (d *SOVSBridgeDriver) PersistentConfig() error {
+	var fixedMac string
+	var fixedMtu int
 	if d.inter == nil {
-		return nil
+		fixedMac = d.genFakeMac()
+		fixedMtu = 1500
+	} else {
+		fixedMac = d.inter.GetMac()
+		fixedMtu = d.inter.Mtu
 	}
 	args := []string{
 		"ovs-vsctl", "set", "Bridge", d.bridge.String(),
-		"other-config:hwaddr=" + d.inter.GetMac(),
+		"other-config:hwaddr=" + fixedMac,
 	}
 	output, err := procutils.NewCommand(args[0], args[1:]...).Output()
 	if err != nil {
@@ -113,7 +129,7 @@ func (d *SOVSBridgeDriver) PersistentConfig() error {
 	}
 	args = []string{
 		"ovs-vsctl", "set", "Interface", d.bridge.String(),
-		fmt.Sprintf("mtu_request=%d", d.inter.Mtu),
+		fmt.Sprintf("mtu_request=%d", fixedMtu),
 	}
 	output, err = procutils.NewCommand(args[0], args[1:]...).Output()
 	if err != nil {
