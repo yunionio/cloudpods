@@ -32,5 +32,8 @@ var rocmSmi = SMeasurement{
 		{
 			"driver_version", "AMD GPU driver version", "",
 		},
+		{
+			"temperature_gpu", "GPU temperature", "",
+		},
 	},
 }
