@@ -375,9 +375,9 @@ type DashboardPanelClarifyOption struct {
 //
 // swagger:model
 type DashboardPanelClarifyQuestion struct {
-	ID       string                        `json:"id"`
-	Type     string                        `json:"type"` // hint | select | text（hint：仅展示示例，用户在需求描述中自填）
-	Label    string                        `json:"label"`
+	ID    string `json:"id"`
+	Type  string `json:"type"` // hint | select | text（hint：仅展示示例，用户在需求描述中自填）
+	Label string `json:"label"`
 	// 示例说明，type=hint 时展示
 	Hint     string                        `json:"hint,omitempty"`
 	Required bool                          `json:"required"`
