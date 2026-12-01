@@ -115,7 +115,8 @@ func (s *SBaseSystemService) reloadConf(conf, conFile string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		err = procutils.NewRemoteCommandAsFarAsPossible("sh", "-c", fmt.Sprintf("echo '%s' > %s", conf, conFile)).Run()
+		cmd := fmt.Sprintf("cat > %s <<'CONF_EOF'\n", conFile) + conf + "\n" + "CONF_EOF\n"
+		err = procutils.NewRemoteCommandAsFarAsPossible("sh", "-c", cmd).Run()
 		if err != nil {
 			return false, err
 		}
