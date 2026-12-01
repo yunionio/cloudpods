@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/url"
 	"os"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,6 +76,14 @@ type RunnerPodInput struct {
 	ModelSizeMB            int
 	ModelMountBase         string
 	ModelMountSubdirectory string
+
+	// ContainerName names the single container in the pod. It defaults to
+	// "guidellm", which is what the throughput benchmark has always used.
+	ContainerName string
+	// Command keeps the container alive while the task execs work into it.
+	// Callers that run something other than GuideLLM must tail their own logs
+	// there, otherwise the container exits and the artifacts go with it.
+	Command []string
 }
 
 const DatasetPreflightSamples = 10
@@ -335,7 +342,7 @@ func GuideLLMWarmupCommand() []string {
 }
 
 func ExportGuideLLMEnv(command []string, envs map[string]string) ([]string, error) {
-	script, err := guideLLMCommandScript(command)
+	script, err := commandScript(command)
 	if err != nil {
 		return nil, err
 	}
@@ -541,16 +548,12 @@ func GuideLLMPreflightRunCommand(spec GuideLLMSpec) ([]string, error) {
 	return []string{"sh", "-lc", strings.Join(parts, " && ")}, nil
 }
 
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
 func GuideLLMResultExitPath(jsonPath string) string {
-	return jsonPath + ".exit"
+	return ResultExitPath(jsonPath)
 }
 
 func GuideLLMResultPidPath(jsonPath string) string {
-	return jsonPath + ".pid"
+	return ResultPidPath(jsonPath)
 }
 
 // GuideLLMLogPath returns the container-side log file path for a run whose
@@ -605,46 +608,24 @@ func GuideLLMWaitSeconds(maxDuration, totalRequests int, requestRate float64) in
 // session and records the shell pid and exit code. The caller can return
 // immediately instead of holding exec-sync open for the whole run.
 func GuideLLMBackgroundCommand(command []string, jsonPath, csvPath string) ([]string, error) {
-	script, err := guideLLMCommandScript(command)
-	if err != nil {
-		return nil, err
-	}
-	exitPath := GuideLLMResultExitPath(jsonPath)
-	pidPath := GuideLLMResultPidPath(jsonPath)
-	body := strings.TrimSpace(script)
-	if !strings.HasSuffix(body, ";") {
-		body += ";"
-	}
-	inner := "{ " + body + " }; echo $? > " + shellQuote(exitPath)
-	quotedInner := shellQuote(inner)
-	start := "setsid sh -c " + quotedInner + " </dev/null >/dev/null 2>&1 & echo $! > " + shellQuote(pidPath)
-	fallback := "nohup sh -c " + quotedInner + " </dev/null >/dev/null 2>&1 & echo $! > " + shellQuote(pidPath)
-	dirs := shellQuote(path.Dir(jsonPath))
-	removes := shellQuote(exitPath) + " " + shellQuote(pidPath) + " " + shellQuote(jsonPath)
-	if csvPath != "" {
-		dirs += " " + shellQuote(path.Dir(csvPath))
-		removes += " " + shellQuote(csvPath)
-	}
-	launcher := strings.Join([]string{
-		"mkdir -p " + dirs,
-		"rm -f " + removes,
-		"if command -v setsid >/dev/null 2>&1; then " + start + "; else " + fallback + "; fi",
-		"test -s " + shellQuote(pidPath),
-	}, "; ")
-	return []string{"sh", "-lc", launcher}, nil
-}
-
-func guideLLMCommandScript(command []string) (string, error) {
-	if len(command) == 3 && command[0] == "sh" && (command[1] == "-lc" || command[1] == "-c") && strings.TrimSpace(command[2]) != "" {
-		return command[2], nil
-	}
-	return "", fmt.Errorf("guidellm command must be sh -lc")
+	return BackgroundCommand(command, jsonPath, csvPath)
 }
 
 func BuildRunnerPodInput(input RunnerPodInput) *computeapi.ServerCreateInput {
 	root := int64(0)
+	command := []string{"sh", "-lc", "mkdir -p /workdir && touch /workdir/guidellm.log /workdir/warmup.log /workdir/dataset-preflight.log && exec tail -F /workdir/guidellm.log /workdir/warmup.log /workdir/dataset-preflight.log"}
+	if len(input.Command) > 0 {
+		// The runner must stay alive for the whole task; every caller passes a
+		// command that blocks, because a container with nothing to do would
+		// exit and take its artifacts with it.
+		command = input.Command
+	}
+	name := input.ContainerName
+	if name == "" {
+		name = "guidellm"
+	}
 	ctrSpec := commonapi.ContainerSpec{
-		Command:       []string{"sh", "-lc", "mkdir -p /workdir && touch /workdir/guidellm.log /workdir/warmup.log /workdir/dataset-preflight.log && exec tail -F /workdir/guidellm.log /workdir/warmup.log /workdir/dataset-preflight.log"},
+		Command:       command,
 		AlwaysRestart: false,
 		SecurityContext: &commonapi.ContainerSecurityContext{
 			RunAsUser:  &root,
@@ -664,7 +645,7 @@ func BuildRunnerPodInput(input RunnerPodInput) *computeapi.ServerCreateInput {
 		Pod: &computeapi.PodCreateInput{
 			Containers: []*computeapi.PodContainerCreateInput{
 				{
-					Name: "guidellm",
+					Name: name,
 					ContainerSpec: computeapi.ContainerSpec{
 						ContainerSpec: ctrSpec,
 					},
@@ -743,10 +724,20 @@ func BuildRunnerPodInput(input RunnerPodInput) *computeapi.ServerCreateInput {
 		ret.PreferHost = input.HostId
 	}
 	ret.Count = 1
-	ret.Networks = []*computeapi.NetworkConfig{
-		{
-			Network: input.NetworkId,
-		},
+	if strings.TrimSpace(input.NetworkId) != "" {
+		ret.Networks = []*computeapi.NetworkConfig{
+			{
+				Network: input.NetworkId,
+			},
+		}
+	} else {
+		// Empty NetworkId means let the scheduler pick a usable classic
+		// underlay net, same as LLM create with "自动调度".
+		ret.Networks = []*computeapi.NetworkConfig{
+			{
+				Exit: false,
+			},
+		}
 	}
 	return ret
 }

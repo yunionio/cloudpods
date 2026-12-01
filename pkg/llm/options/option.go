@@ -52,6 +52,18 @@ type LLMOptions struct {
 	ArtifactS3Secure                  bool   `help:"Use HTTPS for benchmark artifact endpoint without scheme" default:"false"`
 	ArtifactS3Prefix                  string `help:"MinIO/S3 object key prefix for benchmark artifacts" default:"llm-benchmarks"`
 
+	// Capability evaluation (EvalScope). Deliberately separate from the
+	// benchmark knobs: an evaluation run is hours long, needs more memory for
+	// the dataset cache, and its artifacts live under their own prefix.
+	LLMEvalWorkDir        string `help:"llm capability evaluation working directory" default:"/opt/cloud/workspace/llm/evaluations"`
+	LLMEvalDefaultImage   string `help:"default EvalScope evaluation runner image (multi-arch tag; legacy *-amd64/*-arm64 also matched)" default:"registry.cn-beijing.aliyuncs.com/yunionio/evalscope:1.15.1"`
+	LLMEvalRunnerCPU      int    `help:"llm evaluation runner cpu" default:"2"`
+	LLMEvalRunnerMemoryMB int    `help:"llm evaluation runner memory MB" default:"4096"`
+	LLMEvalDefaultBatch   int    `help:"default concurrent requests against the target endpoint" default:"8"`
+	LLMEvalDefaultSeed    int    `help:"default evaluation seed" default:"42"`
+	LLMEvalMaxLimit       int    `help:"largest accepted per-subset sample limit; 0 disables the cap" default:"100000"`
+	ArtifactS3EvalPrefix  string `help:"MinIO/S3 object key prefix for capability evaluation artifacts" default:"llm-evaluations"`
+
 	// MCP Agent 配置
 	MCPServerURL string `help:"MCP Server URL" default:"http://default-mcp-server:30876"`
 	// MCPAgentTimeout 单次 MCP tools/call（含 server-create 等待）超时；须大于 mcp-server 的 ServerCreateWaitSeconds
