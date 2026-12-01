@@ -1,0 +1,81 @@
+# Runner image for Cloudpods LLM capability evaluation.
+#
+# The llm service starts this image as a long-lived "runner" container and then
+# execs `evalscope eval ...` into it, exactly like the GuideLLM perf runner
+# (pkg/llm/tasks/llm/llm_eval_run_task.go, pkg/llm/benchmark/evalscope.go).
+# The image therefore only has to provide: a POSIX shell with the coreutils the
+# launcher needs (sh, mkdir, cat, find, kill, setsid, tar) and the evalscope CLI
+# on PATH.
+#
+# There is no official EvalScope image, so we publish our own as a multi-arch
+# manifest (linux/amd64 + linux/arm64). Prefer the Makefile target (context is
+# this directory, same as the other base images):
+#
+#   make -C build/docker evalscope
+#   make -C build/docker evalscope PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+#
+# Single-arch local smoke build (optional, from repo root):
+#
+#   docker build -f build/docker/Dockerfile.evalscope \
+#     -t registry.cn-beijing.aliyuncs.com/yunionio/evalscope:1.15.1-$(uname -m) \
+#     build/docker
+#
+# Register it afterwards as an llm image of type "eval":
+#
+#   climc llm-image-create --name evalscope-1.15.1 \
+#     --type eval --image registry.cn-beijing.aliyuncs.com/yunionio/evalscope \
+#     --tag 1.15.1
+#
+# The service default is the multi-arch tag above. resolveEvalImage also still
+# matches legacy *-amd64 / *-arm64 labels of the same version.
+#
+# Datasets: EvalScope resolves hub datasets through ModelScope. For air-gapped
+# runners we bake two kinds of offline data into the image:
+#   1. general_mcq.jsonl — tiny smoke set (not a hub repo; injected as local_path)
+#   2. ModelScope snapshots for the P1 catalog (mmlu/ceval/…) under
+#      $HOME/.cache/modelscope — EvalScope DatasetHub loads these with
+#      local_files_only=True, so runtime needs no network for those datasets
+#
+# Extra deps that must be baked in (air-gapped runners cannot pip install):
+# - sympy: GSM8K-style numerical grading
+# - evalscope[ifeval] (langdetect, nltk): IFEval / instruction-following
+ARG BASE_IMAGE=python:3.12-slim
+FROM ${BASE_IMAGE}
+
+ARG EVALSCOPE_VERSION=1.15.1
+ARG PIP_INDEX_URL=
+ARG PREFETCH_DATASETS=1
+ARG http_proxy=
+ARG https_proxy=
+
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/root
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends procps util-linux \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN if [ -n "${PIP_INDEX_URL}" ]; then pip config set global.index-url "${PIP_INDEX_URL}"; fi \
+    && pip install "evalscope[ifeval]==${EVALSCOPE_VERSION}" "sympy>=1.12" \
+    && python -c "import langdetect, nltk; print('ifeval extras ok')" \
+    && evalscope --help >/dev/null
+# Build context is build/docker (see Makefile target `evalscope`).
+COPY evalscope/general_mcq.jsonl /opt/evalscope/datasets/general_mcq.jsonl
+COPY evalscope/prefetch_datasets.py /opt/evalscope/prefetch_datasets.py
+RUN chmod 0644 /opt/evalscope/datasets/*.jsonl \
+    && mkdir -p /workdir/eval \
+    && if [ "${PREFETCH_DATASETS}" = "1" ]; then \
+         python /opt/evalscope/prefetch_datasets.py; \
+       else \
+         echo "skipping dataset prefetch (PREFETCH_DATASETS=${PREFETCH_DATASETS})"; \
+       fi \
+    && rm -f /opt/evalscope/prefetch_datasets.py
+
+WORKDIR /workdir
+
+# The llm service overrides this with its own keepalive; the default only makes
+# the image usable for manual poking.
+CMD ["tail", "-F", "/dev/null"]

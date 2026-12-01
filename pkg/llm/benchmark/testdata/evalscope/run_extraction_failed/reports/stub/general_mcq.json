@@ -1,0 +1,236 @@
+{
+    "schema_version": 2,
+    "name": "stub@general_mcq",
+    "dataset_name": "general_mcq",
+    "dataset_pretty_name": "General-MCQ",
+    "dataset_description": "\n## Overview\n\nGeneral-MCQ is a customizable multiple-choice question answering benchmark for evaluating language models. It supports flexible data formats and variable number of answer choices.\n\n## Task Description\n\n- **Task Type**: Multiple-Choice Question Answering\n- **Input**: Question with 2-10 answer choices (A through J)\n- **Output**: Selected answer choice(s)\n- **Flexibility**: Supports custom datasets via local files, single or multiple correct answers\n\n## Key Features\n\n- Flexible number of choices (A through J)\n- Custom dataset support via local file loading\n- Chinese single-/multiple-answer prompt templates (optional CoT variants)\n- Configurable few-shot examples\n- Accuracy-based evaluation\n\n## Evaluation Notes\n\n- Default configuration uses **0-shot** evaluation with single-answer template\n- Set `extra_params.multiple_correct=True` to evaluate questions with multiple correct answers\n- Set `extra_params.use_cot=True` to switch to chain-of-thought prompt templates\n- Primary metric: **Accuracy**\n- Train split: **dev**, Eval split: **val**\n- See [User Guide](https://evalscope.readthedocs.io/en/latest/advanced_guides/custom_dataset/llm.html#mcq) for dataset format\n",
+    "model_name": "stub",
+    "metrics": [
+        {
+            "identity": {
+                "name": "accuracy",
+                "aggregation": "mean",
+                "dimensions": {}
+            },
+            "legacy_name": null,
+            "num": 4,
+            "num_correct": 0,
+            "score": 0.0,
+            "macro_score": 0.0,
+            "categories": [
+                {
+                    "name": [
+                        "default"
+                    ],
+                    "num": 4,
+                    "num_correct": 0,
+                    "score": 0.0,
+                    "macro_score": 0.0,
+                    "subsets": [
+                        {
+                            "name": "default",
+                            "score": 0.0,
+                            "num": 4,
+                            "num_correct": 0,
+                            "metadata": null,
+                            "is_aggregate": false
+                        }
+                    ]
+                }
+            ],
+            "semantics": {
+                "semantic_id": "quality.accuracy.ratio",
+                "metric_name": "Accuracy",
+                "display_name": null,
+                "kind": "quality",
+                "direction": "higher_is_better",
+                "raw_unit": null,
+                "value_range": {
+                    "min": 0.0,
+                    "max": 1.0
+                },
+                "display_kind": "percent",
+                "display_multiplier": 100.0,
+                "display_unit": "%",
+                "display_precision": 1
+            }
+        }
+    ],
+    "analysis": "N/A",
+    "perf_metrics": {
+        "summary": {
+            "n_samples": 4,
+            "latency": {
+                "mean": 0.010819,
+                "std": 0.001717,
+                "min": 0.009467,
+                "25%": 0.009557,
+                "50%": 0.010329,
+                "75%": 0.011591,
+                "90%": 0.012527,
+                "99%": 0.013088,
+                "max": 0.01315
+            },
+            "throughput": {
+                "avg_output_tps": 554.58,
+                "avg_req_ps": 92.43
+            },
+            "usage": {
+                "input_tokens": {
+                    "mean": 10.0,
+                    "std": 0.0,
+                    "min": 10.0,
+                    "25%": 10.0,
+                    "50%": 10.0,
+                    "75%": 10.0,
+                    "90%": 10.0,
+                    "99%": 10.0,
+                    "max": 10.0
+                },
+                "output_tokens": {
+                    "mean": 6.0,
+                    "std": 0.0,
+                    "min": 6.0,
+                    "25%": 6.0,
+                    "50%": 6.0,
+                    "75%": 6.0,
+                    "90%": 6.0,
+                    "99%": 6.0,
+                    "max": 6.0
+                },
+                "total_tokens": {
+                    "mean": 16.0,
+                    "std": 0.0,
+                    "min": 16.0,
+                    "25%": 16.0,
+                    "50%": 16.0,
+                    "75%": 16.0,
+                    "90%": 16.0,
+                    "99%": 16.0,
+                    "max": 16.0
+                },
+                "total_input_tokens": 40,
+                "total_output_tokens": 24,
+                "total_tokens_count": 64
+            }
+        },
+        "coverage": {
+            "requests_with_metrics": 4,
+            "total_requests": 4
+        },
+        "metric_semantics": {
+            "n_samples": {
+                "semantic_id": "diagnostic.count.items",
+                "metric_name": "Samples",
+                "display_name": null,
+                "kind": "diagnostic",
+                "direction": "none",
+                "raw_unit": null,
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": null,
+                "display_precision": 0
+            },
+            "latency": {
+                "semantic_id": "perf.latency.seconds",
+                "metric_name": "Latency",
+                "display_name": null,
+                "kind": "quality",
+                "direction": "lower_is_better",
+                "raw_unit": "s",
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": "s",
+                "display_precision": 3
+            },
+            "throughput.avg_output_tps": {
+                "semantic_id": "perf.throughput.tokens_per_second",
+                "metric_name": "Output Throughput",
+                "display_name": null,
+                "kind": "quality",
+                "direction": "higher_is_better",
+                "raw_unit": "tok/s",
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": "tok/s",
+                "display_precision": 2
+            },
+            "throughput.avg_req_ps": {
+                "semantic_id": "perf.throughput.requests_per_second",
+                "metric_name": "Request Throughput",
+                "display_name": null,
+                "kind": "quality",
+                "direction": "higher_is_better",
+                "raw_unit": "req/s",
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": "req/s",
+                "display_precision": 2
+            },
+            "usage.input_tokens": {
+                "semantic_id": "diagnostic.count.items",
+                "metric_name": "Input Tokens",
+                "display_name": null,
+                "kind": "diagnostic",
+                "direction": "none",
+                "raw_unit": null,
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": null,
+                "display_precision": 0
+            },
+            "usage.output_tokens": {
+                "semantic_id": "diagnostic.count.items",
+                "metric_name": "Output Tokens",
+                "display_name": null,
+                "kind": "diagnostic",
+                "direction": "none",
+                "raw_unit": null,
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": null,
+                "display_precision": 0
+            },
+            "usage.total_tokens": {
+                "semantic_id": "diagnostic.count.items",
+                "metric_name": "Total Tokens",
+                "display_name": null,
+                "kind": "diagnostic",
+                "direction": "none",
+                "raw_unit": null,
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": null,
+                "display_precision": 0
+            }
+        }
+    },
+    "primary_metric_identity": {
+        "name": "accuracy",
+        "aggregation": "mean",
+        "dimensions": {}
+    },
+    "primary_metric_unavailable_reason": null,
+    "judge_summary": null,
+    "execution_summary": {
+        "requested": 4,
+        "succeeded": 4,
+        "errored": 0,
+        "incomplete": false,
+        "subsets": {
+            "default": {
+                "requested": 4,
+                "succeeded": 4,
+                "errored": 0
+            }
+        }
+    },
+    "num": 4
+}

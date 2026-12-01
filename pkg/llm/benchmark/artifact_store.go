@@ -3,6 +3,7 @@ package benchmark
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -37,12 +38,27 @@ type ArtifactStore struct {
 
 var defaultArtifactStore = NewArtifactStore(ArtifactStoreOptions{})
 
+// defaultEvalArtifactStore is a second instance rather than a parameter,
+// because capability-evaluation artifacts live under their own prefix: deleting
+// a benchmark must never reach into an evaluation's reports and vice versa.
+var defaultEvalArtifactStore = NewArtifactStore(ArtifactStoreOptions{})
+
 func ConfigureArtifactStore(opts ArtifactStoreOptions) {
 	defaultArtifactStore = NewArtifactStore(opts)
 }
 
+// ConfigureEvalArtifactStore configures where evaluation reports, logs and
+// per-sample reviews are uploaded.
+func ConfigureEvalArtifactStore(opts ArtifactStoreOptions) {
+	defaultEvalArtifactStore = NewArtifactStore(opts)
+}
+
 func DefaultArtifactStore() *ArtifactStore {
 	return defaultArtifactStore
+}
+
+func DefaultEvalArtifactStore() *ArtifactStore {
+	return defaultEvalArtifactStore
 }
 
 func NewArtifactStore(opts ArtifactStoreOptions) *ArtifactStore {
@@ -175,6 +191,100 @@ func (s *ArtifactStore) Persist(
 	return remote, api.LLMBenchmarkArtifactStorageMinio, nil
 }
 
+// PersistTree uploads a directory of artifacts keyed by relative path instead
+// of by basename. An evaluation run produces files that share names across
+// directories -- predictions/<model>/<dataset>_<subset>.jsonl and
+// reviews/<model>/<dataset>_<subset>.jsonl -- and a basename-keyed upload would
+// have one silently overwrite the other, destroying exactly the per-sample
+// audit trail that makes a score checkable.
+//
+// keysToPaths maps the object's relative path to its local file. The relative
+// paths are returned as S3 URIs on success.
+func (s *ArtifactStore) PersistTree(
+	ctx context.Context,
+	projectID, ownerID string,
+	keysToPaths map[string]string,
+) (map[string]string, string, error) {
+	local := cloneArtifactPaths(keysToPaths)
+	if len(local) == 0 {
+		return local, "", nil
+	}
+	if !s.Enabled() {
+		return local, api.LLMBenchmarkArtifactStorageLocal, nil
+	}
+	if s.initErr != nil {
+		return local, api.LLMBenchmarkArtifactStorageLocal, s.initErr
+	}
+	keys := make([]string, 0, len(local))
+	for key := range local {
+		if err := validateArtifactRelKey(key); err != nil {
+			return local, api.LLMBenchmarkArtifactStorageLocal, err
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if err := ensureArtifactBucket(ctx, s.client, s.opts.Bucket); err != nil {
+		return local, api.LLMBenchmarkArtifactStorageLocal, err
+	}
+	remote := make(map[string]string, len(local))
+	uploaded := make([]string, 0, len(local))
+	for _, key := range keys {
+		file, err := os.Open(local[key])
+		if err != nil {
+			// A missing file is not a reason to discard the whole report: the
+			// run dir is assembled from what EvalScope actually wrote, and an
+			// optional artifact (perf summary, html report) may legitimately
+			// not exist.
+			if os.IsNotExist(err) {
+				delete(local, key)
+				continue
+			}
+			rollbackUploadedObjects(ctx, s, uploaded)
+			return local, api.LLMBenchmarkArtifactStorageLocal, err
+		}
+		objectKey := path.Join(s.opts.Prefix, projectID, ownerID, key)
+		uploaded = append(uploaded, objectKey)
+		_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: aws.String(s.opts.Bucket),
+			Key:    aws.String(objectKey),
+			Body:   file,
+		})
+		closeErr := file.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			rollbackUploadedObjects(ctx, s, uploaded)
+			return local, api.LLMBenchmarkArtifactStorageLocal, err
+		}
+		remote[key] = artifactURI(s.opts.Bucket, objectKey)
+	}
+	return remote, api.LLMBenchmarkArtifactStorageMinio, nil
+}
+
+func rollbackUploadedObjects(ctx context.Context, s *ArtifactStore, keys []string) {
+	for _, key := range keys {
+		_, _ = s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: aws.String(s.opts.Bucket),
+			Key:    aws.String(key),
+		})
+	}
+}
+
+// validateArtifactRelKey rejects anything that could escape the owner prefix
+// once it is joined, including absolute paths and parent traversals.
+func validateArtifactRelKey(key string) error {
+	if key == "" || strings.HasPrefix(key, "/") || strings.Contains(key, "\\") {
+		return fmt.Errorf("invalid artifact key %q", key)
+	}
+	for _, part := range strings.Split(key, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("invalid artifact key %q", key)
+		}
+	}
+	return nil
+}
+
 func ensureArtifactBucket(ctx context.Context, client *s3.Client, bucket string) error {
 	if _, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)}); err == nil {
 		return nil
@@ -252,6 +362,71 @@ func (s *ArtifactStore) Open(ctx context.Context, location string) (io.ReadClose
 }
 
 func (s *ArtifactStore) DeleteBenchmark(ctx context.Context, projectID, benchmarkID string) error {
+	return s.DeleteOwner(ctx, projectID, benchmarkID)
+}
+
+// OwnerObjectURI is the stored location of one artifact of an owner. It is the
+// inverse of PersistTree's keying, so a caller that knows the relative path it
+// uploaded can reach the object without guessing.
+func (s *ArtifactStore) OwnerObjectURI(projectID, ownerID, relKey string) (string, error) {
+	if !s.Enabled() {
+		return "", errors.New("MinIO/S3 artifact store is disabled")
+	}
+	if s.initErr != nil {
+		return "", s.initErr
+	}
+	if err := validateArtifactRelKey(relKey); err != nil {
+		return "", err
+	}
+	return artifactURI(s.opts.Bucket, path.Join(s.opts.Prefix, projectID, ownerID, relKey)), nil
+}
+
+// ListOwner returns the relative paths of every artifact stored for one owner,
+// sorted. Objects are listed rather than tracked in a column because a run
+// writes an open-ended set of files (one predictions and one reviews file per
+// subset) and a column that duplicates the bucket contents drifts.
+func (s *ArtifactStore) ListOwner(ctx context.Context, projectID, ownerID string) ([]string, error) {
+	if !s.Enabled() {
+		return nil, nil
+	}
+	if s.initErr != nil {
+		return nil, s.initErr
+	}
+	prefix := s.benchmarkPrefix(projectID, ownerID)
+	input := &s3.ListObjectsV2Input{
+		Bucket: aws.String(s.opts.Bucket),
+		Prefix: aws.String(prefix),
+	}
+	ret := make([]string, 0, 32)
+	for {
+		out, err := s.client.ListObjectsV2(ctx, input)
+		if artifactNotFound(err) {
+			return ret, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, object := range out.Contents {
+			key := aws.ToString(object.Key)
+			if !strings.HasPrefix(key, prefix) {
+				continue
+			}
+			if rel := strings.TrimPrefix(key, prefix); rel != "" {
+				ret = append(ret, rel)
+			}
+		}
+		if !aws.ToBool(out.IsTruncated) || out.NextContinuationToken == nil {
+			sort.Strings(ret)
+			return ret, nil
+		}
+		input.ContinuationToken = out.NextContinuationToken
+	}
+}
+
+// DeleteOwner removes every object stored under one project-scoped owner. A
+// benchmark run and an evaluation run are the two owners; their artifacts are
+// keyed the same way and deleted together with the row that produced them.
+func (s *ArtifactStore) DeleteOwner(ctx context.Context, projectID, ownerID string) error {
 	if !s.Enabled() {
 		return nil
 	}
@@ -260,7 +435,7 @@ func (s *ArtifactStore) DeleteBenchmark(ctx context.Context, projectID, benchmar
 	}
 	input := &s3.ListObjectsV2Input{
 		Bucket: aws.String(s.opts.Bucket),
-		Prefix: aws.String(s.benchmarkPrefix(projectID, benchmarkID)),
+		Prefix: aws.String(s.benchmarkPrefix(projectID, ownerID)),
 	}
 	for {
 		out, err := s.client.ListObjectsV2(ctx, input)
