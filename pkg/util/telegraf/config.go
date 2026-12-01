@@ -36,6 +36,7 @@ type Config struct {
 	GlobalTags ConfigSection
 	Agent      ConfigSection
 	Outputs    []ConfigSection
+	Processors []ConfigSection
 	Inputs     []ConfigSection
 }
 
@@ -64,7 +65,7 @@ const configTemplate = "{{define \"section\"}}{{ $section := . }}{{if .Nested}} 
 	"{{range .Options}}{{if $section.Nested}}    {{else}}  {{end}}{{.Key}} = {{if .RawValue}}{{.Value}}{{else}}{{toml .Value}}{{end}}\n" +
 	"{{end}}{{range .Children}}\n{{template \"section\" .}}{{end}}{{end}}" +
 	"{{template \"section\" .GlobalTags}}\n{{template \"section\" .Agent}}" +
-	"{{range .Outputs}}\n{{template \"section\" .}}{{end}}{{range .Inputs}}\n{{template \"section\" .}}{{end}}"
+	"{{range .Outputs}}\n{{template \"section\" .}}{{end}}{{range .Processors}}\n{{template \"section\" .}}{{end}}{{range .Inputs}}\n{{template \"section\" .}}{{end}}"
 
 // RenderConfig renders caller-supplied structured tables using the common TOML template.
 func RenderConfig(config Config) (string, error) {
@@ -126,6 +127,65 @@ func basePlugins() []Plugin {
 	}
 }
 
+var gpuCollectors = []string{
+	"nvidia_smi", "amd_rocm_smi", "npu_smi", "ixsmi", "ppusmi",
+	"hysmi", "xpusmi", "brsmi", "mthreadsgmi", "vasmi",
+}
+
+func gpuPlugins(names ...string) []Plugin {
+	out := plugins(names...)
+	for i := range out {
+		out[i].Config = append(out[i].Config, fmt.Sprintf(`tags = { collector = %q }`, out[i].Plugin))
+	}
+	return out
+}
+
+func gpuCollectorTagpass() string {
+	values := make([]string, len(gpuCollectors))
+	for i, collector := range gpuCollectors {
+		values[i] = strconv.Quote(collector)
+	}
+	return `{ collector = [` + strings.Join(values, ", ") + `] }`
+}
+
+const gpuNormalizeSource = `'''
+def apply(metric):
+    collector = metric.tags.get("collector")
+    mappings = {
+        "npu_smi": {
+            "npu_utilization": "utilization_gpu",
+            "hbm_usage_rate": "utilization_memory",
+            "temperature": "temperature_gpu",
+            "npu_real_time_power": "power_draw",
+        },
+        "amd_rocm_smi": {"temperature_sensor_edge": "temperature_gpu"},
+        "brsmi": {
+            "utilization_spc": "utilization_gpu",
+            "power": "power_draw",
+        },
+        "vasmi": {"aic_power": "power_draw"},
+    }
+    for source, target in mappings.get(collector, {}).items():
+        value = metric.fields.get(source)
+        if value != None:
+            metric.fields[target] = value
+    if collector == "xpusmi":
+        used = metric.fields.get("memory_used")
+        total = metric.fields.get("memory_total")
+        if used != None and total != None and total != 0:
+            metric.fields["utilization_memory"] = used * 100.0 / total
+    return metric
+'''`
+
+func GpuProcessorSection() ConfigSection {
+	return ConfigSection{Name: "processors.starlark", Array: true, Options: []ConfigOption{
+		{Key: "alias", Value: "gpu_metrics_normalize"},
+		{Key: "order", Value: 1},
+		{Key: "tagpass", Value: gpuCollectorTagpass(), RawValue: true},
+		{Key: "source", Value: gpuNormalizeSource, RawValue: true},
+	}}
+}
+
 func clonePlugins(src []Plugin) []Plugin {
 	dst := make([]Plugin, len(src))
 	for i, p := range src {
@@ -138,15 +198,13 @@ func clonePlugins(src []Plugin) []Plugin {
 func Profiles() map[string][]Plugin {
 	base := basePlugins()
 	linux := clonePlugins(base)
-	linux = append(linux, plugins("kernel", "kernel_vmstat", "nvidia_smi")...)
+	linux = append(linux, plugins("kernel", "kernel_vmstat")...)
+	linux = append(linux, gpuPlugins("nvidia_smi")...)
 	windows := clonePlugins(base) // Windows intentionally includes swap.
-	windows = append(windows, plugins("nvidia_smi")...)
+	windows = append(windows, gpuPlugins("nvidia_smi")...)
 	baremetal := clonePlugins(base)
-	baremetal = append(baremetal, plugins(
-		"kernel", "kernel_vmstat",
-		"nvidia_smi", "amd_rocm_smi", "npu_smi", "ixsmi",
-		"ppusmi", "hysmi", "xpusmi", "brsmi", "mthreadsgmi",
-	)...)
+	baremetal = append(baremetal, plugins("kernel", "kernel_vmstat")...)
+	baremetal = append(baremetal, gpuPlugins(gpuCollectors...)...)
 	return map[string][]Plugin{
 		"guest_linux":     linux,
 		"guest_windows":   windows,
@@ -180,6 +238,15 @@ func AnsibleVars() map[string]interface{} {
 			},
 		}},
 		"cloudpods_telegraf_profiles": Profiles(),
+		"cloudpods_telegraf_processors": []map[string]interface{}{{
+			"processor": "starlark",
+			"config": []string{
+				`alias = "gpu_metrics_normalize"`,
+				`order = 1`,
+				`tagpass = ` + gpuCollectorTagpass(),
+				`source = ` + gpuNormalizeSource,
+			},
+		}},
 	}
 }
 
@@ -243,6 +310,7 @@ func Render(profile string, tags []map[string]string, url, logfile string) (stri
 		}
 		config.Inputs = append(config.Inputs, section)
 	}
+	config.Processors = append(config.Processors, GpuProcessorSection())
 	return RenderConfig(config)
 }
 
