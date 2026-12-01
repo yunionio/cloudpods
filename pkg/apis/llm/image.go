@@ -73,6 +73,11 @@ const (
 	LLM_IMAGE_TYPE_HERMES_AGENT LLMImageType = "hermes-agent"
 	LLM_IMAGE_TYPE_DESKTOP      LLMImageType = "desktop"
 	LLM_IMAGE_TYPE_BENCHMARK    LLMImageType = "benchmark"
+	// LLM_IMAGE_TYPE_EVAL is the capability-evaluation runner (EvalScope and
+	// friends). It is its own type rather than reusing "benchmark": the GuideLLM
+	// image and the evaluator image are built, upgraded and validated apart,
+	// and an image list that mixes them invites pointing a run at the wrong one.
+	LLM_IMAGE_TYPE_EVAL LLMImageType = "eval"
 )
 
 var (
@@ -86,6 +91,7 @@ var (
 		string(LLM_IMAGE_TYPE_HERMES_AGENT),
 		string(LLM_IMAGE_TYPE_DESKTOP),
 		string(LLM_IMAGE_TYPE_BENCHMARK),
+		string(LLM_IMAGE_TYPE_EVAL),
 	)
 )
 
