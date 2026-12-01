@@ -79,13 +79,13 @@ func containsAny(hay string, needles []string) bool {
 }
 
 var answerAppendLabels = map[string]string{
-	"intent":           "数据意图",
-	"shape3_resource":  "资源类型",
-	"shape3_dimension": "分布维度",
-	"quota_view":       "配额展示",
-	"shape4_target":    "监控对象",
-	"shape4_metric":    "监控指标",
-	"shape4_view":         "展示形式",
+	"intent":               "数据意图",
+	"shape3_resource":      "资源类型",
+	"shape3_dimension":     "分布维度",
+	"quota_view":           "配额展示",
+	"shape4_target":        "监控对象",
+	"shape4_metric":        "监控指标",
+	"shape4_view":          "展示形式",
 	"shape4_display_count": "展示条数",
 	"usage_focus":          "用量侧重",
 }
