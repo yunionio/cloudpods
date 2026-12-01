@@ -30,6 +30,7 @@ var All = []SMeasurement{
 	linuxSysctlFs,
 	mem,
 	net,
+	gpu,
 	netint,
 	nvidia,
 	processes,
@@ -43,6 +44,7 @@ var All = []SMeasurement{
 	ppusmi,
 	xpusmi,
 	mthreadsGmi,
+	brsmi,
 
 	worker,
 	serviceHttpCode,
