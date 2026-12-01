@@ -98,8 +98,8 @@ func Generate(ctx context.Context, userCred mcclient.TokenCredential, input api.
 	userPrompt := fmt.Sprintf("作用域：%s\n用户请求（JSON，含需求描述与内容区参考宽高 px）：\n%s", scopeHint, input.Prompt)
 	msgs = append(msgs, llm_client.OpenAIChatMessage{Role: "user", Content: userPrompt})
 
-	// Disable thinking + max_tokens: default agent model (e.g. Qwen thinking) otherwise
-	// burns the whole aiproxy non-stream 120s budget and returns 502 context deadline exceeded.
+	// Disable thinking + max_tokens: DeepSeek/Qwen thinking models otherwise burn tokens on
+	// reasoning_content (empty JS) or hit aiproxy's non-stream 120s timeout.
 	resp, err := llm_client.ChatWithOptions(ctx, agent, msgs, nil, &llm_client.ChatCompletionOptions{
 		MaxTokens:       CodegenMaxTokens,
 		DisableThinking: true,
@@ -108,10 +108,41 @@ func Generate(ctx context.Context, userCred mcclient.TokenCredential, input api.
 		return nil, errors.Wrap(err, "llm chat")
 	}
 	raw := ""
+	reasoning := ""
+	finishReason := ""
 	if resp != nil {
 		raw = resp.GetContent()
+		reasoning = resp.GetReasoningContent()
+		if len(resp.Choices) > 0 {
+			finishReason = resp.Choices[0].FinishReason
+		}
 	}
 	source := ExtractSource(raw)
+	// Some thinking backends put the final answer only in reasoning_content when content is empty.
+	if strings.TrimSpace(source) == "" && strings.TrimSpace(reasoning) != "" {
+		if cand := ExtractSource(reasoning); strings.TrimSpace(cand) != "" {
+			log.Infof("dashboard panel generate using reasoning_content as source user=%s reasoning_len=%d", userId, len(reasoning))
+			source = cand
+		}
+	}
+	if strings.TrimSpace(source) == "" {
+		log.Infof("dashboard panel generate empty source user=%s raw_len=%d reasoning_len=%d finish_reason=%q",
+			userId, len(raw), len(reasoning), finishReason)
+		switch {
+		case strings.TrimSpace(raw) == "" && strings.TrimSpace(reasoning) != "" && finishReason == "length":
+			return nil, errors.Error("model exhausted max_tokens on reasoning/thinking with empty content; disable thinking or switch to a non-thinking model")
+		case strings.TrimSpace(raw) == "" && strings.TrimSpace(reasoning) != "":
+			return nil, errors.Error("model returned empty content (only reasoning/thinking; no JS source)")
+		case strings.TrimSpace(raw) == "":
+			if finishReason != "" {
+				return nil, errors.Errorf("model returned empty content (finish_reason=%s)", finishReason)
+			}
+			return nil, errors.Error("model returned empty content")
+		default:
+			// e.g. ```javascript\n\n``` or whitespace-only fence body
+			return nil, errors.Errorf("extracted JS source is empty (raw length=%d, finish_reason=%s)", len(raw), finishReason)
+		}
+	}
 	result, err := ValidateSource(source, nil)
 	if err != nil {
 		log.Infof("dashboard panel generate validation failed user=%s: %v", userId, err)

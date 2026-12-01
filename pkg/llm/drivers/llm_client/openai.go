@@ -638,12 +638,23 @@ func (tf *OpenAIToolFunction) GetName() string                       { return tf
 func (tf *OpenAIToolFunction) GetDescription() string                { return tf.Description }
 func (tf *OpenAIToolFunction) GetParameters() map[string]interface{} { return tf.Parameters }
 
+// OpenAIThinkingToggle is DeepSeek's thinking switch (OpenAI-compatible extra body).
+type OpenAIThinkingToggle struct {
+	Type string `json:"type"` // enabled | disabled
+}
+
 type OpenAIChatRequest struct {
-	Model              string                 `json:"model"`
-	Messages           []OpenAIChatMessage    `json:"messages"`
-	Tools              []OpenAITool           `json:"tools,omitempty"`
-	Stream             bool                   `json:"stream,omitempty"`
-	MaxTokens          int                    `json:"max_tokens,omitempty"`
+	Model     string              `json:"model"`
+	Messages  []OpenAIChatMessage `json:"messages"`
+	Tools     []OpenAITool        `json:"tools,omitempty"`
+	Stream    bool                `json:"stream,omitempty"`
+	MaxTokens int                 `json:"max_tokens,omitempty"`
+	// EnableThinking is DashScope/Qwen top-level switch (not OpenAI-standard). Pointer so false is marshaled.
+	EnableThinking *bool `json:"enable_thinking,omitempty"`
+	// Thinking is DeepSeek official toggle; type=disabled turns off default thinking mode.
+	Thinking *OpenAIThinkingToggle `json:"thinking,omitempty"`
+	// ReasoningEffort: DeepSeek accepts "none" to disable thinking (also used by some OpenAI-compat proxies).
+	ReasoningEffort    string                 `json:"reasoning_effort,omitempty"`
 	ChatTemplateKwargs map[string]interface{} `json:"chat_template_kwargs,omitempty"`
 }
 
@@ -666,6 +677,13 @@ func ChatWithOptions(ctx context.Context, mcpAgent *models.SMCPAgent, messages [
 			req.MaxTokens = opts.MaxTokens
 		}
 		if opts.DisableThinking {
+			// DashScope/Qwen: top-level enable_thinking=false (chat_template_kwargs alone is ignored).
+			// vLLM Qwen templates: also pass chat_template_kwargs.enable_thinking=false.
+			// DeepSeek: defaults to thinking on; disable via thinking.type=disabled and reasoning_effort=none.
+			off := false
+			req.EnableThinking = &off
+			req.Thinking = &OpenAIThinkingToggle{Type: "disabled"}
+			req.ReasoningEffort = "none"
 			req.ChatTemplateKwargs = map[string]interface{}{
 				"enable_thinking": false,
 			}
