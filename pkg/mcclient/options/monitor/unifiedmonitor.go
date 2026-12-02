@@ -27,7 +27,7 @@ import (
 )
 
 type ResourceMetricsOptions struct {
-	RES_TYPE  string   `help:"resource type: host or guest" choices:"host|guest"`
+	RES_TYPE  string   `help:"resource type: host, guest or llm" choices:"host|guest|llm"`
 	ResIds    []string `help:"resource IDs" json:"res_ids" nargs:"+"`
 	StartTime string   `help:"start time (RFC3339). e.g.: 2023-12-06T21:54:42Z" json:"-"`
 	EndTime   string   `help:"end time (RFC3339). e.g.: 2023-12-18T21:54:42Z" json:"-"`

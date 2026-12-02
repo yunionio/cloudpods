@@ -818,13 +818,32 @@ func (self *SUnifiedMonitorManager) getResourceMetrics(
 				if len(point) < 2 {
 					continue
 				}
+				// VictoriaMetrics merges multi-field selects in response order
+				// (often alphabetical by metric name), not select order. Map by
+				// column name so OutputKeys stay aligned with Fields.
+				fieldIndex := map[string]int{}
+				for ci, col := range series.Columns {
+					if col == "time" {
+						continue
+					}
+					for _, f := range spec.Fields {
+						if col == f || strings.HasSuffix(col, "_"+f) {
+							fieldIndex[f] = ci
+							break
+						}
+					}
+				}
 				allValid := true
-				for fi := 0; fi < len(spec.Fields) && fi < len(point)-1; fi++ {
-					if point[fi] == nil {
+				for fi, field := range spec.Fields {
+					pi := fi
+					if idx, ok := fieldIndex[field]; ok {
+						pi = idx
+					}
+					if pi >= len(point)-1 || point[pi] == nil {
 						allValid = false
 						break
 					}
-					if fval, ok := point[fi].(*float64); !ok || fval == nil {
+					if fval, ok := point[pi].(*float64); !ok || fval == nil {
 						allValid = false
 						break
 					}
@@ -833,11 +852,19 @@ func (self *SUnifiedMonitorManager) getResourceMetrics(
 					continue
 				}
 				for fi, outputKey := range spec.OutputKeys {
-					if fi < len(point)-1 {
+					field := ""
+					if fi < len(spec.Fields) {
+						field = spec.Fields[fi]
+					}
+					pi := fi
+					if idx, ok := fieldIndex[field]; ok {
+						pi = idx
+					}
+					if pi < len(point)-1 {
 						val := 0.0
-						if fval, ok := point[fi].(*float64); ok && fval != nil {
+						if fval, ok := point[pi].(*float64); ok && fval != nil {
 							val = *fval
-						} else if fval, ok := point[fi].(float64); ok {
+						} else if fval, ok := point[pi].(float64); ok {
 							val = fval
 						}
 						SetResourceMetricValue(rv, outputKey, val)

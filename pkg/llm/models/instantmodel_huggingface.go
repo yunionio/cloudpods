@@ -322,8 +322,8 @@ func getHuggingFaceRepoInfo(ctx context.Context, repoID string, revision string)
 	return resp, nil
 }
 
-// huggingFaceWeightExtensions mirrors GPUStack's WEIGHT_FILE_EXTENSIONS — the
-// file types that count toward a model's GPU memory footprint.
+// huggingFaceWeightExtensions lists the file types that count toward a
+// model's GPU memory footprint.
 var huggingFaceWeightExtensions = map[string]struct{}{
 	".safetensors": {},
 	".bin":         {},
@@ -331,8 +331,8 @@ var huggingFaceWeightExtensions = map[string]struct{}{
 	".pth":         {},
 }
 
-// huggingFaceWeightExcludeNames is the list of root-level filenames GPUStack
-// explicitly drops to avoid double-counting (e.g. a sharded model that also
+// huggingFaceWeightExcludeNames is the list of root-level filenames
+// explicitly dropped to avoid double-counting (e.g. a sharded model that also
 // ships a `consolidated.safetensors` covering all shards).
 var huggingFaceWeightExcludeNames = map[string]struct{}{
 	"consolidated.safetensors": {},
@@ -346,9 +346,8 @@ func FetchHuggingFaceWeightSize(ctx context.Context, repoID, revision string) (i
 }
 
 // fetchHuggingFaceWeightSize sums the byte sizes of root-level weight files
-// in the given HF repo at the given revision. Mirrors GPUStack's
-// `get_model_weight_size`. Returns 0 + error on transport / parse failure;
-// caller logs and falls back without aborting the import.
+// in the given HF repo at the given revision. Returns 0 + error on transport /
+// parse failure; caller logs and falls back without aborting the import.
 func fetchHuggingFaceWeightSize(ctx context.Context, repoID, revision string) (int64, error) {
 	resp, err := getHuggingFaceRepoInfo(ctx, repoID, revision)
 	if err != nil {
@@ -356,8 +355,7 @@ func fetchHuggingFaceWeightSize(ctx context.Context, repoID, revision string) (i
 	}
 	var total int64
 	for _, s := range resp.Siblings {
-		// Root-level files only — GPUStack passes recursive=False and we want
-		// the same behaviour to avoid double-counting nested copies.
+		// Root-level files only — avoid double-counting nested copies.
 		if strings.Contains(s.RFilename, "/") {
 			continue
 		}
@@ -385,9 +383,8 @@ func escapeURLPathPreserveSlash(p string) string {
 }
 
 // allowedProxyHosts is the whitelist of upstream hosts the generic proxy
-// (`GET /llm_instant_models/proxy`) will forward to. Mirrors GPUStack's
-// ALLOWED_SITES. Add new hosts here only after considering credential
-// exposure, audit, and egress policy.
+// (`GET /llm_instant_models/proxy`) will forward to. Add new hosts here only
+// after considering credential exposure, audit, and egress policy.
 var allowedProxyHosts = map[string]struct{}{
 	"huggingface.co":    {},
 	"www.modelscope.cn": {},
