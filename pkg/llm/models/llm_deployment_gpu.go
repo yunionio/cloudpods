@@ -28,8 +28,8 @@ const (
 	autoGpuMemoryUtilizationMin          = 0.05
 	autoGpuMemoryUtilizationMax          = 1.0
 
-	// defaultGpuMemoryUtilization matches GPUStack's vLLM selector default.
-	// KV cache is whatever remains inside this fraction of each card.
+	// defaultGpuMemoryUtilization is the vLLM selector default when the flag
+	// is omitted. KV cache is whatever remains inside this fraction of each card.
 	defaultGpuMemoryUtilization = 0.9
 
 	sglangAutoGpuMemoryMetadataReserveMB = 512
@@ -133,9 +133,9 @@ func gpuMemoryUtilizationRuntimeArgKey(llmType string) (string, bool) {
 }
 
 // skuGpuMemoryUtilization is the fraction of each whole card that vLLM/SGLang
-// will use. Explicit SKU args win; otherwise LLM backends default to 0.9, the
-// same default GPUStack applies when the flag is omitted. 0 means the runtime
-// does not use this fraction (compare the model claim directly).
+// will use. Explicit SKU args win; otherwise LLM backends default to 0.9 when
+// the flag is omitted. 0 means the runtime does not use this fraction
+// (compare the model claim directly).
 func skuGpuMemoryUtilization(sku *SLLMSku) float64 {
 	if sku == nil {
 		return 0

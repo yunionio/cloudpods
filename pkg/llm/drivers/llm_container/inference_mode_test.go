@@ -8,24 +8,28 @@ import (
 )
 
 func TestDefaultServingArgsSGLang(t *testing.T) {
+	// --enable-metrics is always injected so the host agent can scrape
+	// SGLang's Prometheus endpoint for llm monitoring.
 	cases := []struct {
-		name    string
-		cats    []string
-		wantLen int
+		name     string
+		cats     []string
+		wantKeys []string
 	}{
-		{"embedding", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, 1},
-		{"llm", []string{api.LLM_MODEL_CATEGORY_LLM}, 0},
-		{"empty", nil, 0},
+		{"embedding", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, []string{"enable-metrics", "is-embedding"}},
+		{"llm", []string{api.LLM_MODEL_CATEGORY_LLM}, []string{"enable-metrics"}},
+		{"empty", nil, []string{"enable-metrics"}},
 		// SGLang rerank flags are ambiguous (cross-encoder vs decoder-only).
-		{"reranker", []string{api.LLM_MODEL_CATEGORY_RERANKER}, 0},
+		{"reranker", []string{api.LLM_MODEL_CATEGORY_RERANKER}, []string{"enable-metrics"}},
 	}
 	for _, c := range cases {
 		got := defaultServingArgs(string(api.LLM_CONTAINER_SGLANG), "", c.cats)
-		if len(got) != c.wantLen {
-			t.Fatalf("%s: got %v want len %d", c.name, got, c.wantLen)
+		if len(got) != len(c.wantKeys) {
+			t.Fatalf("%s: got %v want %v", c.name, got, c.wantKeys)
 		}
-		if c.wantLen == 1 && (got[0].Key != "is-embedding" || got[0].Value != "") {
-			t.Fatalf("%s: unexpected arg %+v", c.name, got[0])
+		for i, key := range c.wantKeys {
+			if got[i].Key != key || got[i].Value != "" {
+				t.Fatalf("%s: arg %d = %+v, want --%s", c.name, i, got[i], key)
+			}
 		}
 	}
 }
