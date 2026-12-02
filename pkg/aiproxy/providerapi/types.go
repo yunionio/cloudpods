@@ -95,6 +95,12 @@ type SpeechProvider interface {
 	BuildSpeechRequest(ctx *ChatContext, body *jsonutils.JSONDict) (*HTTPRequest, error)
 }
 
+// TranscriptionProvider converts OpenAI /v1/audio/transcriptions requests
+// (multipart/form-data) to provider-native APIs.
+type TranscriptionProvider interface {
+	BuildTranscriptionRequest(ctx *ChatContext, multipartBody []byte, contentType string) (*HTTPRequest, error)
+}
+
 // CompletionsProvider converts OpenAI /v1/completions requests to provider-native APIs.
 type CompletionsProvider interface {
 	BuildCompletionsRequest(ctx *ChatContext, body *jsonutils.JSONDict, stream bool) (*HTTPRequest, error)
