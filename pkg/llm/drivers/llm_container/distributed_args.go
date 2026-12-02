@@ -318,10 +318,10 @@ func buildSGLangDistributedFlags(llm *models.SLLM, sku *models.SLLMSku, backendP
 	if llm.DistNnodes < 2 {
 		return tpSize, nil, fmt.Errorf("distributed member %s has dist_nnodes %d, want >= 2", llm.Id, llm.DistNnodes)
 	}
-	// Homogeneous equal GPUs: tp = per-node GPUs, pp = nnodes
-	// (GPUStack cal_distributed_parallelism_arguments). A user-pinned --pp-size
-	// is respected instead of being overridden by the node count, but must not
-	// exceed the node count: tp is fixed to the per-node GPU count, so a larger
+	// Homogeneous equal GPUs: tp = per-node GPUs, pp = nnodes.
+	// A user-pinned --pp-size is respected instead of being overridden by the
+	// node count, but must not exceed the node count: tp is fixed to the
+	// per-node GPU count, so a larger
 	// pp would make the world size exceed the GPUs available in the group.
 	// The planner validates the same rule, so both layers reject the same
 	// layouts with the same diagnostics.

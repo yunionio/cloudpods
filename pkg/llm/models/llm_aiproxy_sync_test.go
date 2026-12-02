@@ -3,8 +3,42 @@ package models
 import (
 	"testing"
 
+	apapi "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 )
+
+func TestAiproxyModelConfigForCategories(t *testing.T) {
+	cases := []struct {
+		name string
+		cats []string
+		want string
+	}{
+		{name: "embedding", cats: []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, want: apapi.ModelCategoryEmbedding},
+		{name: "reranker", cats: []string{api.LLM_MODEL_CATEGORY_RERANKER}, want: apapi.ModelCategoryReranker},
+		{name: "speech_to_text", cats: []string{api.LLM_MODEL_CATEGORY_SPEECH_TO_TEXT}, want: apapi.ModelCategorySpeechToText},
+		{name: "text_to_speech", cats: []string{api.LLM_MODEL_CATEGORY_TEXT_TO_SPEECH}, want: apapi.ModelCategoryTextToSpeech},
+		{name: "image", cats: []string{api.LLM_MODEL_CATEGORY_IMAGE}, want: apapi.ModelCategoryImage},
+		{name: "llm returns nil", cats: []string{api.LLM_MODEL_CATEGORY_LLM}, want: ""},
+		{name: "empty returns nil", cats: nil, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := aiproxyModelConfigForCategories(tc.cats)
+			if tc.want == "" {
+				if cfg != nil {
+					t.Fatalf("got %#v, want nil", cfg)
+				}
+				return
+			}
+			if cfg == nil {
+				t.Fatal("expected config, got nil")
+			}
+			if cfg.Category != tc.want {
+				t.Fatalf("category=%q want %q", cfg.Category, tc.want)
+			}
+		})
+	}
+}
 
 func TestShouldUnsyncAiproxyOnLeaveRunning(t *testing.T) {
 	if shouldUnsyncAiproxyOnLeaveRunning() {

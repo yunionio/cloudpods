@@ -280,4 +280,24 @@ func TestChatUpstreamAllowsKind(t *testing.T) {
 	if err := tts.AllowsKind(UpstreamKindEmbeddings); err == nil {
 		t.Fatal("tts model accepted on embeddings")
 	}
+	if err := tts.AllowsKind(UpstreamKindTranscription); err == nil {
+		t.Fatal("tts model accepted on transcriptions")
+	}
+
+	stt := &ChatUpstream{
+		UpstreamModel: "whisper-large",
+		ModelConfig:   &api.SAiModelConfig{Category: api.ModelCategorySpeechToText},
+	}
+	if err := stt.AllowsKind(UpstreamKindTranscription); err != nil {
+		t.Fatalf("stt model rejected on transcription: %v", err)
+	}
+	if err := stt.AllowsKind(UpstreamKindSpeech); err == nil {
+		t.Fatal("stt model accepted on speech")
+	}
+	if err := stt.AllowsKind(UpstreamKindChat); err == nil {
+		t.Fatal("stt model accepted on chat completions")
+	}
+	if err := chat.AllowsKind(UpstreamKindTranscription); err == nil {
+		t.Fatal("llm model accepted on transcriptions")
+	}
 }

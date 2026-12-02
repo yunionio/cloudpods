@@ -182,6 +182,16 @@ type SHostOptions struct {
 
 	EnableTelegraf bool `default:"true" help:"enable send monitoring data to telegraf"`
 
+	// EnableLLMMetricsScrape controls collecting llm inference-engine metrics
+	// (vLLM / SGLang /metrics) and reporting them to telegraf as llm_* series.
+	EnableLLMMetricsScrape          bool `default:"true" help:"enable scraping llm inference engine metrics"`
+	LLMMetricsScrapeTimeoutSeconds  int  `default:"5" help:"timeout in seconds for one llm metrics scrape"`
+	LLMMetricsScrapeMaxConcurrent   int  `default:"8" help:"max concurrent llm metrics scrapes per scrape cycle"`
+	LLMMetricsScrapeIntervalSeconds int  `default:"15" help:"interval in seconds between llm engine metrics scrapes (independent of report_interval)"`
+	// LLMMetricsRateWindowSeconds is the sliding window used to derive
+	// prompt/generation/request rates from cumulative counters (default 75s).
+	LLMMetricsRateWindowSeconds int `default:"75" help:"sliding window in seconds for llm token/request rate derivation (0 = adjacent scrape only)"`
+
 	DisableSetCgroup bool `default:"false" help:"disable cgroup for guests"`
 
 	MaxReservedMemory int `default:"10240" help:"host reserved memory"`

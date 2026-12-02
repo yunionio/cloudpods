@@ -154,8 +154,8 @@ func IsLLMRerankerCategory(cats []string) bool {
 	return HasLLMModelCategory(cats, LLM_MODEL_CATEGORY_RERANKER)
 }
 
-// IsLLMOmniCategory reports whether cats needs vLLM-Omni (--omni), matching
-// GPUStack is_omni_model: image or text_to_speech.
+// IsLLMOmniCategory reports whether cats needs vLLM-Omni (--omni):
+// image or text_to_speech.
 func IsLLMOmniCategory(cats []string) bool {
 	return HasLLMModelCategory(cats, LLM_MODEL_CATEGORY_IMAGE) ||
 		HasLLMModelCategory(cats, LLM_MODEL_CATEGORY_TEXT_TO_SPEECH)

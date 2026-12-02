@@ -108,6 +108,10 @@ var All = []SMeasurement{
 	podProcess,
 	podDiskIo,
 
+	llmResource,
+	llmEngine,
+	llmScrape,
+
 	rabbitmqOverview,
 	rabbitmqNode,
 	rabbitmqQueue,

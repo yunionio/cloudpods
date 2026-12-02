@@ -99,14 +99,15 @@ type AiRoutingLog struct {
 
 // Model kind constants used by ChatUpstream.AllowsKind.
 const (
-	UpstreamKindChat        = "chat"
-	UpstreamKindCompletions = "completions"
-	UpstreamKindResponses   = "responses"
-	UpstreamKindMessages    = "messages"
-	UpstreamKindEmbeddings  = "embeddings"
-	UpstreamKindRerank      = "rerank"
-	UpstreamKindImages      = "images"
-	UpstreamKindSpeech      = "speech"
+	UpstreamKindChat          = "chat"
+	UpstreamKindCompletions   = "completions"
+	UpstreamKindResponses     = "responses"
+	UpstreamKindMessages      = "messages"
+	UpstreamKindEmbeddings    = "embeddings"
+	UpstreamKindRerank        = "rerank"
+	UpstreamKindImages        = "images"
+	UpstreamKindSpeech        = "speech"
+	UpstreamKindTranscription = "transcription"
 )
 
 // AllowsKind reports whether the resolved catalog model can serve the given API
@@ -119,6 +120,27 @@ const (
 // allowed so existing deployments keep working unchanged (an llm-categorized
 // upstream may still legitimately serve embeddings, e.g. Ollama).
 func (up *ChatUpstream) AllowsKind(kind string) error {
+	reject := func(category, expected string) error {
+		model := ""
+		if up != nil {
+			model = up.UpstreamModel
+			if model == "" {
+				model = up.AiModelId
+			}
+		}
+		return errors.Wrapf(httperrors.ErrInputParameter,
+			"model %s has category %q and cannot serve this API; use %s instead", model, category, expected)
+	}
+	if kind == UpstreamKindTranscription {
+		if up == nil || up.ModelConfig == nil {
+			return reject("", api.EndpointPathForCategory(api.ModelCategorySpeechToText))
+		}
+		category := up.ModelConfig.NormalizedCategory()
+		if category == api.ModelCategorySpeechToText {
+			return nil
+		}
+		return reject(category, api.EndpointPathForCategory(api.ModelCategorySpeechToText))
+	}
 	if up == nil || up.ModelConfig == nil {
 		return nil
 	}
@@ -126,41 +148,33 @@ func (up *ChatUpstream) AllowsKind(kind string) error {
 	if category == "" || category == api.ModelCategoryLLM {
 		return nil
 	}
-	reject := func(expected string) error {
-		model := up.UpstreamModel
-		if model == "" {
-			model = up.AiModelId
-		}
-		return errors.Wrapf(httperrors.ErrInputParameter,
-			"model %s has category %q and cannot serve this API; use %s instead", model, category, expected)
-	}
 	switch kind {
 	case UpstreamKindChat, UpstreamKindCompletions, UpstreamKindResponses, UpstreamKindMessages:
 		switch category {
 		case api.ModelCategoryEmbedding, api.ModelCategoryReranker,
 			api.ModelCategoryTextToSpeech, api.ModelCategorySpeechToText:
-			return reject(api.EndpointPathForCategory(category))
+			return reject(category, api.EndpointPathForCategory(category))
 		}
 	case UpstreamKindEmbeddings:
 		switch category {
 		case api.ModelCategoryReranker, api.ModelCategoryTextToSpeech, api.ModelCategorySpeechToText:
-			return reject(api.EndpointPathForCategory(category))
+			return reject(category, api.EndpointPathForCategory(category))
 		}
 	case UpstreamKindRerank:
 		switch category {
 		case api.ModelCategoryEmbedding, api.ModelCategoryTextToSpeech, api.ModelCategorySpeechToText:
-			return reject(api.EndpointPathForCategory(category))
+			return reject(category, api.EndpointPathForCategory(category))
 		}
 	case UpstreamKindImages:
 		switch category {
 		case api.ModelCategoryEmbedding, api.ModelCategoryReranker,
 			api.ModelCategoryTextToSpeech, api.ModelCategorySpeechToText:
-			return reject(api.EndpointPathForCategory(category))
+			return reject(category, api.EndpointPathForCategory(category))
 		}
 	case UpstreamKindSpeech:
 		switch category {
-		case api.ModelCategoryEmbedding, api.ModelCategoryReranker:
-			return reject(api.EndpointPathForCategory(category))
+		case api.ModelCategoryEmbedding, api.ModelCategoryReranker, api.ModelCategorySpeechToText:
+			return reject(category, api.EndpointPathForCategory(category))
 		}
 	}
 	return nil
