@@ -24,10 +24,11 @@ import (
 )
 
 var (
-	defaultEmbeddings = NewEmbeddingCompat()
-	defaultImages     = NewImagesCompat()
-	defaultRerank     = NewRerankCompat()
-	defaultSpeech     = NewSpeechCompat()
+	defaultEmbeddings    = NewEmbeddingCompat()
+	defaultImages        = NewImagesCompat()
+	defaultRerank        = NewRerankCompat()
+	defaultSpeech        = NewSpeechCompat()
+	defaultTranscription = NewTranscriptionCompat()
 )
 
 // Compat forwards OpenAI-shaped JSON to OpenAI-compatible upstreams.
@@ -121,4 +122,9 @@ func DefaultRerankCompat() providerapi.RerankProvider {
 // DefaultSpeechCompat returns the shared OpenAI-compatible speech adapter.
 func DefaultSpeechCompat() providerapi.SpeechProvider {
 	return defaultSpeech
+}
+
+// DefaultTranscriptionCompat returns the shared OpenAI-compatible transcription adapter.
+func DefaultTranscriptionCompat() providerapi.TranscriptionProvider {
+	return defaultTranscription
 }

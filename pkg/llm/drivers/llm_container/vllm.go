@@ -49,7 +49,7 @@ var protectedVLLMArgKeys = map[string]struct{}{
 
 // omniIncompatibleGlobalVLLMArgKeys are CLI flags that vLLM-Omni multi-stage
 // pipelines treat as stage-specific. Emitting them globally fails startup
-// (GPUStack parity: do not inject; strip stale SKU/LLMSpec values too).
+// (do not inject; strip stale SKU/LLMSpec values too).
 func omniIncompatibleGlobalVLLMArgKeys() map[string]struct{} {
 	return map[string]struct{}{
 		"max-model-len":          {},
@@ -233,8 +233,8 @@ func buildVLLMServeFlagsWithModelExpr(modelExpr string, servedModelNameExpr stri
 		fmt.Sprintf("--served-model-name %s", servedModelNameExpr),
 		fmt.Sprintf("--port %d", api.LLM_VLLM_DEFAULT_PORT),
 	}
-	// Omni multi-stage pipelines reject global --tensor-parallel-size (GPUStack
-	// parity: leave per-stage TP to the bundled deploy YAML).
+	// Omni multi-stage pipelines reject global --tensor-parallel-size;
+	// leave per-stage TP to the bundled deploy YAML.
 	if !omitGlobalTensorParallel {
 		flags = append(flags, fmt.Sprintf("--tensor-parallel-size %d", tensorParallelSize))
 	}

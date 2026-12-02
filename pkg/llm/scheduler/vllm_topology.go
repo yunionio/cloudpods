@@ -104,7 +104,7 @@ func gcdSlice(vals []int) int {
 	return g
 }
 
-// ValidateMultinodeTopology mirrors GPUStack validate_multinode_topology.
+// ValidateMultinodeTopology checks multi-node GPU topology and parallelism.
 func ValidateMultinodeTopology(gpuPerNode []int, user MultinodeUserParallelism) (*ValidatedTopology, error) {
 	if len(gpuPerNode) == 0 {
 		return nil, fmt.Errorf("vLLM multi-node: empty gpu_per_node")

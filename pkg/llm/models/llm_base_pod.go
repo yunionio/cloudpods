@@ -28,8 +28,8 @@ type PodPostStopCleanupConfig struct {
 //
 // HAMI slices still use HamiClaimMb (weight + framework + KV), split across
 // HAMI devices. Whole cards (UNLIMITED / EXCLUSIVE / MPS) use WholeCardClaimMb
-// (weight + framework only, matching GPUStack estimate_model_vram). A card fits
-// when MemorySize * WholeCardUtilization covers its share of that claim.
+// (weight + framework only). A card fits when MemorySize *
+// WholeCardUtilization covers its share of that claim.
 type isolatedDeviceVramPlan struct {
 	HamiClaimMb          int
 	WholeCardClaimMb     int
@@ -38,7 +38,7 @@ type isolatedDeviceVramPlan struct {
 
 // usesLegacySplit reports a call that only has the historical single claim.
 // That claim is split across every device, which keeps HAMI tests and callers
-// that have not opted into the GPUStack whole-card fit.
+// that have not opted into the whole-card fit.
 func (p isolatedDeviceVramPlan) usesLegacySplit() bool {
 	return p.WholeCardClaimMb == 0 && p.WholeCardUtilization == 0
 }

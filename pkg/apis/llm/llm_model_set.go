@@ -3,15 +3,15 @@ package llm
 import "strings"
 
 // LLMCatalogDoc is the shape of the YAML file pointed to by
-// options.ModelCatalogURL. Mirrors GPUStack's catalog with only the
-// model_sets section — draft models are not currently supported.
+// options.ModelCatalogURL. Catalog YAML with only the model_sets section —
+// draft models are not currently supported.
 type LLMCatalogDoc struct {
 	ModelSets []LLMModelSet `json:"model_sets" yaml:"model_sets"`
 }
 
 // LLMModelSet is a curated entry in the catalog — one logical model
 // (e.g. "Qwen3-8B") that may be deployed via one or more specs.
-// Schema mirrors GPUStack `ModelSet` / `ModelSetBase`.
+// Schema matches the catalog `ModelSet` / `ModelSetBase` shape.
 type LLMModelSet struct {
 	// Resource id exposed to mcclient / climc. The upstream catalog's logical
 	// key is name, so we mirror it as id for standard resource commands.
@@ -69,9 +69,9 @@ func (s *LLMModelSet) SizeInB() float64 {
 	}
 }
 
-// LLMModelSpec is one deployable variant under an LLMModelSet, matching
-// GPUStack's `ModelSpec`. The fields between `name` and `gpu_filters` are
-// spec-only; the rest come from the embedded ModelSource + ModelSpecBase shape.
+// LLMModelSpec is one deployable variant under an LLMModelSet. The fields
+// between `name` and `gpu_filters` are spec-only; the rest come from the
+// embedded ModelSource + ModelSpecBase shape.
 type LLMModelSpec struct {
 	// Optional human-readable label distinguishing this spec within its set.
 	Name string `json:"name,omitempty" yaml:"name,omitempty"`
@@ -85,9 +85,9 @@ type LLMModelSpec struct {
 	// --- ModelSource fields (one source.*_repo_id / *_path is required) ---
 
 	// Source enum: "huggingface" | "model_scope" | "local_path" | "ollama".
-	// The "ollama" value is a OneCloud extension — GPUStack's upstream schema
-	// only has the first three. When Source == "ollama", the model is pulled
-	// from Ollama's registry via OllamaModel / OllamaTag.
+	// The "ollama" value is a OneCloud extension beyond the usual
+	// huggingface / model_scope / local_path sources. When Source == "ollama",
+	// the model is pulled from Ollama's registry via OllamaModel / OllamaTag.
 	Source              string `json:"source" yaml:"source"`
 	HuggingfaceRepoId   string `json:"huggingface_repo_id,omitempty" yaml:"huggingface_repo_id,omitempty"`
 	HuggingfaceFilename string `json:"huggingface_filename,omitempty" yaml:"huggingface_filename,omitempty"`
@@ -126,7 +126,7 @@ type LLMModelSpec struct {
 	ModelSetName string `json:"model_set_name,omitempty" yaml:"-"`
 }
 
-// LLMGPUFilters matches GPUStack's `GPUFilters`. `vendor` and `vendor_variant`
+// LLMGPUFilters describes catalog GPU constraints. `vendor` and `vendor_variant`
 // accept either a single string (`vendor: ascend`) or a list of strings
 // (`vendor: [nvidia, amd]`) in the YAML — normalised to []string at decode
 // time via UnmarshalYAML.

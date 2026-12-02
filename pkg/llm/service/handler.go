@@ -398,7 +398,7 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 	app.AddHandler("GET", "/ollama-registry.yaml", handleOllamaRegistryYAML)
 
 	// Catalog endpoints — backed by an in-memory store fed by an external YAML.
-	// Two-level structure matches GPUStack: sets (browsable cards) + specs
+	// Two-level structure: sets (browsable cards) + specs
 	// (deployable variants under one set).
 	app.AddHandler2("GET", "/llm_model_sets", auth.Authenticate(handleLLMModelSetList), nil, "llm_model_set_list", nil)
 	app.AddHandler2("GET", "/llm_model_sets/sources", auth.Authenticate(handleLLMModelSetSources), nil, "llm_model_set_sources", nil)
