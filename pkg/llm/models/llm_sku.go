@@ -152,7 +152,8 @@ func (manager *SLLMSkuManager) FetchCustomizeColumns(
 		res[i].ModelScopeFilePath = sku.ModelScopeFilePath
 		res[i].LocalPath = sku.LocalPath
 		res[i].PreferHosts = GetSkuPreferHosts(&sku)
-		res[i].Categories = sku.Categories
+		// Empty categories fall back to ["llm"] so list/detail always expose a serving type.
+		res[i].Categories = api.NormalizeLLMModelCategories(sku.Categories)
 		res[i].BackendVersion = sku.BackendVersion
 		res[i].BackendParameters = sku.BackendParameters
 		for _, v := range details {
@@ -409,7 +410,7 @@ func (sku *SLLMSku) EstimateModelVramMb() int {
 	return EstimateModelVramMbFromMountedModels(sku.LLMType, sku.GetMountedModels())
 }
 
-// isolatedDeviceVramPlan selects the GPUStack whole-card claim (no KV) and the
+// isolatedDeviceVramPlan selects the whole-card claim (no KV) and the
 // configured gpu-memory-utilization, while HAMI keeps the KV-inclusive claim.
 func (sku *SLLMSku) isolatedDeviceVramPlan() isolatedDeviceVramPlan {
 	if sku == nil {

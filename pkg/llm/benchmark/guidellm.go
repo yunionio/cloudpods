@@ -225,7 +225,7 @@ func ApplyGuideLLMAPIKey(spec *GuideLLMSpec, apiKey string) {
 }
 
 // ApplyGuideLLMModelsHealthCheck points GuideLLM's startup probe at /v1/models.
-// OpenAI-compatible gateways such as GPUStack do not serve /health.
+// OpenAI-compatible gateways typically do not serve /health.
 func ApplyGuideLLMModelsHealthCheck(spec *GuideLLMSpec) {
 	if spec == nil {
 		return

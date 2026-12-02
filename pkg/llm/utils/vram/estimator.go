@@ -2,8 +2,7 @@ package vram
 
 import api "yunion.io/x/onecloud/pkg/apis/llm"
 
-// VRAM-claim estimation, mirroring GPUStack's `estimate_model_vram()` in
-// `gpustack/policies/utils.py`.
+// VRAM-claim estimation for scheduling / fit checks.
 //
 // Formula:
 //

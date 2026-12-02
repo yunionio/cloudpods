@@ -13,11 +13,11 @@ func TestEstimateClaimMb(t *testing.T) {
 		weightBytes int64
 		llmType     string
 		// minMb / maxMb form an acceptance band (the formula is heuristic;
-		// we don't pin exact bytes, just confirm we're in GPUStack's ballpark).
+		// we don't pin exact bytes, just confirm we're in the expected ballpark).
 		minMb int
 		maxMb int
 	}{
-		// Reference numbers from GPUStack's docstring (bf16):
+		// Reference numbers for bf16 heuristic:
 		//   0.5B → ~3.1 GiB
 		//   3B   → ~8.9 GiB
 		//   7B   → ~19.0 GiB
