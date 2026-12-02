@@ -48,6 +48,7 @@ import (
 	billing_api "yunion.io/x/onecloud/pkg/apis/billing"
 	api "yunion.io/x/onecloud/pkg/apis/compute"
 	imageapi "yunion.io/x/onecloud/pkg/apis/image"
+	llmapi "yunion.io/x/onecloud/pkg/apis/llm"
 	schedapi "yunion.io/x/onecloud/pkg/apis/scheduler"
 	"yunion.io/x/onecloud/pkg/cloudcommon/cmdline"
 	"yunion.io/x/onecloud/pkg/cloudcommon/consts"
@@ -3210,6 +3211,8 @@ func (self *SGuest) getExtBandwidth() int {
 func (self *SGuestManager) GetMetadataHiddenKeys() []string {
 	return []string{
 		api.VM_METADATA_CREATE_PARAMS,
+		// Internal llm monitoring hint consumed by the host agent.
+		llmapi.LLMPodMetadataMetrics,
 	}
 }
 

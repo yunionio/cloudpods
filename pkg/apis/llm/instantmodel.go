@@ -94,9 +94,8 @@ type InstantModelResumeImportInput struct {
 }
 
 // InstantModelVramRequirement reports the heuristic VRAM needed to run this
-// model, mirroring GPUStack's `estimate_model_vram`. Returns
-// `vram_required_mb=0` when `weight_size_bytes` is unknown — callers should
-// treat 0 as "no constraint", same as the scheduler does.
+// model. Returns `vram_required_mb=0` when `weight_size_bytes` is unknown —
+// callers should treat 0 as "no constraint", same as the scheduler does.
 type InstantModelVramRequirement struct {
 	LlmType         string `json:"llm_type"`
 	WeightSizeBytes int64  `json:"weight_size_bytes"`
