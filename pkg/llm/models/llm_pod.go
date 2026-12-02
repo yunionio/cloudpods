@@ -51,6 +51,15 @@ func GetLLMPodCreateInput(
 		return nil, errors.Wrap(err, "GetDriverPodContainers")
 	}
 
+	// Tell the host agent how to scrape this pod's engine metrics. The target
+	// travels as guest metadata and is only written for pods that run an
+	// inference backend with a mounted model.
+	if metricsTarget := BuildLLMMetricsTarget(llm, sku); metricsTarget != nil {
+		if err := AttachLLMMetricsTarget(data, metricsTarget); err != nil {
+			return nil, errors.Wrap(err, "AttachLLMMetricsTarget")
+		}
+	}
+
 	data.Pod = &computeapi.PodCreateInput{
 		HostIPC:                  true,
 		Containers:               containers,

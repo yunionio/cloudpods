@@ -64,6 +64,52 @@ func SetResourceMetricValue(rv *monitor.ResourceMetricValues, key string, val fl
 		rv.NetInRate = &val
 	case "net_out_rate":
 		rv.NetOutRate = &val
+	case "gpu_util":
+		rv.GpuUtil = &val
+	case "gpu_mem_util":
+		rv.GpuMemUtil = &val
+	case "gpu_mem_used_mb":
+		rv.GpuMemUsedMb = &val
+	case "requests_running":
+		rv.RequestsRunning = &val
+	case "requests_waiting":
+		rv.RequestsWaiting = &val
+	case "kv_cache_usage":
+		rv.KvCacheUsage = &val
+	case "prefix_cache_hit_rate":
+		rv.PrefixCacheHitRate = &val
+	case "prompt_tokens_per_second":
+		rv.PromptTokensPerSecond = &val
+	case "generation_tokens_per_second":
+		rv.GenerationTokensPerSecond = &val
+	case "request_success_per_second":
+		rv.RequestSuccessPerSecond = &val
+	case "ttft_seconds_avg":
+		rv.TtftSecondsAvg = &val
+	case "ttft_seconds_p95":
+		rv.TtftSecondsP95 = &val
+	case "tpot_seconds_avg":
+		rv.TpotSecondsAvg = &val
+	case "tpot_seconds_p95":
+		rv.TpotSecondsP95 = &val
+	case "e2e_seconds_avg":
+		rv.E2eSecondsAvg = &val
+	case "e2e_seconds_p95":
+		rv.E2eSecondsP95 = &val
+	case "itl_seconds_avg":
+		rv.ItlSecondsAvg = &val
+	case "queue_seconds_avg":
+		rv.QueueSecondsAvg = &val
+	case "queue_seconds_p95":
+		rv.QueueSecondsP95 = &val
+	case "prefill_seconds_avg":
+		rv.PrefillSecondsAvg = &val
+	case "decode_seconds_avg":
+		rv.DecodeSecondsAvg = &val
+	case "scrape_status":
+		rv.ScrapeStatus = &val
+	case "scrape_duration_ms":
+		rv.ScrapeDurationMs = &val
 	}
 }
 
@@ -111,7 +157,49 @@ func (d *sGuestMetricDriver) GetMetricSpecs() []ResourceMetricSpec {
 	}
 }
 
+// sLLMMetricDriver 大模型推理实例（SLLM）监控指标驱动。
+//
+// llm_resource / llm_engine / llm_scrape 由宿主机 agent 采集（见
+// pkg/hostman/hostmetrics/llm_metrics.go），以 llm_id 为 tag 写入 telegraf。
+type sLLMMetricDriver struct{}
+
+func (d *sLLMMetricDriver) GetResType() string {
+	return monitor.METRIC_RES_TYPE_LLM
+}
+
+func (d *sLLMMetricDriver) GetTagKey() string {
+	return monitor.MEASUREMENT_TAG_ID[monitor.METRIC_RES_TYPE_LLM]
+}
+
+// GetMetricSpecs groups fields that are written together, because the query
+// engine keeps only the last point where every selected field is present.
+// Grouping avoids one backend-missing field voiding a whole measurement.
+func (d *sLLMMetricDriver) GetMetricSpecs() []ResourceMetricSpec {
+	return []ResourceMetricSpec{
+		{"llm_resource", []string{"cpu_usage_rate", "mem_usage_rate"}, []string{"cpu_usage", "mem_usage"}},
+		{"llm_resource", []string{"gpu_util", "gpu_mem_util", "gpu_mem_used_mb"}, []string{"gpu_util", "gpu_mem_util", "gpu_mem_used_mb"}},
+		{"llm_engine", []string{"requests_running", "requests_waiting", "kv_cache_usage"}, []string{"requests_running", "requests_waiting", "kv_cache_usage"}},
+		{"llm_engine", []string{"prefix_cache_hit_rate"}, []string{"prefix_cache_hit_rate"}},
+		{"llm_engine", []string{"prompt_tokens_per_second", "generation_tokens_per_second"}, []string{"prompt_tokens_per_second", "generation_tokens_per_second"}},
+		{"llm_engine", []string{"request_success_per_second"}, []string{"request_success_per_second"}},
+		// Keep latency families in separate specs: a missing field voids the
+		// whole point, and not every backend exposes every histogram.
+		{"llm_engine", []string{"ttft_seconds_avg", "e2e_seconds_avg"}, []string{"ttft_seconds_avg", "e2e_seconds_avg"}},
+		{"llm_engine", []string{"ttft_seconds_p95"}, []string{"ttft_seconds_p95"}},
+		{"llm_engine", []string{"e2e_seconds_p95"}, []string{"e2e_seconds_p95"}},
+		{"llm_engine", []string{"tpot_seconds_avg"}, []string{"tpot_seconds_avg"}},
+		{"llm_engine", []string{"tpot_seconds_p95"}, []string{"tpot_seconds_p95"}},
+		{"llm_engine", []string{"itl_seconds_avg"}, []string{"itl_seconds_avg"}},
+		{"llm_engine", []string{"queue_seconds_avg"}, []string{"queue_seconds_avg"}},
+		{"llm_engine", []string{"queue_seconds_p95"}, []string{"queue_seconds_p95"}},
+		{"llm_engine", []string{"prefill_seconds_avg"}, []string{"prefill_seconds_avg"}},
+		{"llm_engine", []string{"decode_seconds_avg"}, []string{"decode_seconds_avg"}},
+		{"llm_scrape", []string{"status", "duration_ms"}, []string{"scrape_status", "scrape_duration_ms"}},
+	}
+}
+
 func init() {
 	RegisterResourceMetricDriver(&sHostMetricDriver{})
 	RegisterResourceMetricDriver(&sGuestMetricDriver{})
+	RegisterResourceMetricDriver(&sLLMMetricDriver{})
 }

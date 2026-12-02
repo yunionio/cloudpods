@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -30,6 +31,38 @@ func (cr *containerRunner) RunInPodNetNS(podId string, run func() error) error {
 	}
 	log.Infof("[startup-probe-trace] pod netns path pod=%s path=%s", podId, netNSPath)
 	return runInNetNSPath(netNSPath, run)
+}
+
+// PodNetNSDialer returns a net.Dialer DialContext function that dials inside the
+// pod's network namespace. HTTP clients must dial through it, because
+// http.Transport dials on its own goroutines and cannot inherit a netns switch
+// made by the caller.
+func (m *SGuestManager) PodNetNSDialer(podId string) (func(ctx context.Context, network, address string) (net.Conn, error), error) {
+	srv, ok := m.GetServer(podId)
+	if !ok {
+		return nil, errors.Errorf("server %s not found", podId)
+	}
+	pod, ok := srv.(*sPodGuestInstance)
+	if !ok {
+		return nil, errors.Errorf("server %s is not a pod instance", podId)
+	}
+	netNSPath, err := pod.getPodNetNSPath(context.Background())
+	if err != nil {
+		return nil, errors.Wrap(err, "get pod netns path")
+	}
+	dialer := &net.Dialer{}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		var conn net.Conn
+		err := runInNetNSPath(netNSPath, func() error {
+			var dialErr error
+			conn, dialErr = dialer.DialContext(ctx, network, address)
+			return dialErr
+		})
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
+	}, nil
 }
 
 func (s *sPodGuestInstance) getPodNetNSPath(ctx context.Context) (string, error) {

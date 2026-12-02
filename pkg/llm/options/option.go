@@ -69,7 +69,7 @@ type LLMOptions struct {
 	LLMCatalogRefreshIntervalMinutes int    `help:"Catalog refresh interval in minutes; 0 disables periodic refresh" default:"60"`
 
 	// Server-side proxy for outbound HuggingFace / ModelScope calls (used by
-	// the dashboard for model browsing). Mirrors GPUStack's /v1/proxy design.
+	// the dashboard for model browsing).
 	HuggingFaceEndpoint string `help:"Replacement endpoint for huggingface.co (e.g., https://hf-mirror.com); empty means no substitution"`
 	HuggingFaceToken    string `help:"Optional HuggingFace bearer token; injected as Authorization header on huggingface.co requests"`
 
