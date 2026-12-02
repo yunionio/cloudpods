@@ -223,7 +223,7 @@ type SHostOptions struct {
 
 	DisableGPU                           bool     `help:"force disable GPU detect" default:"false" json:"disable_gpu"`
 	DisableCustomDevice                  bool     `help:"force disable custom pci device detect" default:"false" json:"disable_custom_device"`
-	DisableUSB                           bool     `help:"force disable USB detect" default:"true" json:"disable_usb"`
+	DisableUSB                           bool     `help:"force disable USB detect" default:"false" json:"disable_usb"`
 	DisablePassthroughWithVendorDeviceId bool     `help:"disable usb passthrough with vendor device id" default:"false" json:"disable_passthrough_with_vendor_device_id"`
 	SRIOVNics                            []string `help:"nics enable sriov" json:"sriov_nics"`
 	OvsOffloadNics                       []string `help:"nics enable ovs offload" json:"ovs_offload_nics"`
