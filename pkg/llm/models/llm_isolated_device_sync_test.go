@@ -197,7 +197,7 @@ func TestGroupIsolatedDeviceAttachConfigs(t *testing.T) {
 }
 
 func TestWholeCardScheduleMemoryUsesUtilizationNotKV(t *testing.T) {
-	// weight*1.2+2GiB fits in 2x16311 MiB at 0.9 (GPUStack). Adding the KV
+	// weight*1.2+2GiB fits in 2x16311 MiB at 0.9. Adding the KV
 	// reserve and splitting evenly asks each card for 18519 MiB, which a
 	// 16311 MiB RTX 5060 Ti cannot satisfy.
 	const (
@@ -211,7 +211,7 @@ func TestWholeCardScheduleMemoryUsesUtilizationNotKV(t *testing.T) {
 	}
 	want := wholeCardScheduleMemoryMb(modelClaimMb, 2, 0.9)
 	if want >= cardMb {
-		t.Fatalf("GPUStack floor %d should fit in %d MiB", want, cardMb)
+		t.Fatalf("whole-card floor %d should fit in %d MiB", want, cardMb)
 	}
 	if want != 16026 {
 		t.Fatalf("ceil(28846/(2*0.9)) = %d, want 16026", want)

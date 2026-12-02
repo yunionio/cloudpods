@@ -632,7 +632,8 @@ func (man *SLLMDeploymentManager) FetchCustomizeColumns(
 				res[i].ModelScopeModelId = sku.ModelScopeModelId
 				res[i].ModelScopeFilePath = sku.ModelScopeFilePath
 				res[i].LocalPath = sku.LocalPath
-				res[i].Categories = sku.Categories
+				// Empty categories fall back to ["llm"] so list/detail always expose a serving type.
+				res[i].Categories = api.NormalizeLLMModelCategories(sku.Categories)
 				res[i].Backend = sku.LLMType
 				res[i].BackendVersion = sku.BackendVersion
 				fillDeploymentDerivedParallelism(&res[i], models[i], sku)
@@ -1266,7 +1267,7 @@ func (model *SLLMDeployment) ValidateStopInput(
 	return nil
 }
 
-// PerformStop scales the deployment to zero replicas (GPUStack-style stop).
+// PerformStop scales the deployment to zero replicas.
 func (model *SLLMDeployment) PerformStop(
 	ctx context.Context,
 	userCred mcclient.TokenCredential,

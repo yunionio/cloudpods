@@ -344,9 +344,9 @@ type LLMSchedulableHostInfo struct {
 	BestGpuModel  string `json:"best_gpu_model,omitempty"`
 }
 
-// LLMSchedulableCheckOutput mirrors GPUStack's ModelEvaluationResult:
-// a yes/no verdict plus per-host detail so the caller can surface a
-// meaningful message ("not enough VRAM on any host", "host X qualifies", …).
+// LLMSchedulableCheckOutput is a yes/no verdict plus per-host detail so the
+// caller can surface a meaningful message ("not enough VRAM on any host",
+// "host X qualifies", …).
 type LLMSchedulableCheckOutput struct {
 	Schedulable        bool                     `json:"schedulable"`
 	VramClaimMb        int                      `json:"vram_claim_mb"`

@@ -27,6 +27,8 @@ const (
 	AlertResourceTypeCloudaccount AlertResourceType = "cloudaccount"
 	// AlertResourceTypeVM means virtual machine guest resource
 	AlertResourceTypeVM AlertResourceType = "vm"
+	// AlertResourceTypeLLM means an llm inference instance (SLLM)
+	AlertResourceTypeLLM AlertResourceType = "llm"
 )
 
 type AlertResourceCreateInput struct {

@@ -21,6 +21,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/cadvisor/utils/sysfs"
@@ -36,6 +37,7 @@ import (
 
 	billing_api "yunion.io/x/onecloud/pkg/apis/billing"
 	"yunion.io/x/onecloud/pkg/apis/compute"
+	llmapi "yunion.io/x/onecloud/pkg/apis/llm"
 	"yunion.io/x/onecloud/pkg/hostman/guestman"
 	"yunion.io/x/onecloud/pkg/hostman/guestman/desc"
 	"yunion.io/x/onecloud/pkg/hostman/hostinfo/hostconsts"
@@ -73,6 +75,8 @@ type IHostInfo interface {
 	GetNvidiaGpuIndexByDeviceIds(ids []string) map[string]int
 	GetContainerIluvatarGpuMemSizeByIndex(index int) int
 	ReportHostDmesg(data []compute.SKmsgEntry) error
+	// GetHostId returns the host agent id, used as a tag on llm metrics.
+	GetHostId() string
 }
 
 var hostDmesgCollector *SHostDmesgCollector
@@ -103,6 +107,9 @@ func Stop() {
 
 func (m *SHostMetricsCollector) Start() {
 	m.running = true
+	if m.guestMonitor != nil {
+		m.guestMonitor.startLLMEngineScrapeLoop()
+	}
 	for m.running {
 		m.runMain()
 		time.Sleep(time.Second * 1)
@@ -111,6 +118,9 @@ func (m *SHostMetricsCollector) Start() {
 
 func (m *SHostMetricsCollector) Stop() {
 	m.running = false
+	if m.guestMonitor != nil {
+		m.guestMonitor.stopLLMEngineScrapeLoop()
+	}
 }
 
 func (m *SHostMetricsCollector) runMain() {
@@ -185,14 +195,29 @@ type SGuestMonitorCollector struct {
 	prevPids       map[string]int
 	prevReportData map[string]*GuestMetrics
 	hostInfo       IHostInfo
+
+	// llmTargets is the per-pod metrics target decoded from guest metadata;
+	// llmEngines holds the latest engine scrape results (updated by an
+	// independent scrape loop so CollectReportData is not blocked).
+	llmMu             sync.RWMutex
+	llmTargets        map[string]*llmapi.LLMMetricsTarget
+	llmEngines        map[string]*llmEngineScrapeResult
+	prevLLMEngine     map[string]map[string]float64
+	prevLLMEngineHist map[string]map[string]llmHistVector
+	prevLLMEngineAt   map[string]time.Time
+	// llmRateHistory keeps recent counter samples so token/request rates can
+	// be derived over a sliding window.
+	llmRateHistory map[string][]llmRateSample
+	llmScrapeStop  chan struct{}
 }
 
 func NewGuestMonitorCollector(hostInfo IHostInfo) *SGuestMonitorCollector {
 	return &SGuestMonitorCollector{
-		monitors:       make(map[string]*SGuestMonitor, 0),
-		prevPids:       make(map[string]int, 0),
-		prevReportData: make(map[string]*GuestMetrics, 0),
-		hostInfo:       hostInfo,
+		monitors:        make(map[string]*SGuestMonitor, 0),
+		prevPids:        make(map[string]int, 0),
+		prevReportData:  make(map[string]*GuestMetrics, 0),
+		hostInfo:        hostInfo,
+		prevLLMEngineAt: make(map[string]time.Time, 0),
 	}
 }
 
@@ -358,6 +383,10 @@ func (s *SGuestMonitorCollector) CollectReportData(now, last time.Time) (ret str
 	}
 	s.saveNicTraffics(reportData, gms, now, last)
 
+	// Refresh llm target metadata only; engine /metrics scrapes run on their
+	// own ticker so a slow inference endpoint cannot stall pod_* reporting.
+	s.refreshLLMTargets(gms)
+
 	s.prevReportData = reportData
 	ret = s.toTelegrafReportData(reportData)
 	return
@@ -483,8 +512,19 @@ func (s *SGuestMonitorCollector) toTelegrafReportData(data map[string]*GuestMetr
 			tags["project_domain"] = projectDomain
 		}
 		ret = append(ret, report.toTelegrafData(tags)...)
+		// llm series carry their own res_type=llm tag set and are reported
+		// next to (not inside) the pod_* series above.
+		ret = append(ret, s.toLLMTelegrafData(guestId, report, s.hostId())...)
 	}
 	return strings.Join(ret, "\n")
+}
+
+// hostId returns the host agent id used as a tag on llm series.
+func (s *SGuestMonitorCollector) hostId() string {
+	if s.hostInfo == nil {
+		return ""
+	}
+	return s.hostInfo.GetHostId()
 }
 
 func (s *SGuestMonitorCollector) cleanedPrevData(gms map[string]*SGuestMonitor) {
@@ -492,10 +532,26 @@ func (s *SGuestMonitorCollector) cleanedPrevData(gms map[string]*SGuestMonitor) 
 		if gm, ok := gms[guestId]; !ok {
 			delete(s.prevReportData, guestId)
 			delete(s.prevPids, guestId)
+			// A gone pod must not leave engine counters behind: a restarted
+			// container reuses the guest id but starts counters from zero.
+			s.llmMu.Lock()
+			delete(s.prevLLMEngine, guestId)
+			delete(s.prevLLMEngineHist, guestId)
+			delete(s.prevLLMEngineAt, guestId)
+			delete(s.llmRateHistory, guestId)
+			delete(s.llmEngines, guestId)
+			s.llmMu.Unlock()
 		} else {
 			if s.prevPids[guestId] != gm.Pid {
 				delete(s.prevReportData, guestId)
 				delete(s.prevPids, guestId)
+				s.llmMu.Lock()
+				delete(s.prevLLMEngine, guestId)
+				delete(s.prevLLMEngineHist, guestId)
+				delete(s.prevLLMEngineAt, guestId)
+				delete(s.llmRateHistory, guestId)
+				delete(s.llmEngines, guestId)
+				s.llmMu.Unlock()
 			}
 		}
 	}

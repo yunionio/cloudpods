@@ -434,8 +434,9 @@ func upsertAiModel(session *mcclient.ClientSession, name, providerId, modelKey, 
 	if cfg := aiproxyModelConfigForCategories(categories); cfg != nil {
 		params.Set("config", jsonutils.Marshal(cfg))
 	} else if firstResourceConfigCategory(rows) != "" {
-		// The SKU was switched away from embedding/reranker: clear the stale
-		// category so the model is no longer rejected on chat endpoints.
+		// The SKU was switched away from a specialized category (embedding /
+		// reranker / STT / TTS / image): clear the stale category so the model
+		// is no longer rejected on chat endpoints.
 		params.Set("config", jsonutils.NewDict())
 	}
 	if pid := strings.TrimSpace(projectId); pid != "" {
@@ -484,6 +485,12 @@ func aiproxyModelConfigForCategories(categories []string) *apapi.SAiModelConfig 
 		return &apapi.SAiModelConfig{Category: apapi.ModelCategoryEmbedding, InputModalities: []string{"text"}}
 	case api.IsLLMRerankerCategory(categories):
 		return &apapi.SAiModelConfig{Category: apapi.ModelCategoryReranker, InputModalities: []string{"text"}}
+	case api.HasLLMModelCategory(categories, api.LLM_MODEL_CATEGORY_SPEECH_TO_TEXT):
+		return &apapi.SAiModelConfig{Category: apapi.ModelCategorySpeechToText, InputModalities: []string{"audio"}}
+	case api.HasLLMModelCategory(categories, api.LLM_MODEL_CATEGORY_TEXT_TO_SPEECH):
+		return &apapi.SAiModelConfig{Category: apapi.ModelCategoryTextToSpeech, InputModalities: []string{"text"}}
+	case api.HasLLMModelCategory(categories, api.LLM_MODEL_CATEGORY_IMAGE):
+		return &apapi.SAiModelConfig{Category: apapi.ModelCategoryImage, InputModalities: []string{"text"}}
 	default:
 		return nil
 	}

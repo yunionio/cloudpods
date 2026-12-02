@@ -59,7 +59,7 @@ type catalogSlot struct {
 
 // SLLMModelSetManager is an in-memory store of curated model sets (and their
 // deployable specs) loaded from a configurable YAML source. The YAML shape
-// matches GPUStack's model catalog (`model_sets` + `draft_models`).
+// matches the model catalog YAML (`model_sets` + `draft_models`).
 //
 // When the configured source is a built-in HuggingFace catalog URL, the
 // manager loads both the HuggingFace and ModelScope YAML mirrors into separate
@@ -104,7 +104,7 @@ func GetLLMModelSetManager() *SLLMModelSetManager {
 // doesn't block service startup) and an optional periodic refresh.
 //
 // source may be either a local file path or an http(s) URL — same convention
-// as GPUStack's --model-catalog-file flag.
+// as a --model-catalog-file style path or URL.
 func (m *SLLMModelSetManager) Start(ctx context.Context, source string, interval time.Duration) {
 	if source == "" {
 		source = DefaultModelCatalogURL

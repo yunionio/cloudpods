@@ -40,6 +40,7 @@ var (
 		METRIC_RES_TYPE_CLOUDACCOUNT: "cloudaccount_name",
 		METRIC_RES_TYPE_STORAGE:      "storage_name",
 		METRIC_RES_TYPE_AGENT:        "vm_name",
+		METRIC_RES_TYPE_LLM:          "llm_name",
 	}
 	MEASUREMENT_TAG_ID = map[string]string{
 		METRIC_RES_TYPE_HOST:         "host_id",
@@ -52,6 +53,7 @@ var (
 		METRIC_RES_TYPE_TENANT:       "tenant_id",
 		METRIC_RES_TYPE_DOMAIN:       "domain_id",
 		METRIC_RES_TYPE_STORAGE:      "storage_id",
+		METRIC_RES_TYPE_LLM:          "llm_id",
 	}
 	AlertReduceFunc = map[string]string{
 		"avg":          "average value",
@@ -353,6 +355,52 @@ type ResourceMetricValues struct {
 	NetInRate *float64 `json:"net_in_rate"`
 	// 网络出流量 (bps)
 	NetOutRate *float64 `json:"net_out_rate"`
+	// GPU 使用率 (%)
+	GpuUtil *float64 `json:"gpu_util"`
+	// GPU 显存使用率 (%)
+	GpuMemUtil *float64 `json:"gpu_mem_util"`
+	// GPU 已用显存 (MB)
+	GpuMemUsedMb *float64 `json:"gpu_mem_used_mb"`
+	// 正在处理的推理请求数
+	RequestsRunning *float64 `json:"requests_running"`
+	// 排队等待的推理请求数
+	RequestsWaiting *float64 `json:"requests_waiting"`
+	// KV cache 使用率 (0-1)
+	KvCacheUsage *float64 `json:"kv_cache_usage"`
+	// Prefix cache 命中率 (0-1)
+	PrefixCacheHitRate *float64 `json:"prefix_cache_hit_rate"`
+	// prompt token 吞吐 (tokens/s)
+	PromptTokensPerSecond *float64 `json:"prompt_tokens_per_second"`
+	// 生成 token 吞吐 (tokens/s)
+	GenerationTokensPerSecond *float64 `json:"generation_tokens_per_second"`
+	// 成功请求吞吐 (req/s)
+	RequestSuccessPerSecond *float64 `json:"request_success_per_second"`
+	// 平均首 token 延迟 (s)
+	TtftSecondsAvg *float64 `json:"ttft_seconds_avg"`
+	// 首 token 延迟 p95 (s)
+	TtftSecondsP95 *float64 `json:"ttft_seconds_p95"`
+	// 平均每 token 输出延迟 (s)
+	TpotSecondsAvg *float64 `json:"tpot_seconds_avg"`
+	// 每 token 输出延迟 p95 (s)
+	TpotSecondsP95 *float64 `json:"tpot_seconds_p95"`
+	// 平均端到端延迟 (s)
+	E2eSecondsAvg *float64 `json:"e2e_seconds_avg"`
+	// 端到端延迟 p95 (s)
+	E2eSecondsP95 *float64 `json:"e2e_seconds_p95"`
+	// 平均 token 间隔延迟 (s)
+	ItlSecondsAvg *float64 `json:"itl_seconds_avg"`
+	// 平均排队时间 (s)
+	QueueSecondsAvg *float64 `json:"queue_seconds_avg"`
+	// 排队时间 p95 (s)
+	QueueSecondsP95 *float64 `json:"queue_seconds_p95"`
+	// 平均 prefill 时间 (s)
+	PrefillSecondsAvg *float64 `json:"prefill_seconds_avg"`
+	// 平均 decode 时间 (s)
+	DecodeSecondsAvg *float64 `json:"decode_seconds_avg"`
+	// 引擎指标抓取状态 (1 成功 / 0 失败)
+	ScrapeStatus *float64 `json:"scrape_status"`
+	// 引擎指标抓取耗时 (ms)
+	ScrapeDurationMs *float64 `json:"scrape_duration_ms"`
 	// 告警状态: init/attach/alerting
 	AlertState string `json:"alert_state"`
 }
