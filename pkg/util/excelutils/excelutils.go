@@ -18,7 +18,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	excelize "github.com/xuri/excelize/v2"
@@ -126,13 +128,51 @@ func exportRow(xlsx *excelize.File, data jsonutils.JSONObject, keys []string, ro
 	}
 }
 
+// setExportDefaultStyle avoids invisible text in viewers (e.g. WeChat) that mishandle excelize default theme.
+func setExportDefaultStyle(xlsx *excelize.File, sheet string, rowCount, colCount int) error {
+	if rowCount < 1 || colCount < 1 {
+		return nil
+	}
+	styleID, err := xlsx.NewStyle(&excelize.Style{
+		Font: &excelize.Font{Color: "000000"},
+	})
+	if err != nil {
+		return err
+	}
+	lastCol := decimal2Alphabet(colCount - 1)
+	lastCell := fmt.Sprintf("%s%d", lastCol, rowCount)
+	return xlsx.SetCellStyle(sheet, "A1", lastCell, styleID)
+}
+
 func Export(data []jsonutils.JSONObject, keys []string, texts []string, writer io.Writer) error {
 	xlsx := excelize.NewFile()
-	exportHeader(xlsx, texts, 1, "")
+	sheet := DEFAULT_SHEET
+	exportHeader(xlsx, texts, 1, sheet)
 	for i := 0; i < len(data); i += 1 {
-		exportRow(xlsx, data[i], keys, i+2, "")
+		exportRow(xlsx, data[i], keys, i+2, sheet)
+	}
+	if idx, err := xlsx.GetSheetIndex(sheet); err == nil && idx >= 0 {
+		xlsx.SetActiveSheet(idx)
+	}
+	rowCount := len(data) + 1
+	if err := setExportDefaultStyle(xlsx, sheet, rowCount, len(keys)); err != nil {
+		return err
 	}
 	return xlsx.Write(writer)
+}
+
+// ExportHTTP writes list export xlsx with headers suited for Office / WeChat preview.
+func ExportHTTP(w http.ResponseWriter, data []jsonutils.JSONObject, keys []string, texts []string, fileName string) error {
+	var buf bytes.Buffer
+	if err := Export(data, keys, texts, &buf); err != nil {
+		return err
+	}
+	body := buf.Bytes()
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.xlsx"`, fileName))
+	_, err := w.Write(body)
+	return err
 }
 
 // key:data中对应的key,text:头
