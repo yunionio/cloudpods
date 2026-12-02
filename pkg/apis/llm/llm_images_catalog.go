@@ -12,6 +12,8 @@ type LLMImagesCatalogItem struct {
 	Description string                 `json:"description,omitempty" yaml:"description"`
 	AppName     string                 `json:"app_name,omitempty" yaml:"app_name"`
 	Desktop     *LLMImageDesktopConfig `json:"desktop,omitempty" yaml:"desktop"`
+	// Capabilities marks optional features (e.g. "omni" for vLLM-Omni images).
+	Capabilities []string `json:"capabilities,omitempty" yaml:"capabilities,omitempty"`
 
 	// Bundle fields
 	Name       string                        `json:"name,omitempty" yaml:"name"`

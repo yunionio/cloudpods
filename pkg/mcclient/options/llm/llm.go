@@ -260,6 +260,26 @@ func (opts *LLMIdOptions) Params() (jsonutils.JSONObject, error) {
 	return jsonutils.Marshal(opts), nil
 }
 
+// LLMMetricsOptions is climc llm-metrics <id> [--live] [--format] [--raw-live].
+type LLMMetricsOptions struct {
+	ID      string `help:"llm id or name" json:"-"`
+	Live    bool   `help:"also scrape engine /metrics inside the container"`
+	RawLive bool   `help:"print live.body as raw Prometheus text (implies --live)" json:"-"`
+	Format  string `help:"output format" choices:"table|json|yaml" json:"-"`
+}
+
+func (opts *LLMMetricsOptions) GetId() string {
+	return opts.ID
+}
+
+func (opts *LLMMetricsOptions) Params() (jsonutils.JSONObject, error) {
+	params := jsonutils.NewDict()
+	if opts.Live || opts.RawLive {
+		params.Set("live", jsonutils.JSONTrue)
+	}
+	return params, nil
+}
+
 type LLMAvailableNetworkOptions struct {
 	NetworkType string `help:"network server_type filter, e.g. guest|hostlocal"`
 	VpcId       string `help:"vpc id filter"`

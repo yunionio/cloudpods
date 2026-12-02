@@ -25,17 +25,24 @@ const vllmRunnerMinVersionMinor = 10
 // ambiguous (cross-encoder needs it, decoder-only Qwen3-Reranker forbids it), so
 // we never inject it for rerankers.
 //
+// SGLang exposes /metrics only when started with `--enable-metrics`; the host
+// agent scrapes it for llm monitoring, so it is always injected here (a user
+// override in backend_parameters still wins).
+//
 // vLLM: `--runner pooling` is only supported on newer builds; `--runner auto`
 // already detects most pooling models, so we inject it only when the SKU
-// declares a sufficiently new backend version.
+// declares a sufficiently new backend version. vLLM serves /metrics on the API
+// port without extra flags.
 //
-// vLLM-Omni: image / text_to_speech categories need `--omni` (GPUStack parity).
+// vLLM-Omni: image / text_to_speech categories need `--omni`.
 func defaultServingArgs(llmType, backendVersion string, cats []string) []runtimeArg {
 	switch strings.ToLower(strings.TrimSpace(llmType)) {
 	case string(api.LLM_CONTAINER_SGLANG):
+		out := []runtimeArg{{Key: "enable-metrics"}}
 		if api.IsLLMEmbeddingCategory(cats) {
-			return []runtimeArg{{Key: "is-embedding"}}
+			out = append(out, runtimeArg{Key: "is-embedding"})
 		}
+		return out
 	case string(api.LLM_CONTAINER_VLLM):
 		var out []runtimeArg
 		if api.IsLLMOmniCategory(cats) {
