@@ -42,19 +42,27 @@ func init() {
 	})
 
 	type ServerDetachDeviceOptions struct {
-		SERVER  string `help:"ID or name of server"`
-		DEVICE  string `help:"ID of isolated device to detach"`
-		INDEX   int    `help:"Index of isolated device to detach"`
-		IsForce bool   `help:"Force detach isolated device"`
+		SERVER    string `help:"ID or name of server"`
+		DEVICE    string `help:"ID of isolated device to detach"`
+		INDEX     int    `help:"Index of isolated device to detach"`
+		IsForce   bool   `help:"Force detach isolated device"`
+		DetachAll bool   `help:"Detach all isolated devices"`
 	}
 	R(&ServerDetachDeviceOptions{}, "server-detach-isolated-device", "Detach a isolated device from a virtual server", func(s *mcclient.ClientSession, args *ServerDetachDeviceOptions) error {
-		params := jsonutils.NewDict()
-		params.Add(jsonutils.NewString(args.DEVICE), "device")
-		params.Add(jsonutils.NewInt(int64(args.INDEX)), "index")
+		input := map[string]interface{}{}
 		if args.IsForce {
-			params.Set("is_force", jsonutils.JSONTrue)
+			input["is_force"] = true
 		}
-		srv, err := modules.Servers.PerformAction(s, args.SERVER, "detach-isolated-device", params)
+		if args.DetachAll {
+			input["detach_all"] = true
+		} else {
+			device := map[string]interface{}{
+				"device": args.DEVICE,
+				"index":  args.INDEX,
+			}
+			input["devices"] = []map[string]interface{}{device}
+		}
+		srv, err := modules.Servers.PerformAction(s, args.SERVER, "detach-isolated-device", jsonutils.Marshal(input))
 		if err != nil {
 			return err
 		}
