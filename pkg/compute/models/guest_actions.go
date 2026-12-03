@@ -2802,7 +2802,8 @@ func (self *SGuest) AttachIsolatedDevices(ctx context.Context, userCred mcclient
 			return httperrors.NewBadRequestError("required %d %s isolated devices on host %s, but not enough are available", count, devModel, host.GetName())
 		}
 		avaDevs := make([]SIsolatedDevice, 0)
-		avaDevCnt := 0
+		virtualPhysical := make([]SIsolatedDevice, 0)
+		virtualFree := make([]int, 0)
 		for i := range devs {
 			dev := devs[i]
 			if _, ok := attachedAddrs[dev.Addr]; ok {
@@ -2814,24 +2815,25 @@ func (self *SGuest) AttachIsolatedDevices(ctx context.Context, userCred mcclient
 				}
 				if dev.IsEnough(*memoryRequest) {
 					avaDevs = append(avaDevs, dev)
-					avaDevCnt += 1
 				}
-			} else {
-				cnt, err := dev.getAllocatedCount()
-				if err != nil {
-					return errors.Wrap(err, "getAllocatedCount")
-				}
-				if dev.VirtualNum > cnt {
-					avaCnt := dev.VirtualNum - cnt
-					avaDevCnt += avaCnt
-					for j := 0; j < avaCnt; j++ {
-						avaDevs = append(avaDevs, dev)
-					}
-				}
+				continue
+			}
+			cnt, err := dev.getAllocatedCount()
+			if err != nil {
+				return errors.Wrap(err, "getAllocatedCount")
+			}
+			if free := dev.VirtualNum - cnt; free > 0 {
+				virtualPhysical = append(virtualPhysical, dev)
+				virtualFree = append(virtualFree, free)
 			}
 		}
-		if avaDevCnt < count {
-			return httperrors.NewInsufficientResourceError("Available device count %d less then request count %d", avaDevCnt, count)
+		if len(virtualPhysical) > 0 {
+			// UNLIMITED/MPS: spread across physical cards before packing
+			// remaining virtual slots onto the same card.
+			avaDevs = append(avaDevs, spreadVirtualDeviceSlots(virtualPhysical, virtualFree)...)
+		}
+		if len(avaDevs) < count {
+			return httperrors.NewInsufficientResourceError("Available device count %d less then request count %d", len(avaDevs), count)
 		}
 		dev := avaDevs[0]
 		if !dev.HotPluggable && self.GetStatus() == api.VM_RUNNING {

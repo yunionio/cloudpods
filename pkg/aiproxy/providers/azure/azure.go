@@ -69,6 +69,32 @@ func (p *provider) NormalizeImagesGenerationsResponse(body []byte) ([]byte, erro
 	return body, nil
 }
 
+func (p *provider) BuildImagesEditsRequest(ctx *providerapi.ChatContext, multipartBody []byte, contentType string) (*providerapi.HTTPRequest, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("nil chat context")
+	}
+	ct := strings.TrimSpace(contentType)
+	if ct == "" {
+		return nil, fmt.Errorf("missing multipart content type")
+	}
+	if len(multipartBody) == 0 {
+		return nil, fmt.Errorf("empty multipart body")
+	}
+	url, err := deploymentURL(ctx.BaseURL, ctx.UpstreamModel, nil, "images/edits")
+	if err != nil {
+		return nil, err
+	}
+	return &providerapi.HTTPRequest{
+		Method: http.MethodPost,
+		URL:    url,
+		Headers: map[string]string{
+			"api-key":      strings.TrimSpace(ctx.APIKey),
+			"Content-Type": ct,
+		},
+		Body: multipartBody,
+	}, nil
+}
+
 func (p *provider) buildRequest(ctx *providerapi.ChatContext, body *jsonutils.JSONDict, action string) (*providerapi.HTTPRequest, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("nil chat context")
