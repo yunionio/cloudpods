@@ -68,6 +68,8 @@ var llmRateCounterKeys = []string{
 	"prompt_tokens_total",
 	"generation_tokens_total",
 	"request_success_total",
+	"request_failed_total",
+	"image_count_total",
 	"prefix_cache_hits_total",
 	"prefix_cache_queries_total",
 }
@@ -154,6 +156,19 @@ var llmEngineMetricAliases = map[string]map[string]string{
 		"vllm:request_queue_time_seconds":            "queue_seconds",
 		"vllm:request_prefill_time_seconds":          "prefill_seconds",
 		"vllm:request_decode_time_seconds":           "decode_seconds",
+		// vLLM Omni (image/audio multimodal) uses the vllm_omni: prefix and
+		// different suffixes (_s vs _seconds; requests_success plural).
+		"vllm_omni:num_requests_running":  "requests_running",
+		"vllm_omni:num_requests_waiting":  "requests_waiting",
+		"vllm_omni:prompt_tokens":         "prompt_tokens_total",
+		"vllm_omni:generation_tokens":     "generation_tokens_total",
+		"vllm_omni:requests_success":      "request_success_total",
+		"vllm_omni:requests_failed":       "request_failed_total",
+		"vllm_omni:e2e_request_latency_s": "e2e_seconds",
+		"vllm_omni:request_queue_wait_s":  "queue_seconds",
+		"vllm_omni:image_ttfp_s":          "ttft_seconds",
+		"vllm_omni:image_count":           "image_count_total",
+		"vllm_omni:peak_memory_mb":        "peak_memory_mb",
 	},
 	string(llmapi.LLM_CONTAINER_SGLANG): {
 		"sglang:num_running_reqs":                      "requests_running",
@@ -376,6 +391,8 @@ func deriveLLMEngineGauges(prev, cur map[string]float64, elapsedSeconds float64,
 			{"prompt_tokens_total", "prompt_tokens_per_second"},
 			{"generation_tokens_total", "generation_tokens_per_second"},
 			{"request_success_total", "request_success_per_second"},
+			{"request_failed_total", "request_failed_per_second"},
+			{"image_count_total", "image_count_per_second"},
 		} {
 			if d, ok := counterDelta(rateBase, rateElapsed, pair.counter); ok {
 				out[pair.rate] = d / rateElapsed

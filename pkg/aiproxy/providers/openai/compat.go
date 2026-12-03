@@ -96,6 +96,10 @@ func (p *Compat) NormalizeImagesGenerationsResponse(body []byte) ([]byte, error)
 	return defaultImages.NormalizeImagesGenerationsResponse(body)
 }
 
+func (p *Compat) BuildImagesEditsRequest(ctx *providerapi.ChatContext, multipartBody []byte, contentType string) (*providerapi.HTTPRequest, error) {
+	return defaultImages.BuildImagesEditsRequest(ctx, multipartBody, contentType)
+}
+
 func (p *Compat) BuildRerankRequest(ctx *providerapi.ChatContext, body *jsonutils.JSONDict) (*providerapi.HTTPRequest, error) {
 	return defaultRerank.BuildRerankRequest(ctx, body)
 }

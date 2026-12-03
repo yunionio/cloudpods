@@ -284,3 +284,7 @@ func (p *provider) BuildImagesGenerationsRequest(ctx *providerapi.ChatContext, b
 func (p *provider) NormalizeImagesGenerationsResponse(body []byte) ([]byte, error) {
 	return nil, fmt.Errorf("provider %q does not support images/generations", p.Key())
 }
+
+func (p *provider) BuildImagesEditsRequest(ctx *providerapi.ChatContext, multipartBody []byte, contentType string) (*providerapi.HTTPRequest, error) {
+	return nil, fmt.Errorf("provider %q does not support images/edits", p.Key())
+}

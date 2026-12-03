@@ -527,13 +527,36 @@ func skuForecastDisks(volumes *api.Volumes) []*computeapi.DiskConfig {
 
 // schedulableCheckMissingVram is true when neither InstantModel weights nor a
 // per-device memory_mb produced a VRAM floor. Local-path SKUs mount a host
-// directory and have no InstantModel weight; exclusive whole cards do not need
-// that estimate and should continue to host forecast.
+// directory and have no InstantModel weight; whole-card devices (non-HAMI)
+// do not need that estimate and should continue to host forecast.
 func schedulableCheckMissingVram(sku *SLLMSku, vramClaimMb, perDevMinMb int) bool {
 	if vramClaimMb > 0 || perDevMinMb > 0 {
 		return false
 	}
-	return !SkuHasLocalHostPathModel(sku)
+	if SkuHasLocalHostPathModel(sku) {
+		return false
+	}
+	if skuHasOnlyWholeCardDevices(sku) {
+		return false
+	}
+	return true
+}
+
+// skuHasOnlyWholeCardDevices reports SKUs whose GPUs are all non-HAMI
+// (UNLIMITED / EXCLUSIVE / MPS / …). Those layouts schedule by card identity
+// and do not require InstantModel weight_size_bytes.
+func skuHasOnlyWholeCardDevices(sku *SLLMSku) bool {
+	if sku == nil || sku.Devices == nil || len(*sku.Devices) == 0 {
+		return false
+	}
+	for i := range *sku.Devices {
+		dev := (*sku.Devices)[i]
+		normalizeLLMSkuDevice(&dev)
+		if dev.SharingMode == computeapi.DEVICE_SHARING_MODE_HAMI {
+			return false
+		}
+	}
+	return true
 }
 
 // PerformSchedulableCheck is POST /llm_skus/{id}/schedulable-check.
