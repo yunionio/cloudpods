@@ -815,6 +815,31 @@ func buildTtsStageOverridesLLMSpec(overridesJSON string) *api.LLMSpec {
 	}
 }
 
+type imageStageOverride struct {
+	TensorParallelSize int `json:"tensor_parallel_size,omitempty"`
+}
+
+// buildImageStageOverridesJSON sets stage-0 tensor_parallel_size for single-stage
+// diffusion / image omni when multiple GPUs are attached. gpuCount < 2 keeps
+// the image YAML default (tp=1).
+func buildImageStageOverridesJSON(gpuCount int) (string, bool) {
+	if gpuCount < 2 {
+		return "", false
+	}
+	payload := map[string]imageStageOverride{
+		"0": {TensorParallelSize: gpuCount},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+func buildImageStageOverridesLLMSpec(overridesJSON string) *api.LLMSpec {
+	return buildTtsStageOverridesLLMSpec(overridesJSON)
+}
+
 func resolveSkuGpuMemoryMB(ctx context.Context, userCred mcclient.TokenCredential, sku *SLLMSku) (int64, error) {
 	if skuDevicesHaveHami(sku) {
 		return resolveHamiAllocatedMemoryMB(sku)
@@ -853,18 +878,48 @@ func buildDeploymentOmniTtsStageOverridesLLMSpec(ctx context.Context, userCred m
 	return buildTtsStageOverridesLLMSpec(overridesJSON), nil
 }
 
+func buildDeploymentOmniImageStageOverridesLLMSpec(deploy *SLLMDeployment, sku *SLLMSku) (*api.LLMSpec, error) {
+	if deploy == nil || sku == nil {
+		return nil, nil
+	}
+	if api.LLMContainerType(sku.LLMType) != api.LLM_CONTAINER_VLLM {
+		log.Infof("skip image stage-overrides: deploy=%s sku=%s llmType=%s not vllm", deploy.Id, sku.Id, sku.LLMType)
+		return nil, nil
+	}
+	if !api.HasLLMModelCategory(sku.Categories, api.LLM_MODEL_CATEGORY_IMAGE) {
+		return nil, nil
+	}
+	if skuHasExplicitOmniStageConfig(sku) {
+		log.Infof("skip image stage-overrides: sku=%s already has explicit stage config", sku.Id)
+		return nil, nil
+	}
+	gpuCount := skuDeviceCount(sku)
+	overridesJSON, ok := buildImageStageOverridesJSON(gpuCount)
+	if !ok {
+		log.Infof("skip image stage-overrides: deploy=%s sku=%s gpuCount=%d (tp=1 default)",
+			deploy.Id, sku.Id, gpuCount)
+		return nil, nil
+	}
+	log.Infof("auto image stage-overrides: deploy=%s sku=%s gpuCount=%d overrides=%s",
+		deploy.Id, sku.Id, gpuCount, overridesJSON)
+	return buildImageStageOverridesLLMSpec(overridesJSON), nil
+}
+
 func BuildDeploymentResolvedGpuMemoryLLMSpec(ctx context.Context, userCred mcclient.TokenCredential, deploy *SLLMDeployment, sku *SLLMSku) (*api.LLMSpec, error) {
 	if deploy == nil || sku == nil {
 		return nil, nil
 	}
 	// Omni multi-stage pipelines reject global --gpu-memory-utilization /
-	// --max-model-len. Image keeps YAML defaults; TTS may get auto
-	// --stage-overrides sized to the attached GPU.
+	// --max-model-len / --tensor-parallel-size. TTS may get auto
+	// --stage-overrides sized to the attached GPU; image may get stage-level
+	// tensor_parallel_size when multiple GPUs are attached.
 	if api.IsLLMOmniCategory(sku.Categories) {
 		if api.HasLLMModelCategory(sku.Categories, api.LLM_MODEL_CATEGORY_TEXT_TO_SPEECH) {
 			return buildDeploymentOmniTtsStageOverridesLLMSpec(ctx, userCred, deploy, sku)
 		}
-		log.Infof("skip gpu_memory_utilization LLMSpec: deploy=%s sku=%s is omni image category", deploy.Id, sku.Id)
+		if api.HasLLMModelCategory(sku.Categories, api.LLM_MODEL_CATEGORY_IMAGE) {
+			return buildDeploymentOmniImageStageOverridesLLMSpec(deploy, sku)
+		}
 		return nil, nil
 	}
 	if deploy.GpuMemoryUtilization != nil {
