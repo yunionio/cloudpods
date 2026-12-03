@@ -345,30 +345,61 @@ func FetchHuggingFaceWeightSize(ctx context.Context, repoID, revision string) (i
 	return fetchHuggingFaceWeightSize(ctx, repoID, revision)
 }
 
-// fetchHuggingFaceWeightSize sums the byte sizes of root-level weight files
-// in the given HF repo at the given revision. Returns 0 + error on transport /
-// parse failure; caller logs and falls back without aborting the import.
+// sumWeightFileBytes totals weight-file sizes. Prefer root-level files to avoid
+// double-counting nested copies of the same tensors; when the repo has no
+// root-level weights (typical for diffusion / omni layouts), fall back to
+// nested weight files.
+func sumWeightFileBytes(paths []string, sizes []int64) (rootTotal, nestedTotal int64) {
+	n := len(paths)
+	if len(sizes) < n {
+		n = len(sizes)
+	}
+	for i := 0; i < n; i++ {
+		path := paths[i]
+		base := path
+		if j := strings.LastIndex(path, "/"); j >= 0 {
+			base = path[j+1:]
+		}
+		if _, skip := huggingFaceWeightExcludeNames[base]; skip {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if _, ok := huggingFaceWeightExtensions[ext]; !ok {
+			continue
+		}
+		if strings.Contains(path, "/") {
+			nestedTotal += sizes[i]
+			continue
+		}
+		rootTotal += sizes[i]
+	}
+	return rootTotal, nestedTotal
+}
+
+func preferRootOrNestedWeightBytes(rootTotal, nestedTotal int64) int64 {
+	if rootTotal > 0 {
+		return rootTotal
+	}
+	return nestedTotal
+}
+
+// fetchHuggingFaceWeightSize sums weight-file byte sizes in the given HF repo
+// at the given revision. Prefers root-level files; falls back to nested
+// weights when the root has none. Returns 0 + error on transport / parse
+// failure; caller logs and falls back without aborting the import.
 func fetchHuggingFaceWeightSize(ctx context.Context, repoID, revision string) (int64, error) {
 	resp, err := getHuggingFaceRepoInfo(ctx, repoID, revision)
 	if err != nil {
 		return 0, errors.Wrap(err, "getHuggingFaceRepoInfo")
 	}
-	var total int64
+	paths := make([]string, 0, len(resp.Siblings))
+	sizes := make([]int64, 0, len(resp.Siblings))
 	for _, s := range resp.Siblings {
-		// Root-level files only — avoid double-counting nested copies.
-		if strings.Contains(s.RFilename, "/") {
-			continue
-		}
-		if _, skip := huggingFaceWeightExcludeNames[s.RFilename]; skip {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(s.RFilename))
-		if _, ok := huggingFaceWeightExtensions[ext]; !ok {
-			continue
-		}
-		total += s.Size
+		paths = append(paths, s.RFilename)
+		sizes = append(sizes, s.Size)
 	}
-	return total, nil
+	rootTotal, nestedTotal := sumWeightFileBytes(paths, sizes)
+	return preferRootOrNestedWeightBytes(rootTotal, nestedTotal), nil
 }
 
 func escapeURLPathPreserveSlash(p string) string {

@@ -98,6 +98,13 @@ func (p *provider) NormalizeImagesGenerationsResponse(body []byte) ([]byte, erro
 	return body, nil
 }
 
+func (p *provider) BuildImagesEditsRequest(ctx *providerapi.ChatContext, multipartBody []byte, contentType string) (*providerapi.HTTPRequest, error) {
+	if p.useV2(ctx) {
+		return p.v2.BuildImagesEditsRequest(ctx, multipartBody, contentType)
+	}
+	return nil, fmt.Errorf("provider %q wenxin v1 does not support images/edits; use qianfan v2 base_url", p.Key())
+}
+
 // OpenAIStreamPassthroughForContext reports whether upstream SSE is already OpenAI-compatible.
 func (p *provider) OpenAIStreamPassthroughForContext(ctx *providerapi.ChatContext) bool {
 	return p.useV2(ctx)
