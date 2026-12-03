@@ -70,6 +70,8 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 		SetProcessTimeout(openaiShortProcessTimeout)
 	app.AddHandler2("POST", openaiCompatAPIPrefix+"/images/generations", imagesGenerationsHandler, nil, "aiproxy_openai_v1_images_generations", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/images/edits", imagesEditsHandler, nil, "aiproxy_openai_v1_images_edits", nil).
+		SetProcessTimeout(openaiShortProcessTimeout)
 	app.AddHandler2("POST", openaiCompatAPIPrefix+"/audio/speech", audioSpeechHandler, nil, "aiproxy_openai_v1_audio_speech", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
 	app.AddHandler2("POST", openaiCompatAPIPrefix+"/audio/transcriptions", audioTranscriptionsHandler, nil, "aiproxy_openai_v1_audio_transcriptions", nil).

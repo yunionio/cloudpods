@@ -128,6 +128,18 @@ func TestSchedulableCheckMissingVram(t *testing.T) {
 	if schedulableCheckMissingVram(instant, 0, 8192) {
 		t.Fatal("positive per-device memory should not fail")
 	}
+	whole := &SLLMSku{}
+	devs := llm.Devices{{Model: "A100", SharingMode: "UNLIMITED"}}
+	whole.Devices = &devs
+	if schedulableCheckMissingVram(whole, 0, 0) {
+		t.Fatal("whole-card UNLIMITED with zero vram should continue to forecast")
+	}
+	hami := &SLLMSku{}
+	hamiDevs := llm.Devices{{Model: "A100", SharingMode: "HAMI"}}
+	hami.Devices = &hamiDevs
+	if !schedulableCheckMissingVram(hami, 0, 0) {
+		t.Fatal("HAMI with zero vram should fail the schedulable check")
+	}
 }
 
 func TestSkuHasLocalHostPathModel(t *testing.T) {

@@ -192,6 +192,18 @@ func ImagesGenerationsURL(baseURL string) string {
 	return base + "/v1/images/generations"
 }
 
+// ImagesEditsURL builds an OpenAI-compatible images/edits endpoint.
+func ImagesEditsURL(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(base, "/images/edits") {
+		return base
+	}
+	if hasAPIVersionPathSuffix(base) {
+		return base + "/images/edits"
+	}
+	return base + "/v1/images/edits"
+}
+
 // SpeechURL builds an OpenAI-compatible audio/speech endpoint.
 func SpeechURL(baseURL string) string {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
