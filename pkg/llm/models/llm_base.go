@@ -98,6 +98,67 @@ func getEffectiveDevices(llmBase *SLLMBase, skuBase *SLLMSkuBase) *api.Devices {
 	return nil
 }
 
+func devicesCount(devs *api.Devices) int {
+	if devs == nil {
+		return 0
+	}
+	return len(*devs)
+}
+
+// devicesSpecEqual reports whether two device lists match for sync purposes
+// (count + model/sharing_mode/memory_mb/dev_type).
+func devicesSpecEqual(a, b *api.Devices) bool {
+	if devicesCount(a) != devicesCount(b) {
+		return false
+	}
+	if devicesCount(a) == 0 {
+		return true
+	}
+	for i := range *a {
+		da, db := (*a)[i], (*b)[i]
+		if da.Model != db.Model || da.SharingMode != db.SharingMode ||
+			da.MemoryMb != db.MemoryMb || da.DevType != db.DevType ||
+			da.Vendor != db.Vendor {
+			return false
+		}
+	}
+	return true
+}
+
+// shouldAlignDeploymentDevicesWithSku is true for deployment-owned
+// single-node instances whose Devices override may be a stale create-time
+// plan snapshot. Distributed members keep their per-rank subset.
+func shouldAlignDeploymentDevicesWithSku(llm *SLLM) bool {
+	return llm != nil && llm.LLMDeploymentId != "" && !llm.IsDistributedMember()
+}
+
+// alignDeploymentLLMDevicesWithSku refreshes llm.Devices from the current SKU
+// for deployment-owned non-distributed replicas so SyncIsolatedDevicesWithSku
+// can pick up SKU GPU count changes after restart.
+func (llm *SLLM) alignDeploymentLLMDevicesWithSku(ctx context.Context, userCred mcclient.TokenCredential, sku *SLLMSku) error {
+	if !shouldAlignDeploymentDevicesWithSku(llm) || sku == nil {
+		return nil
+	}
+	want := sku.Devices
+	if devicesSpecEqual(llm.Devices, want) {
+		return nil
+	}
+	_, err := db.Update(llm, func() error {
+		if want == nil || want.IsZero() {
+			llm.Devices = nil
+		} else {
+			cp := make(api.Devices, len(*want))
+			copy(cp, *want)
+			llm.Devices = &cp
+		}
+		return nil
+	})
+	if err != nil {
+		return errors.Wrap(err, "align llm.Devices with sku")
+	}
+	return nil
+}
+
 // SyncDetachIsolatedDevicesIfEmpty detaches all guest isolated devices when
 // effective devices (llm override or sku) are empty. Kept for callers that only
 // need the empty-SKU path; full sync (including sharing_mode changes) uses
@@ -175,6 +236,9 @@ func groupIsolatedDeviceAttachConfigs(desired []*computeapi.IsolatedDeviceConfig
 // effective devices on restart: detach-all when desired differs from bound,
 // then attach by model/sharing_mode/memory_request.
 func (llm *SLLM) SyncIsolatedDevicesWithSku(ctx context.Context, userCred mcclient.TokenCredential, sku *SLLMSku) error {
+	if err := llm.alignDeploymentLLMDevicesWithSku(ctx, userCred, sku); err != nil {
+		return errors.Wrap(err, "alignDeploymentLLMDevicesWithSku")
+	}
 	desired, err := buildIsolatedDeviceConfigs(GetEffectiveDevices(llm, sku), sku.isolatedDeviceVramPlan())
 	if err != nil {
 		return errors.Wrap(err, "BuildIsolatedDeviceConfigs")
