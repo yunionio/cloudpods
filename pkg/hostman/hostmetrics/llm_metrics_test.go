@@ -77,6 +77,49 @@ vllm:request_decode_time_seconds_sum{model_name="qwen3-8b"} 10.0
 vllm:request_decode_time_seconds_count{model_name="qwen3-8b"} 4.0
 `
 
+const vllmOmniMetricsFixture = `# HELP vllm_omni:num_requests_running Number of requests currently running across all pipeline stages.
+# TYPE vllm_omni:num_requests_running gauge
+vllm_omni:num_requests_running{model_name="/data/models/Z-Image"} 1.0
+# HELP vllm_omni:num_requests_waiting Number of requests waiting to be scheduled.
+# TYPE vllm_omni:num_requests_waiting gauge
+vllm_omni:num_requests_waiting{model_name="/data/models/Z-Image"} 2.0
+# HELP vllm_omni:prompt_tokens_total Total prompt (input) tokens processed across all pipeline stages.
+# TYPE vllm_omni:prompt_tokens_total counter
+vllm_omni:prompt_tokens_total{model_name="/data/models/Z-Image"} 0.0
+# HELP vllm_omni:generation_tokens_total Total generation (output) tokens produced across all pipeline stages.
+# TYPE vllm_omni:generation_tokens_total counter
+vllm_omni:generation_tokens_total{model_name="/data/models/Z-Image"} 0.0
+# HELP vllm_omni:requests_success_total Total requests by completion reason.
+# TYPE vllm_omni:requests_success_total counter
+vllm_omni:requests_success_total{finished_reason="abort",model_name="/data/models/Z-Image"} 2.0
+vllm_omni:requests_success_total{finished_reason="stop",model_name="/data/models/Z-Image"} 9.0
+# HELP vllm_omni:requests_failed_total Total requests by failure reason.
+# TYPE vllm_omni:requests_failed_total counter
+vllm_omni:requests_failed_total{model_name="/data/models/Z-Image",reason="stage_error"} 2.0
+# HELP vllm_omni:e2e_request_latency_s Pipeline-global end-to-end request latency in seconds.
+# TYPE vllm_omni:e2e_request_latency_s histogram
+vllm_omni:e2e_request_latency_s_bucket{le="20.0",model_name="/data/models/Z-Image"} 6.0
+vllm_omni:e2e_request_latency_s_bucket{le="+Inf",model_name="/data/models/Z-Image"} 9.0
+vllm_omni:e2e_request_latency_s_sum{model_name="/data/models/Z-Image"} 181.6
+vllm_omni:e2e_request_latency_s_count{model_name="/data/models/Z-Image"} 9.0
+# HELP vllm_omni:request_queue_wait_s Orchestrator admission wait in seconds.
+# TYPE vllm_omni:request_queue_wait_s histogram
+vllm_omni:request_queue_wait_s_bucket{le="+Inf",model_name="/data/models/Z-Image"} 9.0
+vllm_omni:request_queue_wait_s_sum{model_name="/data/models/Z-Image"} 0.002
+vllm_omni:request_queue_wait_s_count{model_name="/data/models/Z-Image"} 9.0
+# HELP vllm_omni:image_ttfp_s Image time-to-first-output in seconds.
+# TYPE vllm_omni:image_ttfp_s histogram
+vllm_omni:image_ttfp_s_bucket{le="+Inf",model_name="/data/models/Z-Image",replica="0",stage="0"} 9.0
+vllm_omni:image_ttfp_s_sum{model_name="/data/models/Z-Image",replica="0",stage="0"} 181.6
+vllm_omni:image_ttfp_s_count{model_name="/data/models/Z-Image",replica="0",stage="0"} 9.0
+# HELP vllm_omni:image_count_total Cumulative image count.
+# TYPE vllm_omni:image_count_total counter
+vllm_omni:image_count_total{model_name="/data/models/Z-Image"} 9.0
+# HELP vllm_omni:peak_memory_mb Peak GPU memory in MB observed during a stage's generation.
+# TYPE vllm_omni:peak_memory_mb gauge
+vllm_omni:peak_memory_mb{model_name="/data/models/Z-Image",stage="0"} 15070.0
+`
+
 const sglangMetricsFixture = `# HELP sglang:num_running_reqs The number of running requests.
 # TYPE sglang:num_running_reqs gauge
 sglang:num_running_reqs 5.0
@@ -157,6 +200,55 @@ func TestParseLLMMetricsTextVLLM(t *testing.T) {
 	assertField(t, fields, "prefill_seconds_count", 4)
 	assertField(t, fields, "decode_seconds_sum", 10.0)
 	assertField(t, fields, "decode_seconds_count", 4)
+}
+
+func TestParseLLMMetricsTextVLLMOmni(t *testing.T) {
+	fields, histograms, err := parseLLMMetricsText(string(llmapi.LLM_CONTAINER_VLLM), strings.NewReader(vllmOmniMetricsFixture))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, ok := histograms["e2e_seconds"]; !ok {
+		t.Fatalf("expected e2e_seconds histogram vector, got %v", histograms)
+	}
+	if _, ok := histograms["ttft_seconds"]; !ok {
+		t.Fatalf("expected ttft_seconds histogram vector from image_ttfp_s, got %v", histograms)
+	}
+	assertField(t, fields, "requests_running", 1)
+	assertField(t, fields, "requests_waiting", 2)
+	assertField(t, fields, "prompt_tokens_total", 0)
+	assertField(t, fields, "generation_tokens_total", 0)
+	assertField(t, fields, "request_success_total", 11)
+	assertField(t, fields, "request_failed_total", 2)
+	assertField(t, fields, "e2e_seconds_sum", 181.6)
+	assertField(t, fields, "e2e_seconds_count", 9)
+	assertField(t, fields, "queue_seconds_sum", 0.002)
+	assertField(t, fields, "queue_seconds_count", 9)
+	assertField(t, fields, "ttft_seconds_sum", 181.6)
+	assertField(t, fields, "ttft_seconds_count", 9)
+	assertField(t, fields, "image_count_total", 9)
+	assertField(t, fields, "peak_memory_mb", 15070)
+}
+
+func TestDeriveLLMEngineGaugesOmniRates(t *testing.T) {
+	prev := map[string]float64{
+		"image_count_total":     4,
+		"request_failed_total":  1,
+		"request_success_total": 5,
+		"e2e_seconds_sum":       100,
+		"e2e_seconds_count":     5,
+	}
+	cur := map[string]float64{
+		"image_count_total":     9,
+		"request_failed_total":  2,
+		"request_success_total": 11,
+		"e2e_seconds_sum":       181.6,
+		"e2e_seconds_count":     9,
+	}
+	got := deriveLLMEngineGauges(prev, cur, 10, prev, 10)
+	assertField(t, got, "image_count_per_second", 0.5)
+	assertField(t, got, "request_failed_per_second", 0.1)
+	assertField(t, got, "request_success_per_second", 0.6)
+	assertField(t, got, "e2e_seconds_avg", (181.6-100)/4)
 }
 
 func TestParseLLMMetricsTextSGLang(t *testing.T) {

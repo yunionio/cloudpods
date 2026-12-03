@@ -65,6 +65,9 @@ var llmEngine = SMeasurement{
 		{Name: "prompt_tokens_per_second", DisplayName: "Prompt tokens per second", Unit: monitor.METRIC_UNIT_COUNT},
 		{Name: "generation_tokens_per_second", DisplayName: "Generation tokens per second", Unit: monitor.METRIC_UNIT_COUNT},
 		{Name: "request_success_total", DisplayName: "Successful requests total", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "request_failed_total", DisplayName: "Failed requests total", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "image_count_total", DisplayName: "Images generated total", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "peak_memory_mb", DisplayName: "Peak GPU memory during generation", Unit: monitor.METRIC_UNIT_MB},
 		{Name: "ttft_seconds_sum", DisplayName: "Time to first token sum", Unit: monitor.METRIC_UNIT_SEC},
 		{Name: "ttft_seconds_count", DisplayName: "Time to first token observations", Unit: monitor.METRIC_UNIT_COUNT},
 		{Name: "ttft_seconds_avg", DisplayName: "Time to first token average", Unit: monitor.METRIC_UNIT_SEC},
@@ -108,6 +111,8 @@ var llmEngine = SMeasurement{
 		{Name: "decode_seconds_p95", DisplayName: "Request decode time p95", Unit: monitor.METRIC_UNIT_SEC},
 		{Name: "decode_seconds_p99", DisplayName: "Request decode time p99", Unit: monitor.METRIC_UNIT_SEC},
 		{Name: "request_success_per_second", DisplayName: "Successful requests per second", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "request_failed_per_second", DisplayName: "Failed requests per second", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "image_count_per_second", DisplayName: "Images generated per second", Unit: monitor.METRIC_UNIT_COUNT},
 	},
 }
 

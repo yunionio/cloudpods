@@ -71,6 +71,38 @@ func TestBuildIsolatedDeviceConfigsEmpty(t *testing.T) {
 	}
 }
 
+func TestShouldAlignDeploymentDevicesWithSku(t *testing.T) {
+	plain := &SLLM{}
+	if shouldAlignDeploymentDevicesWithSku(plain) {
+		t.Fatal("standalone LLM should not align")
+	}
+	deployed := &SLLM{}
+	deployed.LLMDeploymentId = "dep-1"
+	if !shouldAlignDeploymentDevicesWithSku(deployed) {
+		t.Fatal("deployment-owned single-node should align")
+	}
+	leader := &SLLM{DistRole: api.LLM_DIST_ROLE_LEADER}
+	leader.LLMDeploymentId = "dep-1"
+	if shouldAlignDeploymentDevicesWithSku(leader) {
+		t.Fatal("distributed leader should keep planned devices")
+	}
+}
+
+func TestDevicesSpecEqual(t *testing.T) {
+	a := api.Devices{{Model: "A100", SharingMode: "UNLIMITED"}}
+	b := api.Devices{{Model: "A100", SharingMode: "UNLIMITED"}}
+	if !devicesSpecEqual(&a, &b) {
+		t.Fatal("equal specs")
+	}
+	c := api.Devices{
+		{Model: "A100", SharingMode: "UNLIMITED"},
+		{Model: "A100", SharingMode: "UNLIMITED"},
+	}
+	if devicesSpecEqual(&a, &c) {
+		t.Fatal("different counts should not equal")
+	}
+}
+
 func TestIsolatedDevicesNeedSync(t *testing.T) {
 	desired := []*computeapi.IsolatedDeviceConfig{
 		{Model: "A100", SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI, MemoryRequest: 8192},
