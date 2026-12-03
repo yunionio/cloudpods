@@ -252,15 +252,13 @@ func (f *ResourceHandlers) doList(ctx context.Context, session *mcclient.ClientS
 		return
 	}
 	if len(export.ExportFormat) > 0 {
-		w.Header().Set("Content-Description", "File Transfer")
-		w.Header().Set("Content-Transfer-Encoding", "binary")
-		w.Header().Set("Content-Type", "application/octet-stream")
 		fileName := fmt.Sprintf("export-%s", module.KeyString())
 		if len(export.ExportFileName) > 0 {
 			fileName = export.ExportFileName
 		}
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.xlsx\"", fileName))
-		excelutils.Export(ret.Data, export.Keys, export.Texts, w)
+		if err := excelutils.ExportHTTP(w, ret.Data, export.Keys, export.Texts, fileName); err != nil {
+			httperrors.GeneralServerError(ctx, w, err)
+		}
 		return
 	}
 	appsrv.SendJSON(w, modulebase.ListResult2JSON(ret))
@@ -303,27 +301,23 @@ func (f *ResourceHandlers) getHandler(ctx context.Context, w http.ResponseWriter
 			httperrors.GeneralServerError(ctx, w, err)
 			return
 		}
-		w.Header().Set("Content-Description", "File Transfer")
-		w.Header().Set("Content-Transfer-Encoding", "binary")
-		w.Header().Set("Content-Type", "application/octet-stream")
 		fileName := fmt.Sprintf("export-%s", req.Mod1().KeyString())
 		if len(export.ExportFileName) > 0 {
 			fileName = export.ExportFileName
 		}
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.xlsx\"", fileName))
-		excelutils.Export(data, export.Keys, export.Texts, w)
+		if err := excelutils.ExportHTTP(w, data, export.Keys, export.Texts, fileName); err != nil {
+			httperrors.GeneralServerError(ctx, w, err)
+		}
 		return
 	}
 	if req.ResID() == "splitable-export" {
 		if exports, ok := obj.(*jsonutils.JSONArray); ok && exports.Length() > 0 {
 			data, _ := exports.GetArray()
 			keys := data[0].(*jsonutils.JSONDict).SortedKeys()
-			w.Header().Set("Content-Description", "File Transfer")
-			w.Header().Set("Content-Transfer-Encoding", "binary")
-			w.Header().Set("Content-Type", "application/octet-stream")
 			fileName := fmt.Sprintf("export-%s", req.Mod1().KeyString())
-			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.xlsx\"", fileName))
-			excelutils.Export(data, keys, keys, w)
+			if err := excelutils.ExportHTTP(w, data, keys, keys, fileName); err != nil {
+				httperrors.GeneralServerError(ctx, w, err)
+			}
 			return
 		}
 	}
@@ -383,15 +377,13 @@ func (f *ResourceHandlers) getSpecHandler(ctx context.Context, w http.ResponseWr
 		return
 	}
 	if len(export.ExportFormat) > 0 {
-		w.Header().Set("Content-Description", "File Transfer")
-		w.Header().Set("Content-Transfer-Encoding", "binary")
-		w.Header().Set("Content-Type", "application/octet-stream")
 		fileName := fmt.Sprintf("export-%s", module.KeyString())
 		if len(export.ExportFileName) > 0 {
 			fileName = export.ExportFileName
 		}
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.xlsx\"", fileName))
-		excelutils.Export(ret.Data, export.Keys, export.Texts, w)
+		if err := excelutils.ExportHTTP(w, ret.Data, export.Keys, export.Texts, fileName); err != nil {
+			httperrors.GeneralServerError(ctx, w, err)
+		}
 		return
 	}
 	appsrv.SendJSON(w, modulebase.ListResult2JSON(ret))
