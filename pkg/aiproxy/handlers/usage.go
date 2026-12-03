@@ -314,11 +314,7 @@ func writeUsageEventsExport(w http.ResponseWriter, data []jsonutils.JSONObject, 
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Content-Description", "File Transfer")
-	w.Header().Set("Content-Transfer-Encoding", "binary")
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.xlsx\"", fileName))
-	return excelutils.Export(data, keys, texts, w)
+	return excelutils.ExportHTTP(w, data, keys, texts, fileName)
 }
 
 func usageEventsExportParams(query jsonutils.JSONObject) ([]string, []string, string, error) {
