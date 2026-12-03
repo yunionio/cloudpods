@@ -272,19 +272,12 @@ func fetchModelScopeWeightSize(ctx context.Context, modelID, revision string) (i
 	if err != nil {
 		return 0, errors.Wrap(err, "FetchModelScopeFiles")
 	}
-	var total int64
+	paths := make([]string, 0, len(files))
+	sizes := make([]int64, 0, len(files))
 	for _, f := range files {
-		if strings.Contains(f.Path, "/") {
-			continue
-		}
-		if _, skip := huggingFaceWeightExcludeNames[f.Path]; skip {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(f.Path))
-		if _, ok := huggingFaceWeightExtensions[ext]; !ok {
-			continue
-		}
-		total += f.Size
+		paths = append(paths, f.Path)
+		sizes = append(sizes, f.Size)
 	}
-	return total, nil
+	rootTotal, nestedTotal := sumWeightFileBytes(paths, sizes)
+	return preferRootOrNestedWeightBytes(rootTotal, nestedTotal), nil
 }

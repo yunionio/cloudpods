@@ -366,3 +366,7 @@ func (p *provider) NormalizeImagesGenerationsResponse(body []byte) ([]byte, erro
 	}
 	return body, nil
 }
+
+func (p *provider) BuildImagesEditsRequest(ctx *providerapi.ChatContext, multipartBody []byte, contentType string) (*providerapi.HTTPRequest, error) {
+	return nil, fmt.Errorf("provider %q does not support images/edits", p.Key())
+}

@@ -83,10 +83,13 @@ type RerankProvider interface {
 	NormalizeRerankResponse(body []byte) ([]byte, error)
 }
 
-// ImagesProvider converts OpenAI /v1/images/generations requests to provider-native APIs.
+// ImagesProvider converts OpenAI /v1/images/generations and /v1/images/edits
+// requests to provider-native APIs.
 type ImagesProvider interface {
 	BuildImagesGenerationsRequest(ctx *ChatContext, body *jsonutils.JSONDict) (*HTTPRequest, error)
 	NormalizeImagesGenerationsResponse(body []byte) ([]byte, error)
+	// BuildImagesEditsRequest forwards multipart/form-data image edits.
+	BuildImagesEditsRequest(ctx *ChatContext, multipartBody []byte, contentType string) (*HTTPRequest, error)
 }
 
 // SpeechProvider converts OpenAI /v1/audio/speech requests to provider-native APIs.
