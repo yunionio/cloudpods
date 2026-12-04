@@ -402,12 +402,15 @@ func (m *SLLMModelSetManager) availableSourcesLocked() []string {
 	if !m.dualMode {
 		return nil
 	}
+	// ModelScope is listed before Hugging Face so the catalog source picker
+	// shows it first. Unspecified catalog reads still prefer Hugging Face
+	// via resolveSlotKey.
 	var out []string
-	if m.hfReachable && m.slotHasSets(api.LLM_MODEL_SOURCE_HUGGINGFACE) {
-		out = append(out, api.LLM_MODEL_SOURCE_HUGGINGFACE)
-	}
 	if m.msReachable && m.slotHasSets(api.LLM_MODEL_SOURCE_MODEL_SCOPE) {
 		out = append(out, api.LLM_MODEL_SOURCE_MODEL_SCOPE)
+	}
+	if m.hfReachable && m.slotHasSets(api.LLM_MODEL_SOURCE_HUGGINGFACE) {
+		out = append(out, api.LLM_MODEL_SOURCE_HUGGINGFACE)
 	}
 	if len(out) > 0 {
 		return out
