@@ -13,6 +13,7 @@ import (
 
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db"
+	bench "yunion.io/x/onecloud/pkg/llm/benchmark"
 )
 
 // A malformed column definition does not fail a request, it panics the whole
@@ -380,6 +381,105 @@ func TestEvalScopeSpecFallsBackToSnapshot(t *testing.T) {
 	empty := &SLLMEvalTask{}
 	if _, err := empty.EvalScopeSpec(); err == nil {
 		t.Fatal("expected an error when neither spec nor snapshot is stored")
+	}
+}
+
+func evalIntPtr(v int) *int { return &v }
+
+func evalStrPtr(v string) *string { return &v }
+
+// An edited run config must run through the spec the edit produced, not the
+// spec of the run it replaced. The stored EvalSpec describes the last
+// execution; the rebuild re-derives from the row's columns plus the create-
+// validated snapshot, and refuses a merge the evaluator would not accept.
+func TestRebuildEvalSpecForUpdate(t *testing.T) {
+	create := &api.LLMEvalTaskCreateInput{
+		Backend:          api.LLMEvalBackendEvalScope,
+		TargetUrl:        "http://127.0.0.1:18123/v1",
+		Model:            "stub",
+		Datasets:         []string{"general_mcq"},
+		GenerationConfig: `{"temperature":0}`,
+	}
+	collectPerfOff := false
+	create.CollectPerf = &collectPerfOff
+	create.Name = "eval-rebuild"
+	defaultLLMEvalTaskInput(create)
+	baseSpec, err := buildEvalScopeSpec(create)
+	if err != nil {
+		t.Fatalf("build base spec: %v", err)
+	}
+	snapshot, err := baseSpec.MarshalJSONString()
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+
+	// The row still holds the pre-edit configuration.
+	task := &SLLMEvalTask{}
+	task.Id = "eval-task-1"
+	task.Name = "eval-rebuild"
+	task.Backend = api.LLMEvalBackendEvalScope
+	task.TargetUrl = "http://127.0.0.1:18123/v1"
+	task.Model = "stub"
+	task.ModelReportId = "stub"
+	task.Datasets = `["general_mcq"]`
+	task.CollectPerf = &collectPerfOff
+	task.Seed = 42
+	task.Repeats = 1
+	task.EvalBatchSize = 8
+	task.EvalConfigSnapshot = snapshot
+
+	update := api.LLMEvalTaskUpdateInput{
+		Model:      evalStrPtr("qwen"),
+		Datasets:   []string{"mmlu", "gsm8k"},
+		FewShotNum: evalIntPtr(3),
+	}
+	spec, merged, err := rebuildEvalSpecForUpdate(task, &update)
+	if err != nil {
+		t.Fatalf("rebuild spec: %v", err)
+	}
+	if spec.Model != "qwen" || len(spec.Datasets) != 2 || spec.Datasets[0] != "mmlu" || spec.Datasets[1] != "gsm8k" {
+		t.Fatalf("edited configuration did not reach the spec: %+v", spec)
+	}
+	// The report id followed the model because it was still the create default.
+	if spec.ModelID != "qwen" || merged.ModelReportId != "qwen" {
+		t.Fatalf("model id did not follow the edited model: %+v", spec)
+	}
+	// GenerationConfig has no column of its own and edits cannot change it, so
+	// it must survive the rebuild from the snapshot.
+	if got, ok := spec.GenerationConfig["temperature"]; !ok || got == nil {
+		t.Fatalf("generation config lost in rebuild: %+v", spec.GenerationConfig)
+	}
+	// A create-time collect_perf choice must survive an edit that says nothing
+	// about it.
+	if spec.CollectPerf {
+		t.Fatal("collect_perf=false did not survive the rebuild")
+	}
+	// The few-shot injection applies to the edited datasets.
+	if got, ok := evalNumArg(t, spec.DatasetArgs["mmlu"], "few_shot_num"); !ok || got != 3 {
+		t.Fatalf("few_shot_num not injected for mmlu: %v", spec.DatasetArgs["mmlu"])
+	}
+	if got, ok := evalNumArg(t, spec.DatasetArgs["gsm8k"], "few_shot_num"); !ok || got != 3 {
+		t.Fatalf("few_shot_num not injected for gsm8k: %v", spec.DatasetArgs["gsm8k"])
+	}
+	// The rebuilt spec must be renderable as a command, exactly like create.
+	if _, err := bench.EvalScopeRunCommand(spec); err != nil {
+		t.Fatalf("rebuilt spec is not renderable: %v", err)
+	}
+
+	// A merge the evaluator would refuse is rejected before the row changes.
+	tooMany := api.LLMEvalTaskUpdateInput{Repeats: evalIntPtr(99)}
+	if _, _, err := rebuildEvalSpecForUpdate(task, &tooMany); err == nil {
+		t.Fatal("repeats above the maximum was accepted")
+	}
+	badBatch := api.LLMEvalTaskUpdateInput{EvalBatchSize: evalIntPtr(257)}
+	if _, _, err := rebuildEvalSpecForUpdate(task, &badBatch); err == nil {
+		t.Fatal("eval_batch_size above the maximum was accepted")
+	}
+	// A row without a create-validated spec cannot be rebuilt.
+	noSnapshot := &SLLMEvalTask{}
+	noSnapshot.Id = "eval-task-2"
+	if _, _, err := rebuildEvalSpecForUpdate(noSnapshot, &update); err == nil {
+		t.Fatal("rebuild without a snapshot was accepted")
 	}
 }
 

@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -818,20 +819,41 @@ func copyEvalLog(
 	return t.UpdateRawLog(ctx, raw)
 }
 
+// readEvalLogTail keeps the tail of a run log for the row. A run that lasts
+// hours can outgrow the column budget by far, so only the last evalRawLogBytes
+// are read from disk — never the whole file — and the tail is cut on a line
+// boundary so the stored fragment never starts mid-record.
 func readEvalLogTail(path string) (string, error) {
-	content, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	if len(content) <= evalRawLogBytes {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := info.Size()
+	if size <= evalRawLogBytes {
+		content, err := io.ReadAll(f)
+		if err != nil {
+			return "", err
+		}
 		return string(content), nil
 	}
-	// Cut on a line boundary so the stored tail never starts mid-record.
-	tail := content[len(content)-evalRawLogBytes:]
-	if idx := strings.Index(string(tail), "\n"); idx >= 0 && idx+1 < len(tail) {
+	if _, err := f.Seek(size-evalRawLogBytes, io.SeekStart); err != nil {
+		return "", err
+	}
+	buf := make([]byte, evalRawLogBytes)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", err
+	}
+	tail := string(buf[:n])
+	if idx := strings.Index(tail, "\n"); idx >= 0 && idx+1 < len(tail) {
 		tail = tail[idx+1:]
 	}
-	return string(tail), nil
+	return tail, nil
 }
 
 func parseEvalRun(workDir string) (*api.LLMEvalTaskReport, error) {
