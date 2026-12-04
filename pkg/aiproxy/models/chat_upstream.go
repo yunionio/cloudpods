@@ -219,6 +219,19 @@ func virtualKeyAllowsProvider(vk *SAiVirtualKey, prov *SAiProvider) bool {
 	return false
 }
 
+// virtualKeyUsageIdentity is the usage-log fragment for a key that authenticated
+// but did not finish upstream resolution.
+func virtualKeyUsageIdentity(vk *SAiVirtualKey) *ChatUpstream {
+	if vk == nil {
+		return nil
+	}
+	return &ChatUpstream{
+		VirtualKeyId: vk.Id,
+		ProjectId:    vk.ProjectId,
+		DomainId:     vk.DomainId,
+	}
+}
+
 func loadEnabledVirtualKey(virtualKey string) (*SAiVirtualKey, error) {
 	virtualKey = strings.TrimSpace(virtualKey)
 	if virtualKey == "" {
@@ -413,15 +426,19 @@ func ResolveChatUpstream(ctx context.Context, userCred mcclient.TokenCredential,
 	if err != nil {
 		return nil, err
 	}
+	// Later failures still identify the caller so usage does not bucket them as unknown.
+	fail := func(err error) (*ChatUpstream, error) {
+		return virtualKeyUsageIdentity(vk), err
+	}
 
 	reqModel, _ := body.GetString("model")
 	if strings.TrimSpace(reqModel) == "" {
-		return nil, errors.Wrap(httperrors.ErrInputParameter, "missing model in JSON body")
+		return fail(errors.Wrap(httperrors.ErrInputParameter, "missing model in JSON body"))
 	}
 
 	routings, err := listProjectRoutingsForVirtualKey(ctx, userCred, vk)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	var routing *SAiRouting
 	if strings.TrimSpace(preferredRoutingId) != "" {
@@ -430,30 +447,30 @@ func ResolveChatUpstream(ctx context.Context, userCred mcclient.TokenCredential,
 		routing, err = pickRoutingForRequest(routings, reqModel, CurrentProxyNodeId())
 	}
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if routing == nil {
-		return nil, errors.Wrap(httperrors.ErrNotFound, "no ai_routing matched for virtual key project on this aiproxy node")
+		return fail(errors.Wrap(httperrors.ErrNotFound, "no ai_routing matched for virtual key project on this aiproxy node"))
 	}
 
 	resolved, err := resolveCatalogModelFromRouting(ctx, userCred, vk, routing, reqModel, body)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	prov := resolved.provider
 	mdl := resolved.model
 
 	if prov.Config == nil {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_provider.config is empty")
+		return fail(errors.Wrap(httperrors.ErrInvalidStatus, "ai_provider.config is empty"))
 	}
 	baseURL := prov.Config.EffectiveBaseURL(prov.ProviderKey)
 	if baseURL == "" {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_provider.config must include base_url")
+		return fail(errors.Wrap(httperrors.ErrInvalidStatus, "ai_provider.config must include base_url"))
 	}
 
 	upstreamModel := strings.TrimSpace(mdl.ModelKey)
 	if upstreamModel == "" {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_model.model_key is empty")
+		return fail(errors.Wrap(httperrors.ErrInvalidStatus, "ai_model.model_key is empty"))
 	}
 
 	apiMode := prov.Config.ResolvedAPIMode()
@@ -461,10 +478,10 @@ func ResolveChatUpstream(ctx context.Context, userCred mcclient.TokenCredential,
 	// Keys are scoped to ai_provider; routing on each ai_key matches the resolved catalog model_key.
 	keyRes, err := resolveUpstreamAPIKey(prov, upstreamModel)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if keyRes == nil || keyRes.Secret == "" {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "add an enabled ai_key with secret for this provider")
+		return fail(errors.Wrap(httperrors.ErrInvalidStatus, "add an enabled ai_key with secret for this provider"))
 	}
 
 	up := &ChatUpstream{
