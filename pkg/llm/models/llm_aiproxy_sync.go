@@ -976,6 +976,9 @@ func deleteAiProviderById(session *mcclient.ClientSession, providerId string) er
 	return nil
 }
 
+// deleteAiProviderByLlmId removes a replica's ai_provider. Unsync does not call
+// this: provider delete also hard-deletes ai_keys, and usage can no longer
+// resolve those names. Deployment delete and unregister still use it.
 func deleteAiProviderByLlmId(session *mcclient.ClientSession, llmId string) error {
 	filter := jsonutils.NewDict()
 	filter.Set("llm_id", jsonutils.NewString(llmId))
@@ -1060,7 +1063,10 @@ func unsyncKeepsDeploymentRouting(existingRoutingId string) (keepRoutingId strin
 }
 
 // UnsyncLlmInstance unbinds one llm replica from the deployment routing.
-// It does not delete the deployment's ai_routing or clear AiproxyRoutingId.
+// It keeps the deployment ai_routing, AiproxyRoutingId, and the replica's
+// ai_provider (and therefore its ai_keys and models). Scale-to-zero only
+// clears routing models and disables the routing. Catalog rows are removed
+// by DeleteDeploymentAiproxyResources or UnregisterDeploymentAiproxy.
 func UnsyncLlmInstance(ctx context.Context, userCred mcclient.TokenCredential, dep *SLLMDeployment, llmId string) error {
 	if dep == nil || strings.TrimSpace(llmId) == "" {
 		return nil
@@ -1098,9 +1104,6 @@ func UnsyncLlmInstance(ctx context.Context, userCred mcclient.TokenCredential, d
 					log.Warningf("disable ai_routing %s: %v", routingId, err)
 				}
 			}
-		}
-		if err := deleteAiProviderByLlmId(session, llmId); err != nil {
-			return err
 		}
 		if err := persistDeploymentAiproxyBindings(dep, routingId, nil); err != nil {
 			return err
@@ -1149,9 +1152,6 @@ func UnsyncLlmInstance(ctx context.Context, userCred mcclient.TokenCredential, d
 	// Replicas remain, so the routing (possibly disabled by an earlier
 	// scale-to-zero) must be back in service.
 	if err := setAiRoutingEnabled(session, routingId, true); err != nil {
-		return err
-	}
-	if err := deleteAiProviderByLlmId(session, llmId); err != nil {
 		return err
 	}
 	primaryModelKey := primaryUpstreamModelKeyFromBindings(ctx, userCred, bindings)
