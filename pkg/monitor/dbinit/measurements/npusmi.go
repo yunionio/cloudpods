@@ -49,5 +49,17 @@ var npuSmi = SMeasurement{
 		{
 			"hbm_bandwidth_usage_rate", "NPU hbm bandwidth usage rate", "",
 		},
+		{
+			"utilization_gpu", "GPU utilization", monitor.METRIC_UNIT_PERCENT,
+		},
+		{
+			"utilization_memory", "GPU memory utilization", monitor.METRIC_UNIT_PERCENT,
+		},
+		{
+			"temperature_gpu", "GPU temperature", "",
+		},
+		{
+			"power_draw", "GPU power draw", "",
+		},
 	},
 }

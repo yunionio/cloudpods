@@ -63,5 +63,8 @@ var vasmi = SMeasurement{
 		{
 			"aic_power", "AIC power", "",
 		},
+		{
+			"power_draw", "GPU power draw", "",
+		},
 	},
 }
