@@ -43,5 +43,8 @@ var nvidia = SMeasurement{
 		{
 			"utilization_memory", "GPU memory utilization", monitor.METRIC_UNIT_PERCENT,
 		},
+		{
+			"power_draw", "GPU power draw", "",
+		},
 	},
 }

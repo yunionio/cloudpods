@@ -43,6 +43,7 @@ var All = []SMeasurement{
 	ppusmi,
 	xpusmi,
 	mthreadsGmi,
+	brsmi,
 
 	worker,
 	serviceHttpCode,
