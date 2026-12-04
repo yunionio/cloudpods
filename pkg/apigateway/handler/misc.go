@@ -164,6 +164,10 @@ func (h *MiscHandler) Bind(app *appsrv.Application) {
 	benchArtifactPrefix := prefix + "llm_benchmarks/<id>/artifacts"
 	app.AddHandler(GET, benchArtifactPrefix, FetchAuthToken(llmBenchmarkArtifactsHandler))
 	app.AddHandler(GET, benchArtifactPrefix+"/<type>", FetchAuthToken(llmBenchmarkArtifactHandler))
+
+	evalArtifactPrefix := prefix + "llm_eval_tasks/<id>/artifacts"
+	app.AddHandler(GET, evalArtifactPrefix, FetchAuthToken(llmEvalArtifactsHandler))
+	app.AddHandler(GET, evalArtifactPrefix+"/<type>", FetchAuthToken(llmEvalArtifactHandler))
 }
 
 func UploadHandlerInfo(method, prefix string, handler func(context.Context, http.ResponseWriter, *http.Request)) *appsrv.SHandlerInfo {

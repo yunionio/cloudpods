@@ -26,5 +26,8 @@ func InitDB() error {
 	if err := BackfillOrphanLLMDeployments(context.Background()); err != nil {
 		log.Errorf("BackfillOrphanLLMDeployments: %s", err)
 	}
+	if err := ReconcileLLMEvalTasksOnStart(context.Background()); err != nil {
+		log.Errorf("ReconcileLLMEvalTasksOnStart: %s", err)
+	}
 	return nil
 }

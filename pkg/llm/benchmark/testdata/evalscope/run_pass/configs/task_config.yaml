@@ -1,0 +1,109 @@
+agent_config: null
+analysis_report: false
+api_key: '**********'
+api_url: http://127.0.0.1:18123/v1/chat/completions
+chat_template: null
+collect_perf: true
+dataset_args:
+  general_mcq:
+    local_path: /root/cloudpods/.local/tmp/es-smoke/mcq.jsonl
+dataset_dir: /root/cloudpods/.local/.cache/modelscope/hub/datasets
+dataset_hub: modelscope
+datasets:
+- general_mcq
+debug: false
+dry_run: false
+enable_progress_tracker: false
+eval_backend: Native
+eval_batch_size: 4
+eval_config: null
+eval_type: openai_api
+evalscope_version: 1.15.1
+evaluation_identity:
+  benchmarks:
+    general_mcq:
+      cache_source: null
+      evaluation_version: v1.2
+      fingerprint: sha256:f1450864fcac5a92ddf7071817024250a15401feee6c5163913625707c5cad8f
+      review_pending: false
+  schema_version: 1
+generation_config:
+  batch_size: 4
+  max_tokens: 64
+  temperature: 0.0
+ignore_errors: false
+judge:
+  aggregation: mean
+  contract:
+    prompt_template: null
+    score_mapping: null
+    score_type: pattern
+    system_prompt: null
+  min_valid_judges: 1
+  models: []
+  position_swap: auto
+  repeats: 1
+  strategy: auto
+limit: null
+model: stub
+model_args: {}
+model_id: stub
+model_task: text_generation
+no_timestamp: false
+repeats: 1
+rerun_review: false
+resolved_benchmarks:
+  general_mcq:
+    aggregation: mean
+    answer_parser_version: v1.1
+    dataset_hub: modelscope
+    dataset_id: /root/cloudpods/.local/tmp/es-smoke/mcq.jsonl
+    dataset_revision: null
+    default_subset: default
+    dependencies: {}
+    eval_split: val
+    extra_params:
+      multiple_correct: false
+      use_cot: false
+    few_shot_num: 0
+    few_shot_prompt_template: null
+    few_shot_random: false
+    filters: null
+    max_image_bytes: null
+    metric_list:
+    - accuracy
+    name: general_mcq
+    primary_metric: null
+    prompt_template: '回答下面的单项选择题，请选出其中的正确答案。你的回答的全部内容应该是这样的格式："答案：[LETTER]"（不带引号），其中
+      [LETTER] 是 {letters} 中的一个。
+
+
+      问题：{question}
+
+      选项：
+
+      {choices}
+
+      '
+    query_template: null
+    sandbox_config: {}
+    shuffle: false
+    shuffle_choices: false
+    subset_list:
+    - default
+    system_prompt: null
+    train_split: dev
+sandbox:
+  default_config: {}
+  enabled: false
+  engine: docker
+  manager_config: {}
+  pool_size: null
+sandbox_manager_config: {}
+sandbox_type: docker
+seed: 42
+stream: null
+timeout: null
+use_cache: null
+use_sandbox: false
+work_dir: ./outputs2/20261201_090106

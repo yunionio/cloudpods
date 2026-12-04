@@ -328,4 +328,11 @@ const (
 	ACT_BENCHMARK_RETEST = "retest"
 	ACT_BENCHMARK_STOP   = "stop"
 	ACT_BENCHMARK_RUN    = "benchmark_run"
+
+	// Capability evaluation is a separate operation from a throughput
+	// benchmark: different subject, different artifacts, different cost. Its
+	// audit trail must not be searchable only under "benchmark_run".
+	ACT_EVALUATION_RUN   = "evaluation_run"
+	ACT_EVALUATION_STOP  = "evaluation_stop"
+	ACT_EVALUATION_RETRY = "evaluation_retry"
 )
