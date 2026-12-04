@@ -501,9 +501,12 @@ func benchmarkSpecInput(input *api.LLMBenchmarkCreateInput) bench.GuideLLMSpecIn
 	}
 }
 
+// validateBenchmarkNetwork: empty networkId means auto-schedule the runner; a
+// non-empty id must resolve to an existing network the caller can use.
 func validateBenchmarkNetwork(ctx context.Context, userCred mcclient.TokenCredential, networkId string) error {
-	if strings.TrimSpace(networkId) == "" {
-		return httperrors.NewMissingParameterError("network_id")
+	networkId = strings.TrimSpace(networkId)
+	if networkId == "" {
+		return nil
 	}
 	s := auth.GetSession(ctx, userCred, options.Options.Region)
 	if _, err := compute.Networks.Get(s, networkId, nil); err != nil {
@@ -550,11 +553,19 @@ func benchmarkWorkDirIsSafe(root, path string) bool {
 }
 
 func resolveBenchmarkTarget(ctx context.Context, userCred mcclient.TokenCredential, input *api.LLMBenchmarkCreateInput) (*SLLM, *SLLMDeployment, error) {
-	if input.LLMId != "" && input.LLMDeploymentId != "" {
+	return resolveLLMTarget(ctx, userCred, input.LLMId, input.LLMDeploymentId)
+}
+
+// resolveLLMTarget turns either a running LLM or a deployment into the LLM a
+// run should point at. Shared with capability evaluation: both measure a
+// deployment and must agree on what "the target" means, or the two pipelines
+// drift into measuring different things.
+func resolveLLMTarget(ctx context.Context, userCred mcclient.TokenCredential, llmId, deploymentId string) (*SLLM, *SLLMDeployment, error) {
+	if llmId != "" && deploymentId != "" {
 		return nil, nil, errors.Wrap(httperrors.ErrInputParameter, "llm_id and llm_deployment_id are mutually exclusive")
 	}
-	if input.LLMDeploymentId != "" {
-		depObj, err := GetLLMDeploymentManager().FetchByIdOrName(ctx, userCred, input.LLMDeploymentId)
+	if deploymentId != "" {
+		depObj, err := GetLLMDeploymentManager().FetchByIdOrName(ctx, userCred, deploymentId)
 		if err != nil {
 			return nil, nil, errors.Wrap(err, "fetch LLMDeployment")
 		}
@@ -577,10 +588,10 @@ func resolveBenchmarkTarget(ctx context.Context, userCred mcclient.TokenCredenti
 		llm.SetModelManager(GetLLMManager(), llm)
 		return llm, dep, nil
 	}
-	if input.LLMId == "" {
+	if llmId == "" {
 		return nil, nil, errors.Wrap(httperrors.ErrMissingParameter, "llm_id or llm_deployment_id")
 	}
-	llm, err := FetchAccessibleLLM(ctx, userCred, input.LLMId)
+	llm, err := FetchAccessibleLLM(ctx, userCred, llmId)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "fetch LLM")
 	}
@@ -1980,6 +1991,14 @@ func stopLLMBenchmarkAsync(benchmarkId string, userCred mcclient.TokenCredential
 
 const benchmarkRunnerDeleteTimeoutSeconds = 180
 
+// waitBenchmarkRunnerDeleted blocks until the runner VM is really gone. The
+// evaluator reuses the same runner machinery, so it shares this wait: a retry
+// that starts while the old container still exists would attach to the wrong
+// pod.
+func waitBenchmarkRunnerDeleted(ctx context.Context, id string) error {
+	return llmutils.WaitDelete[computeapi.ServerDetails](ctx, &compute.Servers, id, benchmarkRunnerDeleteTimeoutSeconds)
+}
+
 func (b *SLLMBenchmark) runnerServerName() string {
 	return "llm-bench-" + b.Id
 }
@@ -2000,7 +2019,7 @@ func (b *SLLMBenchmark) DeleteRunnerServer(ctx context.Context, userCred mcclien
 		if err := requestBenchmarkRunnerDelete(ctx, userCred, id); err != nil {
 			return err
 		}
-		if err := llmutils.WaitDelete[computeapi.ServerDetails](ctx, &compute.Servers, id, benchmarkRunnerDeleteTimeoutSeconds); err != nil {
+		if err := waitBenchmarkRunnerDeleted(ctx, id); err != nil {
 			return errors.Wrap(err, "wait runner server deleted")
 		}
 	}
@@ -2077,9 +2096,6 @@ func (b *SLLMBenchmark) ExternalRunnerPodInput(image *SLLMImage) (*computeapi.Se
 }
 
 func (b *SLLMBenchmark) runnerPodInput(image *SLLMImage, networkId, hostId string, tokenizer *LLMBenchmarkTokenizerMount) (*computeapi.ServerCreateInput, error) {
-	if strings.TrimSpace(networkId) == "" {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "benchmark runner network is empty")
-	}
 	cpu := options.Options.LLMBenchmarkRunnerCPU
 	if cpu <= 0 {
 		cpu = 1
