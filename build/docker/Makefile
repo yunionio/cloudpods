@@ -85,3 +85,20 @@ GUACD_VERSION=1.6.0
 guacd:
 	$(DOCKER_BUILDX)/guacd:$(GUACD_VERSION) -f ./Dockerfile.guacd .
 
+# EvalScope capability-evaluation runner. amd64+arm64 only: the python:3.12-slim
+# base and EvalScope wheels are not published for riscv64.
+# .PHONY is required: this directory also contains ./evalscope/ (smoke datasets),
+# and without it Make treats that directory as an already-built target.
+EVALSCOPE_VERSION ?= 1.15.1
+PIP_INDEX_URL ?=
+# Set PREFETCH_DATASETS=0 for a thin image that still hits ModelScope at runtime.
+PREFETCH_DATASETS ?= 1
+.PHONY: evalscope
+evalscope:
+	docker buildx build --platform linux/arm64,linux/amd64 --push \
+		--build-arg EVALSCOPE_VERSION=$(EVALSCOPE_VERSION) \
+		--build-arg PREFETCH_DATASETS=$(PREFETCH_DATASETS) \
+		$(if $(PIP_INDEX_URL),--build-arg PIP_INDEX_URL=$(PIP_INDEX_URL),) \
+		-t $(REGISTRY)/evalscope:$(EVALSCOPE_VERSION) \
+		-f ./Dockerfile.evalscope .
+

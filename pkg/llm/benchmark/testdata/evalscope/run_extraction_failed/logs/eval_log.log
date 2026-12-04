@@ -1,0 +1,114 @@
+2026-12-01 08:52:33 - evalscope - INFO: Running with native backend
+2026-12-01 08:52:33 - evalscope - INFO: Dump task config to ./outputs/20261201_085233/configs/task_config.yaml
+2026-12-01 08:52:33 - evalscope - INFO: {
+    "model_id": "stub",
+    "model_args": {},
+    "model_task": "text_generation",
+    "chat_template": null,
+    "datasets": [
+        "general_mcq"
+    ],
+    "dataset_args": {
+        "general_mcq": {
+            "local_path": "/root/cloudpods/.local/tmp/es-smoke/mcq.jsonl"
+        }
+    },
+    "dataset_dir": "/root/cloudpods/.local/.cache/modelscope/hub/datasets",
+    "dataset_hub": "modelscope",
+    "repeats": 1,
+    "eval_type": "openai_api",
+    "eval_backend": "Native",
+    "eval_config": null,
+    "limit": null,
+    "eval_batch_size": 4,
+    "use_cache": null,
+    "rerun_review": false,
+    "work_dir": "./outputs/20261201_085233",
+    "no_timestamp": false,
+    "enable_progress_tracker": false,
+    "ignore_errors": false,
+    "debug": false,
+    "dry_run": false,
+    "seed": 42,
+    "api_url": "http://127.0.0.1:18123/v1/chat/completions",
+    "api_key": "**********",
+    "timeout": null,
+    "stream": null,
+    "judge": {
+        "strategy": "auto",
+        "models": [],
+        "contract": {
+            "system_prompt": null,
+            "prompt_template": null,
+            "score_mapping": null,
+            "score_type": "pattern"
+        },
+        "repeats": 1,
+        "position_swap": "auto",
+        "aggregation": "mean",
+        "min_valid_judges": 1
+    },
+    "analysis_report": false,
+    "collect_perf": true,
+    "use_sandbox": false,
+    "sandbox_type": "docker",
+    "sandbox_manager_config": {},
+    "evalscope_version": "1.15.1",
+    "model": "stub",
+    "generation_config": {
+        "batch_size": 4,
+        "max_tokens": 64,
+        "temperature": 0.0
+    },
+    "sandbox": {
+        "enabled": false,
+        "engine": "docker",
+        "default_config": {},
+        "manager_config": {},
+        "pool_size": null
+    },
+    "agent_config": null
+}
+2026-12-01 08:52:33 - evalscope - INFO: Start loading benchmark dataset: general_mcq
+2026-12-01 08:52:33 - evalscope - INFO: general_mcq: 4 samples to evaluate (1 subset)
+2026-12-01 08:52:33 - evalscope - INFO: Subsets of general_mcq: ['default']
+2026-12-01 08:52:33 - evalscope - INFO: Loading model for prediction...
+2026-12-01 08:52:33 - evalscope - INFO: Creating model stub with eval_type=openai_api base_url=http://127.0.0.1:18123/v1/chat/completions, config={'retries': 5, 'retry_interval': 10, 'batch_size': 4, 'max_tokens': 64, 'temperature': 0.0, 'anthropic_cache_strategy': 'evaluation'}, model_args={}
+2026-12-01 08:52:33 - evalscope - INFO: Model loaded successfully.
+2026-12-01 08:52:33 - evalscope - INFO: Evaluating[general_mcq] 100%| 4/4 [Elapsed: 00:00 < Remaining: 00:00, 18.61it/s]
+2026-12-01 08:52:33 - evalscope - INFO: general_mcq: predictions complete, aggregating scores...
+2026-12-01 08:52:33 - evalscope - INFO: Aggregating scores for subset: default
+2026-12-01 08:52:33 - evalscope - INFO: Generating report...
+2026-12-01 08:52:33 - evalscope - INFO: 
+general_mcq report table:
+┌─────────┬─────────────┬────────────┬──────────┬───────┬───────────┬─────────┐
+│ Model   │ Dataset     │ Metric     │ Subset   │   Num │   Correct │ Score   │
+├─────────┼─────────────┼────────────┼──────────┼───────┼───────────┼─────────┤
+│ stub    │ General-MCQ │ Accuracy ↑ │ default  │     4 │         0 │ 0%      │
+└─────────┴─────────────┴────────────┴──────────┴───────┴───────────┴─────────┘ 
+
+2026-12-01 08:52:33 - evalscope - INFO: Dump report to: ./outputs/20261201_085233/reports/stub/general_mcq.json 
+
+2026-12-01 08:52:33 - evalscope - INFO: 
+general_mcq perf table:
+Model    Dataset        Num  Avg Lat    Avg TTFT    Avg TPOT    Avg Thpt        Avg In    Avg Out
+-------  -----------  -----  ---------  ----------  ----------  ------------  --------  ---------
+stub     General-MCQ      4  0.011 s    —           —           554.58 tok/s        10          6
+
+2026-12-01 08:52:33 - evalscope - INFO: Benchmark general_mcq evaluation finished.
+2026-12-01 08:52:33 - evalscope - INFO: Running[eval] 100%| 1/1 [Elapsed: 00:00 < Remaining: 00:00,  4.23benchmark/s]
+2026-12-01 08:52:33 - evalscope - INFO: Overall report table: 
+┌─────────┬─────────────┬────────────┬──────────┬───────┬───────────┬─────────┐
+│ Model   │ Dataset     │ Metric     │ Subset   │   Num │   Correct │ Score   │
+├─────────┼─────────────┼────────────┼──────────┼───────┼───────────┼─────────┤
+│ stub    │ General-MCQ │ Accuracy ↑ │ default  │     4 │         0 │ 0%      │
+└─────────┴─────────────┴────────────┴──────────┴───────┴───────────┴─────────┘ 
+
+2026-12-01 08:52:33 - evalscope - INFO: Overall perf table: 
+Model    Dataset        Num  Avg Lat    Avg TTFT    Avg TPOT    Avg Thpt        Avg In    Avg Out
+-------  -----------  -----  ---------  ----------  ----------  ------------  --------  ---------
+stub     General-MCQ      4  0.011 s    —           —           554.58 tok/s        10          6 
+
+2026-12-01 08:52:34 - evalscope - INFO: HTML report generated: /root/cloudpods/.local/tmp/es-smoke/outputs/20261201_085233/reports/report.html
+2026-12-01 08:52:34 - evalscope - INFO: Finished evaluation for stub on ['general_mcq']
+2026-12-01 08:52:34 - evalscope - INFO: Output directory: ./outputs/20261201_085233
