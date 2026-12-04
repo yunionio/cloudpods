@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -90,7 +91,8 @@ func (m aiProxyUsageManager) Get(ctx context.Context, id string, query jsonutils
 	readLimit := maxUsageReadLimit
 	pushdownFilter := false
 	if id == "events" {
-		readLimit = eventReadLimit(filter)
+		// Page size must not stop the scan at the oldest rows. The window is
+		// read up to maxUsageReadLimit, then buildUsageEvents pages newest-first.
 		pushdownFilter = true
 	}
 	records, truncated, err := m.read(ctx, filter, readLimit, pushdownFilter)
@@ -118,17 +120,6 @@ func (m aiProxyUsageManager) Get(ctx context.Context, id string, query jsonutils
 		return options, nil
 	}
 	return nil, httperrors.NewResourceNotFoundError2("ai_proxy_usage", id)
-}
-
-func eventReadLimit(filter usageFilter) int {
-	if filter.Limit <= 0 {
-		return maxUsageReadLimit
-	}
-	limit := filter.Offset + filter.Limit
-	if limit <= 0 || limit > maxUsageReadLimit {
-		return maxUsageReadLimit
-	}
-	return limit
 }
 
 func (m aiProxyUsageManager) read(ctx context.Context, filter usageFilter, limit int, pushdownFilter bool) ([]chatlog.Record, bool, error) {
@@ -173,11 +164,13 @@ func resolveUsageNames(records []chatlog.Record) usageNames {
 		providerIds = appendUsageNameId(providerIds, rec.AiProviderId)
 	}
 	return usageNames{
-		VirtualKeys: fetchUsageNameMap(models.AiVirtualKeyManager, virtualKeyIds, "ai_virtual_key"),
-		AiKeys:      fetchUsageNameMap(models.AiKeyManager, aiKeyIds, "ai_key"),
+		// Include soft-deleted rows. Stopping a deployment used to delete the
+		// provider, and Query() hides deleted=1, so usage fell back to the raw id.
+		VirtualKeys: fetchUsageNameMapIncludingDeleted(models.AiVirtualKeyManager, virtualKeyIds, "ai_virtual_key"),
+		AiKeys:      fetchUsageNameMapIncludingDeleted(models.AiKeyManager, aiKeyIds, "ai_key"),
 		Projects:    fetchUsageNameMap(db.TenantCacheManager, projectIds, "project"),
 		Domains:     fetchUsageNameMap(db.TenantCacheManager, domainIds, "domain"),
-		Providers:   fetchUsageNameMap(models.AiProviderManager, providerIds, "ai_provider"),
+		Providers:   fetchUsageNameMapIncludingDeleted(models.AiProviderManager, providerIds, "ai_provider"),
 	}
 }
 
@@ -197,6 +190,49 @@ func fetchUsageNameMap(manager db.IStandaloneModelManager, ids []string, resourc
 	if err != nil {
 		log.Errorf("FetchIdNameMap2 %s: %v", resource, err)
 		return map[string]string{}
+	}
+	return ret
+}
+
+func fetchUsageNameMapIncludingDeleted(manager db.IStandaloneModelManager, ids []string, resource string) map[string]string {
+	ret := map[string]string{}
+	if manager == nil || len(ids) == 0 {
+		return ret
+	}
+	uniq := make([]string, 0, len(ids))
+	seen := map[string]struct{}{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return ret
+	}
+	rows, err := manager.RawQuery("id", "name").In("id", uniq).Rows()
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Errorf("usage name query %s: %v", resource, err)
+		}
+		return ret
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			log.Errorf("usage name scan %s: %v", resource, err)
+			return ret
+		}
+		ret[id] = name
+	}
+	if err := rows.Err(); err != nil {
+		log.Errorf("usage name rows %s: %v", resource, err)
 	}
 	return ret
 }
@@ -278,7 +314,7 @@ func (m aiProxyUsageManager) ExportEvents(ctx context.Context, w http.ResponseWr
 		return err
 	}
 	filter.Limit = usageEventsExportLimit(query)
-	records, _, err := m.read(ctx, filter, eventReadLimit(filter), true)
+	records, _, err := m.read(ctx, filter, maxUsageReadLimit, true)
 	if err != nil {
 		return err
 	}
@@ -937,6 +973,9 @@ func buildUsageAnalysis(records []chatlog.Record, filter usageFilter, names usag
 }
 
 func buildUsageEvents(records []chatlog.Record, filter usageFilter, names usageNames) *printutils.ListResult {
+	sort.SliceStable(records, func(i, j int) bool {
+		return records[i].Timestamp.After(records[j].Timestamp)
+	})
 	total := len(records)
 	start := filter.Offset
 	if start > total {

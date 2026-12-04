@@ -316,8 +316,10 @@ func TestLLMModelSetManagerDualCatalog(t *testing.T) {
 	}
 
 	sources := m.AvailableSources()
-	if len(sources) != 2 {
-		t.Fatalf("AvailableSources() = %v, want both sources", sources)
+	if len(sources) != 2 ||
+		sources[0] != api.LLM_MODEL_SOURCE_MODEL_SCOPE ||
+		sources[1] != api.LLM_MODEL_SOURCE_HUGGINGFACE {
+		t.Fatalf("AvailableSources() = %v, want model_scope then huggingface", sources)
 	}
 
 	hfSets, hfTotal := m.ListSets(api.LLMModelSetListInput{
