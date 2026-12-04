@@ -16,6 +16,7 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,10 +155,11 @@ type SLLMEvalTask struct {
 	// which is why both are persisted verbatim instead of being recomputed.
 	EvalSpec       string `charset:"utf8" length:"long" nullable:"true" list:"user" update:"user"`
 	TargetSnapshot string `charset:"utf8" length:"long" nullable:"true" list:"user" update:"user"`
-	// EvalConfigSnapshot is the spec as create validated it. EvalSpec is
-	// overwritten by the run (a regrade adds the cache flags), so keeping both
-	// is what lets a later reader tell the requested config from the executed
-	// one. Create always recomputes it, so a client cannot forge it.
+	// EvalConfigSnapshot is the spec as create or a run-config edit validated
+	// it. EvalSpec is overwritten by the run (a regrade adds the cache flags),
+	// so keeping both is what lets a later reader tell the requested config
+	// from the executed one. Both create and an edit that changes the run
+	// config recompute it, so a client cannot forge it.
 	EvalConfigSnapshot string `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional"`
 
 	Report  *api.LLMEvalTaskReport `json:"report,omitempty" length:"long" nullable:"true" list:"user" update:"user"`
@@ -342,23 +344,39 @@ func prepareLLMEvalCreateInput(
 	}
 	input.LLMImageId = image.Id
 	input.EvalConfigSnapshot = jsonutils.Marshal(spec).String()
-	input.TargetSnapshot = jsonutils.Marshal(map[string]interface{}{
-		"llm_id":            input.LLMId,
-		"llm_deployment_id": input.LLMDeploymentId,
-		"llm_image_id":      image.Id,
-		"llm_image_name":    image.Name,
-		"backend":           input.Backend,
-		"target_url":        input.TargetUrl,
-		"model":             input.Model,
-		"datasets":          input.Datasets,
-		"few_shot_num":      input.FewShotNum,
-		"seed":              input.Seed,
-		"repeats":           input.Repeats,
-		"limit":             input.Limit,
-		"eval_batch_size":   input.EvalBatchSize,
-		"eval_version":      evalImageVersion(image),
-	}).String()
+	input.TargetSnapshot = evalTargetSnapshotJSON(
+		input.LLMId, input.LLMDeploymentId, image.Id, image.Name, input.Backend,
+		input.TargetUrl, input.Model, input.Datasets,
+		input.FewShotNum, input.Seed, input.Repeats, input.Limit, input.EvalBatchSize,
+		evalImageVersion(image))
 	return input, nil
+}
+
+// evalTargetSnapshotJSON is the comparability record of the target a run
+// points at. Create and a run-config rebuild both render it, so a later reader
+// always sees the same shape regardless of which path produced the row.
+func evalTargetSnapshotJSON(
+	llmId, llmDeploymentId, imageId, imageName, backend, targetUrl, model string,
+	datasets []string,
+	fewShotNum, seed, repeats, limit, evalBatchSize int,
+	evalVersion string,
+) string {
+	return jsonutils.Marshal(map[string]interface{}{
+		"llm_id":            llmId,
+		"llm_deployment_id": llmDeploymentId,
+		"llm_image_id":      imageId,
+		"llm_image_name":    imageName,
+		"backend":           backend,
+		"target_url":        targetUrl,
+		"model":             model,
+		"datasets":          datasets,
+		"few_shot_num":      fewShotNum,
+		"seed":              seed,
+		"repeats":           repeats,
+		"limit":             limit,
+		"eval_batch_size":   evalBatchSize,
+		"eval_version":      evalVersion,
+	}).String()
 }
 
 func normalizeEvalDatasets(datasets []string) ([]string, error) {
@@ -632,6 +650,169 @@ func evalRemoteWorkDir(input *api.LLMEvalTaskCreateInput) string {
 		name = "eval"
 	}
 	return api.LLMEvalRemoteWorkDir + "/" + name
+}
+
+// evalRowDatasets parses the stored datasets column back into a list.
+func evalRowDatasets(t *SLLMEvalTask) ([]string, error) {
+	if strings.TrimSpace(t.Datasets) == "" {
+		return nil, errors.Wrapf(httperrors.ErrInvalidStatus,
+			"evaluation task %s has no datasets stored", t.Id)
+	}
+	var datasets []string
+	doc, err := jsonutils.ParseString(t.Datasets)
+	if err != nil {
+		return nil, errors.Wrap(err, "parse stored datasets")
+	}
+	if err := doc.Unmarshal(&datasets); err != nil {
+		return nil, errors.Wrap(err, "unmarshal stored datasets")
+	}
+	return datasets, nil
+}
+
+// rebuildEvalSpecForUpdate re-derives the spec a retry would run with after
+// run-config fields were edited. The stored EvalSpec describes the last
+// execution and must not survive an edit untouched: the row's columns are
+// what the next run has to execute, so the merge goes through the same
+// builder and validator as create. Anything invalid is rejected here, before
+// the row changes.
+//
+// GenerationConfig has no column of its own — it lives only inside the
+// persisted spec and updates cannot change it — so it carries over from the
+// create-validated snapshot untouched. Create-only inputs (local_dataset_path,
+// model_args) are likewise not re-derivable from columns; a task that used
+// them must express per-dataset overrides through dataset_args.
+func rebuildEvalSpecForUpdate(t *SLLMEvalTask, input *api.LLMEvalTaskUpdateInput) (bench.EvalScopeSpec, *api.LLMEvalTaskCreateInput, error) {
+	base := bench.EvalScopeSpec{}
+	if strings.TrimSpace(t.EvalConfigSnapshot) == "" {
+		return bench.EvalScopeSpec{}, nil, errors.Wrapf(httperrors.ErrInvalidStatus,
+			"evaluation task %s has no create-validated evaluator spec to rebuild from", t.Id)
+	}
+	doc, err := jsonutils.ParseString(t.EvalConfigSnapshot)
+	if err != nil {
+		return bench.EvalScopeSpec{}, nil, errors.Wrap(err, "parse create-validated evaluator spec")
+	}
+	if err := doc.Unmarshal(&base); err != nil {
+		return bench.EvalScopeSpec{}, nil, errors.Wrap(err, "unmarshal create-validated evaluator spec")
+	}
+
+	datasets, err := evalRowDatasets(t)
+	if err != nil {
+		return bench.EvalScopeSpec{}, nil, err
+	}
+	if input.Datasets != nil {
+		datasets, err = normalizeEvalDatasets(input.Datasets)
+		if err != nil {
+			return bench.EvalScopeSpec{}, nil, err
+		}
+	}
+	datasetArgs := t.DatasetArgs
+	if input.DatasetArgs != nil {
+		datasetArgs = *input.DatasetArgs
+	}
+	model := t.Model
+	if input.Model != nil {
+		model = strings.TrimSpace(*input.Model)
+	}
+	targetURL := t.TargetUrl
+	if input.TargetUrl != nil {
+		targetURL = strings.TrimSpace(*input.TargetUrl)
+	}
+	judge := t.Judge
+	if input.Judge != nil {
+		judge = *input.Judge
+	}
+	// ModelReportId defaults to the model at create and has no edit path of
+	// its own. An edit that changes the model follows it when the stored id is
+	// still the default, so reports do not stay filed under a name the target
+	// no longer serves; a deliberately chosen id is kept.
+	modelReportId := t.ModelReportId
+	if modelReportId == "" || modelReportId == t.Model {
+		modelReportId = model
+	}
+
+	merged := &api.LLMEvalTaskCreateInput{
+		LLMId:           t.LLMId,
+		LLMDeploymentId: t.LLMDeploymentId,
+		Backend:         t.Backend,
+		TargetUrl:       targetURL,
+		Model:           model,
+		ModelReportId:   modelReportId,
+		NetworkId:       t.NetworkId,
+		Datasets:        datasets,
+		DatasetArgs:     datasetArgs,
+		FewShotNum:      t.FewShotNum,
+		Seed:            t.Seed,
+		Repeats:         t.Repeats,
+		EvalBatchSize:   t.EvalBatchSize,
+		Limit:           t.Limit,
+		Judge:           judge,
+		IgnoreErrors:    t.IgnoreErrors,
+		// Not every column feeds the spec, but the ones that do must survive
+		// an edit: collect_perf is a create-time choice with no edit path.
+		CollectPerf:        t.CollectPerf,
+		MaxDurationSeconds: t.MaxDurationSeconds,
+		RunnerCPU:          t.RunnerCPU,
+		RunnerMemoryMB:     t.RunnerMemoryMB,
+	}
+	merged.Name = t.Name
+	if input.FewShotNum != nil {
+		merged.FewShotNum = *input.FewShotNum
+	}
+	if input.Seed != nil {
+		merged.Seed = *input.Seed
+	}
+	if input.Repeats != nil {
+		merged.Repeats = *input.Repeats
+	}
+	if input.EvalBatchSize != nil {
+		merged.EvalBatchSize = *input.EvalBatchSize
+	}
+	if input.Limit != nil {
+		merged.Limit = *input.Limit
+	}
+	if len(base.GenerationConfig) > 0 {
+		encoded, mErr := json.Marshal(base.GenerationConfig)
+		if mErr != nil {
+			return bench.EvalScopeSpec{}, nil, errors.Wrap(mErr, "encode generation config")
+		}
+		merged.GenerationConfig = string(encoded)
+	}
+	// The persisted spec records where a credential lives, never the
+	// credential itself (both ApiKey fields are json:"-"), so presence is all
+	// the rebuild needs. A sealed column counts as present.
+	if strings.TrimSpace(t.ApiKey) != "" {
+		merged.ApiKey = "set"
+	}
+	if input.ApiKey != nil {
+		if strings.TrimSpace(*input.ApiKey) != "" {
+			merged.ApiKey = "set"
+		} else {
+			merged.ApiKey = ""
+		}
+	}
+	if strings.TrimSpace(t.JudgeApiKey) != "" {
+		merged.JudgeApiKey = "set"
+	}
+	if input.JudgeApiKey != nil {
+		if strings.TrimSpace(*input.JudgeApiKey) != "" {
+			merged.JudgeApiKey = "set"
+		} else {
+			merged.JudgeApiKey = ""
+		}
+	}
+
+	defaultLLMEvalTaskInput(merged)
+	if err := validateLLMEvalTaskInput(merged); err != nil {
+		return bench.EvalScopeSpec{}, nil, err
+	}
+	spec, err := buildEvalScopeSpec(merged)
+	if err != nil {
+		return bench.EvalScopeSpec{}, nil, err
+	}
+	if _, err := bench.EvalScopeRunCommand(spec); err != nil {
+		return bench.EvalScopeSpec{}, nil, errors.Wrap(err, "invalid evaluation configuration")
+	}
+	return spec, merged, nil
 }
 
 func resolveEvalImage(ctx context.Context, userCred mcclient.TokenCredential, imageName string) (*SLLMImage, error) {
@@ -1285,6 +1466,15 @@ func (t *SLLMEvalTask) ValidateUpdateData(
 			return input, err
 		}
 	}
+	if input.ChangesRunConfig() {
+		// An edited run config is rebuilt and validated here, so a merge the
+		// evaluator would refuse is rejected before the row changes instead
+		// of surfacing as a failed run. PreUpdate runs the same rebuild and
+		// stores its result.
+		if _, _, err := rebuildEvalSpecForUpdate(t, &input); err != nil {
+			return input, err
+		}
+	}
 	return input, nil
 }
 
@@ -1319,17 +1509,13 @@ func (t *SLLMEvalTask) PreUpdate(
 	input := api.LLMEvalTaskUpdateInput{}
 	_ = dataDict.Unmarshal(&input)
 	if input.ApiKey != nil {
-		key := strings.TrimSpace(*input.ApiKey)
-		sealed := ""
-		if key != "" {
-			value, err := sealBenchmarkAPIKey(t.Id, key)
-			if err != nil {
-				log.Errorf("seal eval task %s api key: %s", t.Id, err)
-			} else {
-				sealed = value
-			}
-		}
-		if _, err := db.Update(t, func() error {
+		sealed, err := sealEvalApiKeyUpdate(t.Id, input.ApiKey)
+		if err != nil {
+			// Keep the previously stored key: writing "" would destroy the
+			// credential a retry needs, and the row would then silently run
+			// with the no-auth placeholder instead of failing visibly.
+			log.Errorf("seal eval task %s api key: %s", t.Id, err)
+		} else if _, err := db.Update(t, func() error {
 			t.ApiKey = sealed
 			return nil
 		}); err != nil {
@@ -1337,17 +1523,10 @@ func (t *SLLMEvalTask) PreUpdate(
 		}
 	}
 	if input.JudgeApiKey != nil {
-		key := strings.TrimSpace(*input.JudgeApiKey)
-		sealed := ""
-		if key != "" {
-			value, err := sealBenchmarkAPIKey(t.Id, key)
-			if err != nil {
-				log.Errorf("seal eval task %s judge api key: %s", t.Id, err)
-			} else {
-				sealed = value
-			}
-		}
-		if _, err := db.Update(t, func() error {
+		sealed, err := sealEvalApiKeyUpdate(t.Id, input.JudgeApiKey)
+		if err != nil {
+			log.Errorf("seal eval task %s judge api key: %s", t.Id, err)
+		} else if _, err := db.Update(t, func() error {
 			t.JudgeApiKey = sealed
 			return nil
 		}); err != nil {
@@ -1359,14 +1538,74 @@ func (t *SLLMEvalTask) PreUpdate(
 	if input.ChangesRunConfig() {
 		// Results are a property of the configuration that produced them. Once
 		// the configuration moves, keeping the old numbers next to the new
-		// config is how a wrong score survives a review.
+		// config is how a wrong score survives a review. The stored EvalSpec
+		// moves with them — it describes the run that was just invalidated,
+		// and leaving it in place would make a retry execute the previous
+		// spec while the row shows the edited one. The rebuild supplies the
+		// spec the next run will use, clears EvalSpec so the run records its
+		// own, and refreshes both snapshots.
+		// ValidateUpdateData runs the same rebuild and rejects anything the
+		// evaluator would refuse, so a failure here is a row that changed
+		// underneath the update, not bad user input.
+		spec, merged, rebuildErr := rebuildEvalSpecForUpdate(t, &input)
+		if rebuildErr != nil {
+			log.Errorf("rebuild evaluator spec of %s: %s", t.Id, rebuildErr)
+		}
+		encoded, snapshot := "", ""
+		if rebuildErr == nil {
+			var encErr error
+			encoded, encErr = spec.MarshalJSONString()
+			if encErr != nil {
+				log.Errorf("encode evaluator spec of %s: %s", t.Id, encErr)
+				encoded = ""
+			} else {
+				snapshot = rebuildEvalTargetSnapshot(t, merged)
+			}
+		}
 		if _, err := db.Update(t, func() error {
+			if encoded != "" {
+				t.EvalSpec = ""
+				t.EvalConfigSnapshot = encoded
+				t.TargetSnapshot = snapshot
+			}
 			resetLLMEvalResultFields(t)
 			return nil
 		}); err != nil {
 			log.Errorf("reset eval task %s results: %s", t.Id, err)
 		}
 	}
+}
+
+// sealEvalApiKeyUpdate seals a user-supplied credential for storage. An empty
+// value clears the key; a seal failure is reported as an error rather than a
+// silent empty string, so the caller keeps the previously stored key instead
+// of destroying it.
+func sealEvalApiKeyUpdate(id string, key *string) (string, error) {
+	if key == nil {
+		return "", nil
+	}
+	value := strings.TrimSpace(*key)
+	if value == "" {
+		return "", nil
+	}
+	return sealBenchmarkAPIKey(id, value)
+}
+
+// rebuildEvalTargetSnapshot refreshes the comparability record after a run
+// config edit. The evaluator image version comes from the row's image; a
+// fetch failure degrades to an empty version rather than blocking the update.
+func rebuildEvalTargetSnapshot(t *SLLMEvalTask, merged *api.LLMEvalTaskCreateInput) string {
+	imageName, version := "", ""
+	if obj, err := GetLLMImageManager().FetchById(t.LLMImageId); err != nil {
+		log.Warningf("fetch eval image %s of %s for target snapshot: %s", t.LLMImageId, t.Id, err)
+	} else if image, ok := obj.(*SLLMImage); ok {
+		imageName, version = image.Name, evalImageVersion(image)
+	}
+	return evalTargetSnapshotJSON(
+		t.LLMId, t.LLMDeploymentId, t.LLMImageId, imageName, t.Backend,
+		merged.TargetUrl, merged.Model, merged.Datasets,
+		merged.FewShotNum, merged.Seed, merged.Repeats, merged.Limit, merged.EvalBatchSize,
+		version)
 }
 
 // evalRetryPlan turns the two retry flags into what the run task needs.
