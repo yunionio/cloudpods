@@ -335,10 +335,11 @@ func (pq *CpuSetCounter) AllocCpusetWithNodeCount(vcpuCount int, memSizeKB int64
 	if len(pq.Nodes) < nodeCount {
 		return nil, nil
 	}
-	pq.GuestIds[guestId] = struct{}{}
 
 	pq.Lock.Lock()
 	defer pq.Lock.Unlock()
+	pq.GuestIds[guestId] = struct{}{}
+
 	var res = map[int]SAllocNumaCpus{}
 	var nodeAllocSize = memSizeKB / int64(nodeCount)
 	if pq.nodesEnough(nodeCount, vcpuCount, int(memSizeKB)) {
