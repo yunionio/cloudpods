@@ -39,6 +39,54 @@ func TestProfilesKeepApprovedDifferences(t *testing.T) {
 	}
 }
 
+func TestGPUProfilesHaveCollectorTagsAndProcessor(t *testing.T) {
+	profiles := Profiles()
+	for _, profile := range []string{"guest_linux", "guest_windows", "baremetal_linux"} {
+		foundGPU := false
+		for _, plugin := range profiles[profile] {
+			if !containsString(gpuCollectors, plugin.Plugin) {
+				continue
+			}
+			foundGPU = true
+			want := `tags = { collector = "` + plugin.Plugin + `" }`
+			found := false
+			for _, line := range plugin.Config {
+				if line == want {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s input %s missing collector tag", profile, plugin.Plugin)
+			}
+		}
+		if !foundGPU {
+			t.Errorf("%s profile has no GPU input", profile)
+		}
+	}
+	conf, err := Render("baremetal_linux", nil, "http://localhost:8086", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"[[processors.starlark]]", `tagpass = { collector = ["nvidia_smi"`,
+		`"hbm_usage_rate": "utilization_memory"`, `"aic_power": "power_draw"`,
+		`metric.fields["utilization_memory"] = used * 100.0 / total`,
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("rendered GPU config missing %q", want)
+		}
+	}
+}
+
+func containsString(values []string, value string) bool {
+	for _, candidate := range values {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
+}
+
 func TestRenderAndExportAnsibleVars(t *testing.T) {
 	conf, err := Render("guest_windows", []map[string]string{{"tag_name": "host", "tag_value": "node-1"}}, "http://127.0.0.1:8086", `C:\\Program Files\\Telegraf\\telegraf.log`)
 	if err != nil {
