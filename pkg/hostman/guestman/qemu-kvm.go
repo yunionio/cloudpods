@@ -193,14 +193,17 @@ func (s *SKVMGuestInstance) updateGuestDesc(data *jsonutils.JSONDict) error {
 	return SaveLiveDesc(s, s.Desc)
 }
 
-// release allocated numa mems and realloc numa mems
-func (s *SKVMGuestInstance) reallocateNumaNodes(isMigrate bool) error {
+func (s *SKVMGuestInstance) releaseCpuNumaPin() {
 	s.manager.cpuSet.Lock.Lock()
 	defer s.manager.cpuSet.Lock.Unlock()
 
 	ReleaseCpuNumaPin(s.manager, s.Desc.CpuNumaPin)
 	s.Desc.CpuNumaPin = nil
+}
 
+// release allocated numa mems and realloc numa mems
+func (s *SKVMGuestInstance) reallocateNumaNodes(isMigrate bool) error {
+	s.releaseCpuNumaPin()
 	if isMigrate {
 		if err := s.reallocateMigrateNumaNodes(); err != nil {
 			return errors.Wrap(err, "reallocateMigrateNumaNodes")
