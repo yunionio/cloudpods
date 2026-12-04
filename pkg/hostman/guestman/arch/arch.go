@@ -103,7 +103,7 @@ type otherArchBase struct {
 func (*otherArchBase) GenerateCdromDesc(osName string, cdrom *desc.SGuestCdrom) {
 	id := fmt.Sprintf("scsi%d-cd0", cdrom.Ordinal)
 	scsiDev := desc.NewScsiDevice("", "scsi-cd", id)
-	scsiDev.Options = map[string]string{"share-rw": "true"}
+	scsiDev.Options = map[string]interface{}{"share-rw": true}
 	driveOptions := map[string]string{
 		"if":    "none",
 		"media": "cdrom",
