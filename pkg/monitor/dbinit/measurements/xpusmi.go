@@ -73,5 +73,8 @@ var xpusmi = SMeasurement{
 		{
 			"ecc_errors_dram_uncorrectable_aggregate", "XPU uncorrectable DRAM ECC errors in total", "",
 		},
+		{
+			"utilization_memory", "GPU memory utilization", monitor.METRIC_UNIT_PERCENT,
+		},
 	},
 }
