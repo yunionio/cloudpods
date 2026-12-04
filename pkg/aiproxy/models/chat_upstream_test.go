@@ -19,6 +19,23 @@ import (
 	"testing"
 )
 
+func TestVirtualKeyUsageIdentity(t *testing.T) {
+	if virtualKeyUsageIdentity(nil) != nil {
+		t.Fatal("nil key should not produce an upstream")
+	}
+	vk := &SAiVirtualKey{}
+	vk.Id = "vk-1"
+	vk.ProjectId = "proj"
+	vk.DomainId = "dom"
+	got := virtualKeyUsageIdentity(vk)
+	if got == nil || got.VirtualKeyId != "vk-1" || got.ProjectId != "proj" || got.DomainId != "dom" {
+		t.Fatalf("identity = %+v", got)
+	}
+	if got.AiKeyId != "" || got.AiProviderId != "" || got.APIKey != "" {
+		t.Fatal("identity must not carry provider credentials")
+	}
+}
+
 func TestParseClientModelRef(t *testing.T) {
 	cases := []struct {
 		in           string
