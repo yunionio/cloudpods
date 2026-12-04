@@ -84,6 +84,7 @@ func audioTranscriptionsHandler(ctx context.Context, w http.ResponseWriter, r *h
 	up, err := models.ResolveChatUpstream(ctx, userCred, vk, dict, extractRoutingId(r))
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
+		fillAPILogFromUpstream(rec, up)
 		failAPILogRecord(rec, http.StatusInternalServerError, "resolve_upstream", err)
 		httperrors.GeneralServerError(ctx, w, err)
 		return
