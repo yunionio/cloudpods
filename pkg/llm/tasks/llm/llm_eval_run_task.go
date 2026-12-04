@@ -71,9 +71,9 @@ const (
 	// hung endpoint, not a slow model.
 	evalPreflightMaxWaitSeconds = 900
 
-	evalLocalLogFile       = "evalscope.log"
-	evalLocalPreflightDir  = "preflight"
-	evalLocalPreflightLog  = "preflight.log"
+	evalLocalLogFile      = "evalscope.log"
+	evalLocalPreflightDir = "preflight"
+	evalLocalPreflightLog = "preflight.log"
 )
 
 // ---------------------------------------------------------------------------
@@ -522,7 +522,7 @@ func inspectEvalPreflight(
 	}
 	if report.ExtractionBase > 0 && report.ExtractionEmpty == report.ExtractionBase {
 		return httperrors.NewInvalidStatusError(
-			"evaluation preflight: every sample failed answer extraction (extraction_failure_rate=1.0); "+
+			"evaluation preflight: every sample failed answer extraction (extraction_failure_rate=1.0); " +
 				"fix the prompt template or dataset_args before running the full suite")
 	}
 	if report.SampleTotal > 0 && report.ScoredTotal == 0 && report.StatusFailed == report.SampleTotal {
