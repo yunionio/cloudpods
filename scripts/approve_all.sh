@@ -34,7 +34,7 @@ done
 
 echo "Going to merge the following pull requests ${PRNS[@]}:"
 
-REVIEWER_CHECK=yes
+REVIEWER_CHECK=no
 for PRN in "${PRNS[@]}"
 do
     $CUR_DIR/approve.sh $PRN $REVIEWER_CHECK

@@ -81,6 +81,8 @@ func initBaremetalsHandler(app *appsrv.Application) {
 	AddHandler(app, "POST", bmActionPrefix("ipmi-probe"), bmObjMiddleware(handleBaremetalIpmiProbe))
 	AddHandler(app, "POST", bmActionPrefix("cdrom"), bmObjMiddleware(handleBaremetalCdromTask))
 	AddHandler(app, "POST", bmActionPrefix("jnlp"), bmObjMiddleware(handleBaremetalJnlpTask))
+	AddHandler(app, "POST", bmActionPrefix("html5-console"), bmObjMiddleware(handleBaremetalHTML5Console))
+	AddHandler(app, "POST", bmActionPrefix("detect-bmc-consoles"), bmObjMiddleware(handleBaremetalDetectBMCConsoles))
 	AddHandler(app, "POST", bmActionPrefix("probe-isolated-devices"), bmObjMiddleware(handleBaremetalDetectIsolatedDevices))
 	AddHandler(app, "POST", "/baremetals/validate-ipmi", handleBaremetalValidateIPMI())
 
@@ -185,6 +187,26 @@ func handleBaremetalJnlpTask(ctx *Context, bm *baremetal.SBaremetalInstance) {
 	result := jsonutils.NewDict()
 	result.Add(jsonutils.NewString(jnlp), "jnlp")
 	ctx.ResponseJson(result)
+}
+
+func handleBaremetalHTML5Console(ctx *Context, bm *baremetal.SBaremetalInstance) {
+	consoleURL, err := bm.GetHTML5Console(ctx)
+	if err != nil {
+		ctx.ResponseError(errors.Wrap(err, "GetHTML5Console"))
+		return
+	}
+	result := jsonutils.NewDict()
+	result.Add(jsonutils.NewString(consoleURL), "url")
+	ctx.ResponseJson(result)
+}
+
+func handleBaremetalDetectBMCConsoles(ctx *Context, bm *baremetal.SBaremetalInstance) {
+	support, err := bm.DetectBMCConsoles(ctx)
+	if err != nil {
+		ctx.ResponseError(errors.Wrap(err, "DetectBMCConsoles"))
+		return
+	}
+	ctx.ResponseJson(jsonutils.Marshal(support))
 }
 
 func handleBaremetalValidateIPMI() appsrv.FilterHandler {
