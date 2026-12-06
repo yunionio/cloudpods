@@ -535,6 +535,10 @@ func getDiskDeviceOption(optDrv QemuOptions, disk *desc.SGuestDisk, osName, mach
 }
 
 func generateCdromOptions(optDrv QemuOptions, cdroms []*desc.SGuestCdrom, disks []*desc.SGuestDisk, machine string) []string {
+	if optDrv.SupportJsonCmdline() {
+		return generateCdromJsonOptions(optDrv, cdroms, disks, machine)
+	}
+
 	opts := make([]string, 0)
 	ideDisksCnt := 0
 	for _, disk := range disks {
@@ -582,7 +586,7 @@ func generateCdromOptions(optDrv QemuOptions, cdroms []*desc.SGuestCdrom, disks 
 				opts = append(opts, optDrv.Drive(driveOpt))
 
 				devOpt := fmt.Sprintf("%s,drive=%s,id=%s", cdrom.Scsi.DevType, cdrom.Id, cdrom.Scsi.Id)
-				devOpt += desc.OptionsToString(cdrom.Scsi.Options)
+				devOpt += desc.OptionsInterfaceMapToString(cdrom.Scsi.Options)
 				if len(cdromPath) > 0 {
 					if cdrom.BootIndex != nil && *cdrom.BootIndex >= 0 {
 						devOpt += fmt.Sprintf(",bootindex=%d", *cdrom.BootIndex)
@@ -591,6 +595,55 @@ func generateCdromOptions(optDrv QemuOptions, cdroms []*desc.SGuestCdrom, disks 
 				opts = append(opts, optDrv.Device(devOpt))
 			}
 		}
+	}
+	return opts
+}
+
+func generateCdromJsonOptions(optDrv QemuOptions, cdroms []*desc.SGuestCdrom, disks []*desc.SGuestDisk, machine string) []string {
+	opts := make([]string, 0)
+	ideDisksCnt := 0
+	for _, disk := range disks {
+		if disk.Driver == DISK_DRIVER_IDE {
+			ideDisksCnt++
+		}
+	}
+
+	for idx, cdrom := range cdroms {
+		driveOpt := fmt.Sprintf("id=%s", cdrom.Id)
+		driveOpt += desc.OptionsToString(cdrom.DriveOptions)
+		if len(cdrom.Path) > 0 {
+			driveOpt += fmt.Sprintf(",file=%s", cdrom.Path)
+		}
+
+		devOpt := map[string]interface{}{}
+		if cdrom.Ide != nil {
+			devOpt["driver"] = cdrom.Ide.DevType
+			busNum := 1
+			if machine == api.VM_MACHINE_TYPE_Q35 {
+				busNum = idx + ideDisksCnt
+				if busNum == 0 {
+					busNum = 1
+				}
+			}
+			devOpt["bus"] = fmt.Sprintf("ide.%d", busNum)
+		} else if cdrom.Scsi != nil && len(cdrom.Path) > 0 {
+			devOpt["driver"] = cdrom.Scsi.DevType
+			devOpt["id"] = cdrom.Scsi.Id
+			for k, v := range cdrom.Scsi.Options {
+				devOpt[k] = v
+			}
+		} else {
+			continue
+		}
+		devOpt["drive"] = cdrom.Id
+		if len(cdrom.Path) > 0 && cdrom.BootIndex != nil && *cdrom.BootIndex >= 0 {
+			devOpt["bootindex"] = *cdrom.BootIndex
+		}
+
+		opts = append(opts, optDrv.Drive(driveOpt))
+		cmdline := jsonutils.Marshal(devOpt).String()
+		cmdline = strings.ReplaceAll(cmdline, "\"", "\\\"")
+		opts = append(opts, fmt.Sprintf("-device '%s'", cmdline))
 	}
 	return opts
 }

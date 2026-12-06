@@ -351,7 +351,7 @@ func (d *SGuestDiskSyncTask) changeCdrom(cdrom *desc.SGuestCdrom) {
 				}
 				cb := func(res string) {
 					cdrom.Scsi.Options["drive"] = cdrom.Id
-					d.guest.Monitor.DeviceAdd(cdrom.Scsi.DevType, monitor.StringParams(cdrom.Scsi.Options), cb2)
+					d.guest.Monitor.DeviceAdd(cdrom.Scsi.DevType, cdrom.Scsi.Options, cb2)
 				}
 				params := map[string]string{}
 				for k, v := range cdrom.DriveOptions {
