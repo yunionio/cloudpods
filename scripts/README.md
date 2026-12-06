@@ -17,6 +17,8 @@ Github Pull Request Helper Scripts
 3. 该PR的所有CI检查都通过
 4. 如果命令行的check_reviewers为非空字符串，则还会检查是否所有requested reviewers都lgtm了这个PR
 
+所有检查通过后，脚本直接调用 GitHub merge API 合并该PR，默认使用 squash 方式，可通过环境变量 MERGE_METHOD 指定为 merge 或 rebase。
+
 需要注意的是，在执行脚本之前，请确认已经人肉review过代码，并且认为可以合并了再执行。脚本只是为了方便合并，并且确保合并前没有忽略的检查，并不是为了替代人肉code review。
 
 

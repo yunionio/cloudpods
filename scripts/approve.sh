@@ -46,35 +46,23 @@ function last_check() {
     hub api repos/{owner}/{repo}/commits/${CMT}/check-runs -H 'Accept: application/vnd.github.antiope-preview+json' | python -m json.tool | grep conclusion | cut -d '"' -f 4
 }
 
-function check_label() {
+function merge_pr() {
     local PRN=$1
-    local LABEL=$2
-    hub api repos/{owner}/{repo}/issues/${PRN}/labels | python -m json.tool | grep '"name": "'$LABEL'"'
-}
+    local METHOD=${MERGE_METHOD:-squash}
+    local RESULT
 
-function label() {
-    local PRN=$1
-    local MSG=$2
-    local LABEL=$3
-
-    for try in $(seq 3)
-    do
-        echo "Send $MSG ..."
-        hub api repos/{owner}/{repo}/issues/${PRN}/comments -f "body=$MSG" > /dev/null
-        if [ "$?" -ne "0" ]; then
-            echo "Send $MSG fail!"
-            return 1
-        fi
-        for chk in $(seq 30)
-        do
-            sleep 1
-            if check_label $PRN $LABEL > /dev/null; then
-                echo "Label $LABEL success!"
-                return 0
-            fi
-        done
-    done
-    return 1
+    echo "Merge pull request #$PRN with method $METHOD ..."
+    if ! RESULT=$(hub api -X PUT repos/{owner}/{repo}/pulls/$PRN/merge -f "merge_method=$METHOD"); then
+        echo "Merge pull request #$PRN fail!"
+        return 1
+    fi
+    echo "$RESULT"
+    if ! echo "$RESULT" | grep -Eq '"merged"[[:space:]]*:[[:space:]]*true'; then
+        echo "Merge pull request #$PRN fail!"
+        return 1
+    fi
+    echo "Merge pull request #$PRN success!"
+    return 0
 }
 
 echo "#1. check status of pull request $PR"
@@ -118,12 +106,7 @@ if [ -z "$CHECKED" ]; then
     exit 1
 fi
 
-echo "All check passed, going to approve and lgtm the Pull Request #$PR..."
-
-if ! label "$PR" "/lgtm" "lgtm"; then
-    echo "Label lgtm failed"
-    exit 1
-fi
+echo "All check passed, going to merge the Pull Request #$PR..."
 
 if [ -n "$REVIEWER_CHECK" ]; then
     echo "Check all requested reviwers /lgtm the pull request: "
@@ -142,8 +125,8 @@ if [ -n "$REVIEWER_CHECK" ]; then
     echo "passed!"
 fi
 
-if ! label "$PR" "/approve" "approved"; then
-    echo "Label approved failed"
+if ! merge_pr "$PR"; then
+    echo "Merge pull request #$PR failed"
     exit 1
 fi
 
