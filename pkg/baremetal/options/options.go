@@ -38,6 +38,9 @@ type BaremetalOptions struct {
 	ShortWorkerCount         int    `default:"8" help:"Parallel worker count for short-lived tasks"`
 	BaremetalTaskWorkerCount int    `default:"32" help:"Parallel worker count for baremetal tasks"`
 
+	Html5ConsoleProxyPortStart int `help:"Inclusive start of local HTTPS ports for HTML5 console reverse proxies" default:"37000"`
+	Html5ConsoleProxyPortEnd   int `help:"Inclusive end of local HTTPS ports for HTML5 console reverse proxies" default:"37999"`
+
 	AutoDetectHeterogeneousDevices bool `default:"true" help:"Auto detect heterogeneous vendor devices"`
 
 	DefaultIpmiPassword       string `help:"Default IPMI passowrd"`
