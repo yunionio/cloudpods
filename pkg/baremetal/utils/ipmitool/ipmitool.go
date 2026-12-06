@@ -556,6 +556,20 @@ func tryExecuteCommand(exector IPMIExecutor, args ...string) ([]string, error) {
 	return ret, err
 }
 
+// SupportsSOL reports whether the BMC responds to IPMI Serial Over LAN info.
+// A successful "sol info" means SOL is implemented, even when currently disabled.
+func SupportsSOL(exector IPMIExecutor) bool {
+	if exector == nil {
+		return false
+	}
+	lines, err := exector.ExecuteCommand("sol", "info")
+	if err != nil {
+		log.Debugf("ipmi sol info: %v", err)
+		return false
+	}
+	return len(lines) > 0
+}
+
 func ExecuteCommands(exector IPMIExecutor, args ...Args) ([]string, error) {
 	results := make([]string, 0)
 	for _, arg := range args {

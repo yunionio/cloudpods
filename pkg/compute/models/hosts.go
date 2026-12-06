@@ -7598,7 +7598,7 @@ func (hm *SHostManager) doAgentRequest(agentType api.TAgentType, ctx context.Con
 		serviceUrl += "/"
 	}
 	url = serviceUrl + url
-	_, data, err := httputils.JSONRequest(httputils.GetDefaultClient(), ctx, method, url, headers, body, false)
+	_, data, err := httputils.JSONRequest(httputils.GetTimeoutClient(time.Second*60), ctx, method, url, headers, body, false)
 	return data, err
 }
 
@@ -8079,6 +8079,29 @@ func (host *SHost) GetUEFIInfo() (*types.EFIBootMgrInfo, error) {
 
 func (hh *SHost) GetDetailsJnlp(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject) (jsonutils.JSONObject, error) {
 	url := fmt.Sprintf("/baremetals/%s/jnlp", hh.Id)
+	header := mcclient.GetTokenHeaders(userCred)
+	resp, err := hh.BaremetalSyncRequest(ctx, "POST", url, header, nil)
+	if err != nil {
+		return nil, errors.Wrap(err, "BaremetalSyncRequest")
+	}
+	return resp, nil
+}
+
+func (hh *SHost) GetDetailsHtml5Console(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject) (jsonutils.JSONObject, error) {
+	url := fmt.Sprintf("/baremetals/%s/html5-console", hh.Id)
+	header := mcclient.GetTokenHeaders(userCred)
+	resp, err := hh.BaremetalSyncRequest(ctx, "POST", url, header, nil)
+	if err != nil {
+		return nil, errors.Wrap(err, "BaremetalSyncRequest")
+	}
+	return resp, nil
+}
+
+func (hh *SHost) PerformDetectBmcConsoles(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) (jsonutils.JSONObject, error) {
+	if !hh.IsBaremetal {
+		return nil, httperrors.NewBadRequestError("Host is not a baremetal")
+	}
+	url := fmt.Sprintf("/baremetals/%s/detect-bmc-consoles", hh.Id)
 	header := mcclient.GetTokenHeaders(userCred)
 	resp, err := hh.BaremetalSyncRequest(ctx, "POST", url, header, nil)
 	if err != nil {
