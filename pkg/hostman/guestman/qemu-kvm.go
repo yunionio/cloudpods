@@ -108,6 +108,9 @@ type SKVMInstanceRuntime struct {
 	stopLock sync.Mutex
 	StopTask *SGuestStopTask
 
+	startLock sync.Mutex
+	startTask *guestStartTask
+
 	pciUninitialized bool
 	pciAddrs         *desc.SGuestPCIAddresses
 }
@@ -1962,12 +1965,47 @@ type guestStartTask struct {
 
 	ctx    context.Context
 	params *jsonutils.JSONDict
+
+	canceled bool
+	started  bool
+	done     chan struct{}
 }
 
 func (t *guestStartTask) Run() {
+	shouldRun := func() bool {
+		t.s.startLock.Lock()
+		defer t.s.startLock.Unlock()
+
+		if t.canceled {
+			t.finish()
+			return false
+		}
+		t.started = true
+		return true
+	}()
+	if !shouldRun {
+		if t.ctx != nil && len(appctx.AppContextTaskId(t.ctx)) >= 0 {
+			hostutils.TaskFailed(t.ctx, "Start guest task cancelled")
+		}
+		return
+	}
+
+	defer func() {
+		t.s.startLock.Lock()
+		defer t.s.startLock.Unlock()
+		t.finish()
+	}()
+
 	if _, err := t.s.asyncScriptStart(t.ctx, t.params); err != nil {
 		log.Errorf("failed asyncScriptStart %s: %s", t.s.GetId(), err)
 	}
+}
+
+func (t *guestStartTask) finish() {
+	if t.s.startTask == t {
+		t.s.startTask = nil
+	}
+	close(t.done)
 }
 
 func (t *guestStartTask) Dump() string {
@@ -2032,8 +2070,19 @@ func (s *SKVMGuestInstance) StartGuest(ctx context.Context, userCred mcclient.To
 		s:      s,
 		ctx:    ctx,
 		params: params,
+		done:   make(chan struct{}),
 	}
-	s.manager.GuestStartWorker.Run(task, nil, nil)
+	s.startLock.Lock()
+	defer s.startLock.Unlock()
+	if s.startTask != nil {
+		return errors.Errorf("guest %s already has a start task", s.GetId())
+	}
+	s.startTask = task
+	queued := s.manager.GuestStartWorker.Run(task, nil, nil)
+	if !queued {
+		task.finish()
+		return errors.Errorf("failed to queue guest start task for %s", s.GetId())
+	}
 	return nil
 }
 
@@ -2386,11 +2435,29 @@ func (s *SKVMGuestInstance) forceScriptStop() bool {
 	return true
 }
 
+func (s *SKVMGuestInstance) waitGuestStartTask() {
+	var runningStart chan struct{}
+	func() {
+		s.startLock.Lock()
+		defer s.startLock.Unlock()
+		if s.startTask != nil && !s.startTask.started {
+			s.startTask.canceled = true
+		} else if s.startTask != nil && s.startTask.started {
+			runningStart = s.startTask.done
+		}
+	}()
+	if runningStart != nil {
+		<-runningStart
+	}
+}
+
 func (s *SKVMGuestInstance) ExecStopTask(ctx context.Context, params interface{}) (jsonutils.JSONObject, error) {
 	input, ok := params.(*SGuestStopParams)
 	if !ok {
 		return nil, hostutils.ParamsError
 	}
+	s.waitGuestStartTask()
+
 	s.stopLock.Lock()
 	defer s.stopLock.Unlock()
 	if s.StopTask != nil {
