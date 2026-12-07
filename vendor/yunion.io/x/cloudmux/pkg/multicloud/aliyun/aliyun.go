@@ -332,6 +332,9 @@ func _jsonRequest(client *sdk.Client, domain string, version string, apiName str
 			break
 		}
 	}
+	// CommonRequest defaults to GET; classic RPC APIs tolerate GET, but NLB/ALB require
+	// the real method (Create/Add/Update must be POST).
+	req.Method = method
 	if strings.HasPrefix(domain, "elasticsearch") {
 		if strings.HasPrefix(apiName, "UntagResources") {
 			method = requests.DELETE

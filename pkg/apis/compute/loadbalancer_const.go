@@ -91,6 +91,7 @@ const (
 	LB_ALIYUN_SPEC_S2_MEDIUM = "slb.s2.medium"
 	LB_ALIYUN_SPEC_S3_MEDIUM = "slb.s3.medium"
 	LB_ALIYUN_SPEC_S3_LARGE  = "slb.s3.large"
+	LB_ALIYUN_SPEC_NETWORK   = "Network" // NLB
 
 	LB_AWS_SPEC_APPLICATION = "application"
 	LB_AWS_SPEC_NETWORK     = "network"
@@ -109,6 +110,7 @@ var LB_ALIYUN_SPECS = []string{
 	LB_ALIYUN_SPEC_S2_MEDIUM,
 	LB_ALIYUN_SPEC_S3_MEDIUM,
 	LB_ALIYUN_SPEC_S3_LARGE,
+	LB_ALIYUN_SPEC_NETWORK,
 }
 
 var LB_AWS_SPECS = []string{
