@@ -393,8 +393,16 @@ func (region *SRegion) CreateNlbListener(nlb *SNlb, listener *cloudprovider.SLoa
 		return nil, err
 	}
 	if lis.ListenerStatus == "Stopped" {
-		_ = region.StartNlbListener(listenerId)
-		lis, err = region.GetNlbListener(listenerId)
+		if err := region.StartNlbListener(listenerId); err != nil {
+			return nil, err
+		}
+		err = cloudprovider.Wait(time.Second*2, time.Minute*3, func() (bool, error) {
+			lis, err = region.GetNlbListener(listenerId)
+			if err != nil {
+				return false, nil
+			}
+			return lis.ListenerStatus == "Running", nil
+		})
 		if err != nil {
 			return nil, err
 		}

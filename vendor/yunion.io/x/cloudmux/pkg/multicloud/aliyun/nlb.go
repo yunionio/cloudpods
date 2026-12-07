@@ -269,7 +269,13 @@ func (nlb *SNlb) GetIEIPs() ([]cloudprovider.ICloudEIP, error) {
 }
 
 func (nlb *SNlb) Start() error {
-	return cloudprovider.ErrNotSupported
+	// NLB has no start API. Active (or not yet refreshed) is already running.
+	switch nlb.LoadBalancerStatus {
+	case "", "Active":
+		return nil
+	default:
+		return cloudprovider.ErrNotSupported
+	}
 }
 
 func (nlb *SNlb) Stop() error {
@@ -413,8 +419,8 @@ func (region *SRegion) CreateNlb(opts *cloudprovider.SLoadbalancerCreateOptions)
 		if err != nil {
 			return false, nil
 		}
-		status := nlb.GetStatus()
-		if status == api.LB_STATUS_ENABLED || status == api.LB_STATUS_DISABLED {
+		// Prefer Active; treat Stopped as ready enough for follow-up ops.
+		if nlb.LoadBalancerStatus == "Active" || nlb.LoadBalancerStatus == "Stopped" {
 			return true, nil
 		}
 		return false, nil
@@ -444,9 +450,13 @@ func (region *SRegion) DeleteNlb(nlbId string) error {
 		if err == nil {
 			return true, nil
 		}
-		if strings.Contains(err.Error(), "ResourceInOperating") ||
-			strings.Contains(err.Error(), "IncorrectStatus") ||
-			strings.Contains(err.Error(), "DependencyViolation") {
+		msg := err.Error()
+		if strings.Contains(msg, "ResourceNotFound") || strings.Contains(msg, "NotFound") {
+			return true, nil
+		}
+		if strings.Contains(msg, "ResourceInOperating") ||
+			strings.Contains(msg, "IncorrectStatus") ||
+			strings.Contains(msg, "DependencyViolation") {
 			return false, nil
 		}
 		return false, err

@@ -246,7 +246,12 @@ func (self *SManagedVirtualizationRegionDriver) RequestStartLoadbalancer(ctx con
 		if err != nil {
 			return nil, err
 		}
-		return nil, iLoadbalancer.Start()
+		err = iLoadbalancer.Start()
+		// NLB and some other LBs have no start API; create already leaves them running.
+		if errors.Cause(err) == cloudprovider.ErrNotSupported || errors.Cause(err) == cloudprovider.ErrNotImplemented {
+			return nil, nil
+		}
+		return nil, err
 	})
 	return nil
 }
