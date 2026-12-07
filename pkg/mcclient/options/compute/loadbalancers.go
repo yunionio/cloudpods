@@ -30,7 +30,7 @@ type LoadbalancerCreateOptions struct {
 	Network          string
 	Address          string
 	AddressType      string `choices:"intranet|internet"`
-	LoadbalancerSpec string `choices:"slb.s1.small|slb.s2.small|slb.s2.medium|slb.s3.small|slb.s3.medium|slb.s3.large|network"`
+	LoadbalancerSpec string `help:"Aliyun instance type: clb (traditional) or network (NLB)" choices:"clb|network"`
 	ChargeType       string `choices:"traffic|bandwidth"`
 	Bandwidth        int
 	Zone             string

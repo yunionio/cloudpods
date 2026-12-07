@@ -20,6 +20,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	api "yunion.io/x/cloudmux/pkg/apis/compute"
 	"yunion.io/x/cloudmux/pkg/cloudprovider"
@@ -374,6 +375,18 @@ func (region *SRegion) CreateNlbServerGroup(group *cloudprovider.SLoadbalancerBa
 	}
 
 	sg, err := region.GetNlbServerGroup(serverGroupId)
+	if err != nil {
+		return nil, err
+	}
+	// CreateServerGroup returns before the group is Available; adding servers then fails with ResourceIsConfiguring.
+	err = cloudprovider.Wait(2*time.Second, 3*time.Minute, func() (bool, error) {
+		latest, gerr := region.GetNlbServerGroup(serverGroupId)
+		if gerr != nil || latest == nil {
+			return false, nil
+		}
+		sg = latest
+		return strings.EqualFold(latest.ServerGroupStatus, "Available"), nil
+	})
 	if err != nil {
 		return nil, err
 	}
