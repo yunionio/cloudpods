@@ -16,11 +16,13 @@ package aliyun
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/log"
+	"yunion.io/x/pkg/errors"
 
 	api "yunion.io/x/cloudmux/pkg/apis/compute"
 	"yunion.io/x/cloudmux/pkg/cloudprovider"
@@ -197,16 +199,14 @@ func (nlb *SNlb) CreateILoadBalancerBackendGroup(group *cloudprovider.SLoadbalan
 }
 
 func (nlb *SNlb) GetILoadBalancerBackendGroupById(groupId string) (cloudprovider.ICloudLoadbalancerBackendGroup, error) {
-	groups, err := nlb.GetILoadBalancerBackendGroups()
+	// Server groups are only linked via RelatedLoadBalancerIds after a listener
+	// binds them. Look up by id so create/delete still works before/after that.
+	sg, err := nlb.region.GetNlbServerGroup(groupId)
 	if err != nil {
 		return nil, err
 	}
-	for i := 0; i < len(groups); i++ {
-		if groups[i].GetGlobalId() == groupId {
-			return groups[i], nil
-		}
-	}
-	return nil, cloudprovider.ErrNotFound
+	sg.nlb = nlb
+	return sg, nil
 }
 
 func (nlb *SNlb) CreateILoadBalancerListener(ctx context.Context, listener *cloudprovider.SLoadbalancerListenerCreateOptions) (cloudprovider.ICloudLoadbalancerListener, error) {
@@ -344,12 +344,112 @@ func (region *SRegion) GetNlbDetail(nlbId string) (*SNlb, error) {
 	return nlb, nil
 }
 
+func (region *SRegion) CreateNlb(opts *cloudprovider.SLoadbalancerCreateOptions) (*SNlb, error) {
+	if len(opts.NetworkIds) < 2 {
+		return nil, errors.Wrapf(cloudprovider.ErrInputParameter, "nlb requires at least 2 networks across zones")
+	}
+	if len(opts.VpcId) == 0 {
+		return nil, errors.Wrapf(cloudprovider.ErrInputParameter, "nlb requires vpc_id")
+	}
+
+	addrType := opts.AddressType
+	switch strings.ToLower(addrType) {
+	case "", api.LB_ADDR_TYPE_INTRANET:
+		addrType = "Intranet"
+	case api.LB_ADDR_TYPE_INTERNET:
+		addrType = "Internet"
+	}
+
+	params := map[string]string{
+		"RegionId":         region.RegionId,
+		"LoadBalancerName": opts.Name,
+		"LoadBalancerType": "Network",
+		"AddressType":      addrType,
+		"AddressIpVersion": "Ipv4",
+		"VpcId":            opts.VpcId,
+	}
+	if len(opts.ProjectId) > 0 {
+		params["ResourceGroupId"] = opts.ProjectId
+	}
+
+	for i, vswId := range opts.NetworkIds {
+		zoneId := ""
+		if i == 0 {
+			zoneId = opts.ZoneId
+		} else if i == 1 {
+			zoneId = opts.SlaveZoneId
+		}
+		if len(zoneId) == 0 {
+			vsw, err := region.GetVSwitchAttributes(vswId)
+			if err != nil {
+				return nil, errors.Wrapf(err, "GetVSwitchAttributes(%s)", vswId)
+			}
+			zoneId = vsw.ZoneId
+		}
+		if len(zoneId) == 0 {
+			return nil, errors.Wrapf(cloudprovider.ErrInputParameter, "missing zone for vswitch %s", vswId)
+		}
+		idx := i + 1
+		params[fmt.Sprintf("ZoneMappings.%d.VSwitchId", idx)] = vswId
+		params[fmt.Sprintf("ZoneMappings.%d.ZoneId", idx)] = zoneId
+	}
+
+	body, err := region.nlbRequest("CreateLoadBalancer", params)
+	if err != nil {
+		return nil, err
+	}
+	nlbId, _ := body.GetString("LoadBalancerId")
+	if len(nlbId) == 0 {
+		nlbId, _ = body.GetString("LoadbalancerId")
+	}
+	if len(nlbId) == 0 {
+		return nil, errors.Errorf("empty LoadBalancerId in response: %s", body)
+	}
+
+	var nlb *SNlb
+	err = cloudprovider.Wait(time.Second*5, time.Minute*8, func() (bool, error) {
+		var err error
+		nlb, err = region.GetNlbDetail(nlbId)
+		if err != nil {
+			return false, nil
+		}
+		status := nlb.GetStatus()
+		if status == api.LB_STATUS_ENABLED || status == api.LB_STATUS_DISABLED {
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		return nil, errors.Wrapf(err, "wait nlb %s active", nlbId)
+	}
+	return nlb, nil
+}
+
 func (region *SRegion) DeleteNlb(nlbId string) error {
+	// Listeners must be removed before deleting the NLB instance.
+	listeners, err := region.GetNlbListeners(nlbId)
+	if err == nil {
+		for i := range listeners {
+			_ = region.DeleteNlbListener(listeners[i].ListenerId)
+		}
+	}
+
 	params := map[string]string{
 		"RegionId":       region.RegionId,
 		"LoadBalancerId": nlbId,
 	}
 
-	_, err := region.nlbRequest("DeleteLoadBalancer", params)
+	err = cloudprovider.Wait(time.Second*3, time.Minute*5, func() (bool, error) {
+		_, err := region.nlbRequest("DeleteLoadBalancer", params)
+		if err == nil {
+			return true, nil
+		}
+		if strings.Contains(err.Error(), "ResourceInOperating") ||
+			strings.Contains(err.Error(), "IncorrectStatus") ||
+			strings.Contains(err.Error(), "DependencyViolation") {
+			return false, nil
+		}
+		return false, err
+	})
 	return err
 }

@@ -339,6 +339,11 @@ func (self *SRegion) nlbRequest(apiName string, params map[string]string) (jsonu
 	return jsonRequest(client, domain, ALIYUN_API_VERSION_NLB, apiName, params, self.client.debug)
 }
 
+// NlbRequest is an exported wrapper for temporary tooling / tests.
+func (self *SRegion) NlbRequest(apiName string, params map[string]string) (jsonutils.JSONObject, error) {
+	return self.nlbRequest(apiName, params)
+}
+
 // ///////////////////////////////////////////////////////////////////////////
 func (self *SRegion) GetId() string {
 	return self.RegionId
@@ -1047,6 +1052,15 @@ func (region *SRegion) GetILoadBalancerCertificates() ([]cloudprovider.ICloudLoa
 }
 
 func (region *SRegion) CreateILoadBalancer(loadbalancer *cloudprovider.SLoadbalancerCreateOptions) (cloudprovider.ICloudLoadbalancer, error) {
+	// Aliyun NLB (loadbalancer_spec=Network)
+	if strings.EqualFold(loadbalancer.LoadbalancerSpec, "Network") {
+		nlb, err := region.CreateNlb(loadbalancer)
+		if err != nil {
+			return nil, err
+		}
+		return nlb, nil
+	}
+
 	params := map[string]string{}
 	params["RegionId"] = region.RegionId
 	params["LoadBalancerName"] = loadbalancer.Name
