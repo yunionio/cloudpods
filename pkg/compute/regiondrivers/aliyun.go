@@ -57,8 +57,37 @@ func (self *SAliyunRegionDriver) ValidateCreateLoadbalancerData(ctx context.Cont
 	if len(input.LoadbalancerSpec) == 0 {
 		input.LoadbalancerSpec = api.LB_ALIYUN_SPEC_SHAREABLE
 	}
+	// climc / AWS-style choice is lowercase "network"; Aliyun NLB sync uses "Network"
+	if strings.EqualFold(input.LoadbalancerSpec, api.LB_ALIYUN_SPEC_NETWORK) || strings.EqualFold(input.LoadbalancerSpec, "network") {
+		input.LoadbalancerSpec = api.LB_ALIYUN_SPEC_NETWORK
+	}
 	if !utils.IsInStringArray(input.LoadbalancerSpec, api.LB_ALIYUN_SPECS) {
 		return nil, httperrors.NewInputParameterError("invalid loadbalancer_spec %s", input.LoadbalancerSpec)
+	}
+
+	if input.LoadbalancerSpec == api.LB_ALIYUN_SPEC_NETWORK {
+		// NLB requires at least two vswitches in different zones
+		networks := []string{}
+		if len(input.NetworkId) > 0 {
+			networks = append(networks, input.NetworkId)
+		}
+		networks = append(networks, input.Networks...)
+		if len(networks) < 2 {
+			return nil, httperrors.NewInputParameterError("aliyun nlb requires at least 2 networks in different zones")
+		}
+		if len(input.Zone1) == 0 && len(networks) > 1 {
+			netObj, err := models.NetworkManager.FetchByIdOrName(ctx, userCred, networks[1])
+			if err == nil {
+				network := netObj.(*models.SNetwork)
+				if wire, err := network.GetWire(); err == nil && len(wire.ZoneId) > 0 {
+					input.Zone1 = wire.ZoneId
+				}
+			}
+		}
+		input.NetworkType = api.LB_NETWORK_TYPE_VPC
+		if input.ChargeType == api.LB_CHARGE_TYPE_BY_BANDWIDTH {
+			return nil, httperrors.NewUnsupportOperationError("aliyun nlb does not support bandwidth charge type")
+		}
 	}
 
 	if input.ChargeType == api.LB_CHARGE_TYPE_BY_BANDWIDTH {
@@ -90,8 +119,18 @@ func (self *SAliyunRegionDriver) ValidateCreateLoadbalancerBackendGroupData(ctx 
 		return nil, httperrors.NewInputParameterError("Unsupported backend group type %s", input.Type)
 	}
 	for _, backend := range input.Backends {
-		if len(backend.ExternalId) == 0 {
-			return nil, httperrors.NewInputParameterError("invalid guest %s", backend.Name)
+		switch backend.BackendType {
+		case api.LB_BACKEND_IP, api.LB_BACKEND_ADDRESS:
+			if !strings.HasPrefix(lb.ExternalId, "nlb-") && !strings.HasPrefix(lb.ExternalId, "alb-") {
+				return nil, httperrors.NewUnsupportOperationError("backend type %s only supported on aliyun nlb/alb", backend.BackendType)
+			}
+			if len(backend.Address) == 0 && len(backend.ExternalId) == 0 {
+				return nil, httperrors.NewInputParameterError("invalid ip backend %s", backend.Name)
+			}
+		default:
+			if len(backend.ExternalId) == 0 {
+				return nil, httperrors.NewInputParameterError("invalid guest %s", backend.Name)
+			}
 		}
 		if backend.Weight < 0 || backend.Weight > 100 {
 			return nil, httperrors.NewInputParameterError("Aliyun instance weight must be in the range of 0 ~ 100")
@@ -103,7 +142,21 @@ func (self *SAliyunRegionDriver) ValidateCreateLoadbalancerBackendGroupData(ctx 
 func (self *SAliyunRegionDriver) ValidateCreateLoadbalancerBackendData(ctx context.Context, userCred mcclient.TokenCredential,
 	lb *models.SLoadbalancer, lbbg *models.SLoadbalancerBackendGroup,
 	input *api.LoadbalancerBackendCreateInput) (*api.LoadbalancerBackendCreateInput, error) {
-	return self.SManagedVirtualizationRegionDriver.ValidateCreateLoadbalancerBackendData(ctx, userCred, lb, lbbg, input)
+	switch input.BackendType {
+	case api.LB_BACKEND_GUEST:
+		return input, nil
+	case api.LB_BACKEND_IP:
+		// NLB/ALB support Ip-type server groups / IP backends
+		if strings.HasPrefix(lb.ExternalId, "nlb-") || strings.HasPrefix(lb.ExternalId, "alb-") {
+			if input.Weight < 0 || input.Weight > 100 {
+				return nil, httperrors.NewInputParameterError("Aliyun instance weight must be in the range of 0 ~ 100")
+			}
+			return input, nil
+		}
+		return nil, httperrors.NewUnsupportOperationError("backend type %s only supported on aliyun nlb/alb", input.BackendType)
+	default:
+		return nil, httperrors.NewUnsupportOperationError("internal error: unexpected backend type %s", input.BackendType)
+	}
 }
 
 func (self *SAliyunRegionDriver) ValidateUpdateLoadbalancerBackendData(ctx context.Context, userCred mcclient.TokenCredential, lbbg *models.SLoadbalancerBackendGroup, input *api.LoadbalancerBackendUpdateInput) (*api.LoadbalancerBackendUpdateInput, error) {
