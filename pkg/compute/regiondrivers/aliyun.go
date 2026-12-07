@@ -54,15 +54,18 @@ func (self *SAliyunRegionDriver) GetProvider() string {
 }
 
 func (self *SAliyunRegionDriver) ValidateCreateLoadbalancerData(ctx context.Context, userCred mcclient.TokenCredential, ownerId mcclient.IIdentityProvider, input *api.LoadbalancerCreateInput) (*api.LoadbalancerCreateInput, error) {
-	if len(input.LoadbalancerSpec) == 0 {
+	// Instance type: clb (traditional pay-as-you-go) | Network (NLB).
+	// Legacy slb.s* tiers are no longer selectable; map them to shareable CLB.
+	spec := strings.TrimSpace(input.LoadbalancerSpec)
+	switch {
+	case len(spec) == 0, strings.EqualFold(spec, api.LB_ALIYUN_SPEC_CLB):
 		input.LoadbalancerSpec = api.LB_ALIYUN_SPEC_SHAREABLE
-	}
-	// climc / AWS-style choice is lowercase "network"; Aliyun NLB sync uses "Network"
-	if strings.EqualFold(input.LoadbalancerSpec, api.LB_ALIYUN_SPEC_NETWORK) || strings.EqualFold(input.LoadbalancerSpec, "network") {
+	case strings.EqualFold(spec, api.LB_ALIYUN_SPEC_NETWORK), strings.EqualFold(spec, "network"):
 		input.LoadbalancerSpec = api.LB_ALIYUN_SPEC_NETWORK
-	}
-	if !utils.IsInStringArray(input.LoadbalancerSpec, api.LB_ALIYUN_SPECS) {
-		return nil, httperrors.NewInputParameterError("invalid loadbalancer_spec %s", input.LoadbalancerSpec)
+	case utils.IsInStringArray(spec, api.LB_ALIYUN_LEGACY_SPECS):
+		input.LoadbalancerSpec = api.LB_ALIYUN_SPEC_SHAREABLE
+	default:
+		return nil, httperrors.NewInputParameterError("invalid loadbalancer_spec %s, want clb or Network", input.LoadbalancerSpec)
 	}
 
 	if input.LoadbalancerSpec == api.LB_ALIYUN_SPEC_NETWORK {

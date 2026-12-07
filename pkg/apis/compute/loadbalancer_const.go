@@ -84,14 +84,17 @@ var LB_BACKENDGROUP_TYPE = choices.NewChoices(
 )
 
 const (
-	LB_ALIYUN_SPEC_SHAREABLE = "" //性能共享型
+	// Aliyun instance types (loadbalancer_spec): traditional CLB vs NLB.
+	// Classic performance tiers (slb.s*) are legacy synced values only — new creates use pay-as-you-go CLB without a tier.
+	LB_ALIYUN_SPEC_SHAREABLE = ""    // 传统型 CLB（按量，不指定性能规格）
+	LB_ALIYUN_SPEC_CLB       = "clb" // create API alias，归一为 SHAREABLE
 	LB_ALIYUN_SPEC_S1_SMALL  = "slb.s1.small"
 	LB_ALIYUN_SPEC_S2_SMALL  = "slb.s2.small"
 	LB_ALIYUN_SPEC_S3_SMALL  = "slb.s3.small"
 	LB_ALIYUN_SPEC_S2_MEDIUM = "slb.s2.medium"
 	LB_ALIYUN_SPEC_S3_MEDIUM = "slb.s3.medium"
 	LB_ALIYUN_SPEC_S3_LARGE  = "slb.s3.large"
-	LB_ALIYUN_SPEC_NETWORK   = "Network" // NLB
+	LB_ALIYUN_SPEC_NETWORK   = "Network" // 网络型 NLB
 
 	LB_AWS_SPEC_APPLICATION = "application"
 	LB_AWS_SPEC_NETWORK     = "network"
@@ -102,6 +105,7 @@ const (
 	LB_MbpsMax = 10000
 )
 
+// LB_ALIYUN_SPECS: accepted after normalize (incl. legacy synced tiers).
 var LB_ALIYUN_SPECS = []string{
 	LB_ALIYUN_SPEC_SHAREABLE,
 	LB_ALIYUN_SPEC_S1_SMALL,
@@ -111,6 +115,16 @@ var LB_ALIYUN_SPECS = []string{
 	LB_ALIYUN_SPEC_S3_MEDIUM,
 	LB_ALIYUN_SPEC_S3_LARGE,
 	LB_ALIYUN_SPEC_NETWORK,
+}
+
+// LB_ALIYUN_LEGACY_SPECS: deprecated CLB performance tiers; create maps them to SHAREABLE.
+var LB_ALIYUN_LEGACY_SPECS = []string{
+	LB_ALIYUN_SPEC_S1_SMALL,
+	LB_ALIYUN_SPEC_S2_SMALL,
+	LB_ALIYUN_SPEC_S3_SMALL,
+	LB_ALIYUN_SPEC_S2_MEDIUM,
+	LB_ALIYUN_SPEC_S3_MEDIUM,
+	LB_ALIYUN_SPEC_S3_LARGE,
 }
 
 var LB_AWS_SPECS = []string{
