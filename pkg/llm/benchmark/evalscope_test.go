@@ -139,6 +139,16 @@ func TestEvalScopeRunCommandValidation(t *testing.T) {
 				"mmlu": {"local_path": evalScopeSecretTokenPrefix + "/etc/shadow" + evalScopeSecretTokenSuffix},
 			}
 		}},
+		{"secret placeholder in generation config", func(s *EvalScopeSpec) {
+			s.GenerationConfig = map[string]interface{}{
+				"stop": evalScopeSecretTokenPrefix + "/etc/shadow" + evalScopeSecretTokenSuffix,
+			}
+		}},
+		{"secret placeholder in model args", func(s *EvalScopeSpec) {
+			s.ModelArgs = map[string]interface{}{
+				"path": evalScopeSecretTokenPrefix + "/etc/shadow" + evalScopeSecretTokenSuffix,
+			}
+		}},
 	}
 	for _, item := range cases {
 		spec := base
