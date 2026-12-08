@@ -17,6 +17,7 @@ package aliyun
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"yunion.io/x/jsonutils"
 
@@ -37,7 +38,7 @@ func (server *SNlbServerGroupServer) GetName() string {
 }
 
 func (server *SNlbServerGroupServer) GetId() string {
-	return fmt.Sprintf("%s/%s/%d", server.nlbServerGroup.ServerGroupId, server.ServerId, server.Port)
+	return fmt.Sprintf("%s/%s/%s/%d", server.nlbServerGroup.ServerGroupId, server.ServerId, server.ServerIp, server.Port)
 }
 
 func (server *SNlbServerGroupServer) GetGlobalId() string {
@@ -60,12 +61,12 @@ func (server *SNlbServerGroupServer) IsEmulated() bool {
 }
 
 func (server *SNlbServerGroupServer) Refresh() error {
-	serverGroup, err := server.nlbServerGroup.nlb.region.GetNlbServerGroup(server.nlbServerGroup.ServerGroupId)
+	servers, err := server.nlbServerGroup.nlb.region.ListNlbServerGroupServers(server.nlbServerGroup.ServerGroupId)
 	if err != nil {
 		return err
 	}
 
-	for _, s := range serverGroup.Servers {
+	for _, s := range servers {
 		if s.ServerId == server.ServerId && s.Port == server.Port {
 			return jsonutils.Update(server, &s)
 		}
@@ -82,7 +83,12 @@ func (server *SNlbServerGroupServer) GetPort() int {
 }
 
 func (server *SNlbServerGroupServer) GetBackendType() string {
-	return api.LB_BACKEND_GUEST
+	switch strings.ToLower(server.ServerType) {
+	case "ip":
+		return api.LB_BACKEND_IP
+	default:
+		return api.LB_BACKEND_GUEST
+	}
 }
 
 func (server *SNlbServerGroupServer) GetBackendRole() string {
@@ -102,30 +108,30 @@ func (server *SNlbServerGroupServer) GetProjectId() string {
 }
 
 func (server *SNlbServerGroupServer) Update(ctx context.Context, opts *cloudprovider.SLoadbalancerBackend) error {
+	port := opts.Port
+	if port == 0 {
+		port = server.Port
+	}
+	weight := opts.Weight
 	return server.nlbServerGroup.nlb.region.UpdateNlbServerGroupServerAttribute(
 		server.nlbServerGroup.ServerGroupId,
-		server.ServerId,
-		opts.Port,
-		opts.Weight,
+		NlbServer{
+			ServerId:   server.ServerId,
+			ServerType: server.ServerType,
+			ServerIp:   server.ServerIp,
+			Port:       port,
+			Weight:     weight,
+		},
 	)
 }
 
 // region methods for NLB server group server operations
-func (region *SRegion) UpdateNlbServerGroupServerAttribute(serverGroupId, serverId string, port, weight int) error {
+func (region *SRegion) UpdateNlbServerGroupServerAttribute(serverGroupId string, backend NlbServer) error {
 	params := map[string]string{
 		"RegionId":      region.RegionId,
 		"ServerGroupId": serverGroupId,
 	}
-
-	servers := jsonutils.NewArray()
-	servers.Add(jsonutils.Marshal(map[string]interface{}{
-		"ServerId":   serverId,
-		"ServerType": "Ecs",
-		"Port":       port,
-		"Weight":     weight,
-	}))
-	params["Servers"] = servers.String()
-
+	nlbServersToFlatParams(params, []NlbServer{backend}, true)
 	_, err := region.nlbRequest("UpdateServerGroupServersAttribute", params)
 	return err
 }
