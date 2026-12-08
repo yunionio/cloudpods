@@ -249,18 +249,23 @@ func doRequest(client *sdk.Client, domain, apiVersion, apiName string, params ma
 				case "OperationDenied.NoStock":
 					return nil, errors.Wrapf(err, "所请求的套餐在指定的区域内已售罄;尝试其他套餐或选择其他区域和可用区。")
 				case "InvalidInstance.NotSupported",
-					"SignatureNonceUsed",                  // SignatureNonce 重复。每次请求的 SignatureNonce 在 15 分钟内不能重复。
-					"BackendServer.configuring",           // 负载均衡的前一个配置项正在配置中，请稍后再试。
-					"Operation.Conflict",                  // 您当前的操作可能与其他人的操作产生了冲突，请稍后重试。
-					"OperationDenied.ResourceControl",     // 指定的区域处于资源控制中，请稍后再试。
-					"ServiceIsStopping",                   // 监听正在停止，请稍后重试。
-					"ProcessingSameRequest",               // 正在处理相同的请求。请稍后再试。
-					"ResourceInOperating",                 // 当前资源正在操作中，请求稍后重试。
-					"InvalidFileSystemStatus.Ordering",    // Message: The filesystem is ordering now, please check it later.
-					"OperationUnsupported.EipNatBWPCheck": // create nat snat
+					"SignatureNonceUsed",                    // SignatureNonce 重复。每次请求的 SignatureNonce 在 15 分钟内不能重复。
+					"BackendServer.configuring",             // 负载均衡的前一个配置项正在配置中，请稍后再试。
+					"Operation.Conflict",                    // 您当前的操作可能与其他人的操作产生了冲突，请稍后重试。
+					"OperationDenied.ResourceControl",       // 指定的区域处于资源控制中，请稍后再试。
+					"ServiceIsStopping",                     // 监听正在停止，请稍后重试。
+					"ProcessingSameRequest",                 // 正在处理相同的请求。请稍后再试。
+					"ResourceInOperating",                   // 当前资源正在操作中，请求稍后重试。
+					"OperationFailed.ResourceIsConfiguring", // NLB 服务器组刚创建完仍在配置中
+					"InvalidFileSystemStatus.Ordering",      // Message: The filesystem is ordering now, please check it later.
+					"OperationUnsupported.EipNatBWPCheck":   // create nat snat
 					retry = true
 				default:
-					if strings.HasPrefix(code, "EntityNotExist.") || strings.HasSuffix(code, ".NotFound") || strings.HasSuffix(code, "NotExist") {
+					// NLB/ALB use ResourceNotFound.loadBalancer (prefix), not *.NotFound (suffix).
+					if strings.HasPrefix(code, "EntityNotExist.") ||
+						strings.HasPrefix(code, "ResourceNotFound") ||
+						strings.HasSuffix(code, ".NotFound") ||
+						strings.HasSuffix(code, "NotExist") {
 						if strings.HasPrefix(apiName, "Delete") {
 							return jsonutils.NewDict(), nil
 						}
@@ -331,6 +336,15 @@ func _jsonRequest(client *sdk.Client, domain string, version string, apiName str
 			method = _method
 			break
 		}
+	}
+	// Only NLB sets the HTTP method here. Other products keep the SDK default (GET)
+	// unless a domain branch below overrides it. NLB RPC rejects HTTP DELETE
+	// (DeleteLoadBalancer / DeleteListener / DeleteServerGroup must be POST).
+	if strings.HasPrefix(domain, "nlb.") {
+		if method == requests.DELETE {
+			method = requests.POST
+		}
+		req.Method = method
 	}
 	if strings.HasPrefix(domain, "elasticsearch") {
 		if strings.HasPrefix(apiName, "UntagResources") {

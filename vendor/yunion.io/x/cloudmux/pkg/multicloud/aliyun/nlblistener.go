@@ -17,6 +17,8 @@ package aliyun
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	"yunion.io/x/jsonutils"
 
@@ -345,15 +347,22 @@ func (region *SRegion) GetNlbListener(listenerId string) (*SNlbListener, error) 
 }
 
 func (region *SRegion) CreateNlbListener(nlb *SNlb, listener *cloudprovider.SLoadbalancerListenerCreateOptions) (*SNlbListener, error) {
+	protocol := strings.ToUpper(listener.ListenerType)
 	params := map[string]string{
 		"RegionId":         region.RegionId,
 		"LoadBalancerId":   nlb.LoadBalancerId,
-		"ListenerProtocol": listener.ListenerType,
+		"ListenerProtocol": protocol,
 		"ListenerPort":     fmt.Sprintf("%d", listener.ListenerPort),
 	}
 
 	if len(listener.Name) > 0 {
 		params["ListenerDescription"] = listener.Name
+	}
+	if len(listener.BackendGroupId) > 0 {
+		params["ServerGroupId"] = listener.BackendGroupId
+	}
+	if listener.ClientIdleTimeout > 0 {
+		params["IdleTimeout"] = fmt.Sprintf("%d", listener.ClientIdleTimeout)
 	}
 
 	body, err := region.nlbRequest("CreateListener", params)
@@ -366,7 +375,39 @@ func (region *SRegion) CreateNlbListener(nlb *SNlb, listener *cloudprovider.SLoa
 		return nil, err
 	}
 
-	return region.GetNlbListener(listenerId)
+	var lis *SNlbListener
+	err = cloudprovider.Wait(time.Second*3, time.Minute*5, func() (bool, error) {
+		var err error
+		lis, err = region.GetNlbListener(listenerId)
+		if err != nil {
+			return false, nil
+		}
+		switch lis.ListenerStatus {
+		case "Running", "Stopped":
+			return true, nil
+		default:
+			return false, nil
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if lis.ListenerStatus == "Stopped" {
+		if err := region.StartNlbListener(listenerId); err != nil {
+			return nil, err
+		}
+		err = cloudprovider.Wait(time.Second*2, time.Minute*3, func() (bool, error) {
+			lis, err = region.GetNlbListener(listenerId)
+			if err != nil {
+				return false, nil
+			}
+			return lis.ListenerStatus == "Running", nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return lis, nil
 }
 
 func (region *SRegion) DeleteNlbListener(listenerId string) error {
