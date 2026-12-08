@@ -297,6 +297,12 @@ func createLLMInstanceSync(ctx context.Context, userCred mcclient.TokenCredentia
 	params := jsonutils.Marshal(input).(*jsonutils.JSONDict)
 	params.Set("name", jsonutils.NewString(name))
 	params.Remove("generate_name")
+	// Empty devices/mounted_models are omitempty-zero and would otherwise be
+	// dropped, so the row falls back to the SKU GPU claim on pod create.
+	if input.PDRole == api.LLM_PD_ROLE_ROUTER {
+		params.Set("devices", jsonutils.NewArray())
+		params.Set("mounted_models", jsonutils.NewArray())
+	}
 	resp, err := handler.Create(createCtx, jsonutils.NewDict(), params, nil)
 	if err != nil {
 		return nil, err

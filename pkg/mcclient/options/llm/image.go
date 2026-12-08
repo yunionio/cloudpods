@@ -21,7 +21,7 @@ type LLMImageListOptions struct {
 	LLMType     string `json:"llm_type" choices:"ollama|dify|comfyui|vllm|sglang|hermes-agent|desktop|benchmark|eval" help:"filter by llm type"`
 	ImageName   string `json:"image_name" help:"filter by image name (substring match)"`
 	ImageSource string `json:"image_source" choices:"manual|container_image" help:"filter by image source"`
-	Capability  string `json:"capability" choices:"omni" help:"filter by image capability (e.g. omni)"`
+	Capability  string `json:"capability" choices:"omni|vllm-router" help:"filter by image capability (e.g. omni, vllm-router)"`
 }
 
 func (o *LLMImageListOptions) Params() (jsonutils.JSONObject, error) {

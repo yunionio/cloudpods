@@ -27,6 +27,11 @@ func GetLLMPodCreateInput(
 	if err != nil {
 		return nil, errors.Wrap(err, "GetLLMBasePodCreateInput: ")
 	}
+	// Base input only sees SLLMBase.Devices; a nil Devices falls back to the
+	// SKU. Routers must never schedule IsolatedDevices.
+	if llm.IsPDRouter() {
+		data.IsolatedDevices = nil
+	}
 
 	// On a hostlocal network the pod IP is only reachable inside its own host.
 	// The leader accepts cross-host distributed traffic. DP only needs the fixed
@@ -35,6 +40,10 @@ func GetLLMPodCreateInput(
 	if llm.IsDistLeader() && isHostLocalLLMCreateInput(input) &&
 		deploymentParallelModeForLLM(llm) == api.LLM_DEPLOYMENT_PARALLEL_MODE_DP {
 		appendDistributedPortMappings(data, api.LLMDistMasterPort(llm.DistGroup), api.LLMDistDPRPCPort(llm.DistGroup))
+	}
+	// Prefill/decode NIXL side channel must be reachable across hosts on hostlocal.
+	if llm.IsPDEngine() && isHostLocalLLMCreateInput(input) {
+		appendDistributedPortMappings(data, api.LLM_PD_NIXL_SIDE_CHANNEL_PORT)
 	}
 
 	// generate post overlay info

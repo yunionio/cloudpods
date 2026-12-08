@@ -83,6 +83,11 @@ func (task *LLMDeploymentSyncStatusTask) OnInit(ctx context.Context, obj db.ISta
 
 func (task *LLMDeploymentSyncStatusTask) OnInstancesSyncStatusComplete(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	model := obj.(*models.SLLMDeployment)
+	if model.IsPDEnabled() {
+		if err := models.ReconcileRouterMembership(ctx, model); err != nil {
+			log.Warningf("LLMDeploymentSyncStatusTask: PD membership for %s: %s", model.Name, err)
+		}
+	}
 	if err := model.SyncReadyReplicas(ctx, task.UserCred); err != nil {
 		log.Warningf("LLMDeploymentSyncStatusTask: SyncReadyReplicas for %s: %s", model.Name, err)
 	}
@@ -94,6 +99,11 @@ func (task *LLMDeploymentSyncStatusTask) OnInstancesSyncStatusComplete(ctx conte
 func (task *LLMDeploymentSyncStatusTask) OnInstancesSyncStatusCompleteFailed(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	model := obj.(*models.SLLMDeployment)
 	log.Warningf("LLMDeploymentSyncStatusTask: some instances failed to sync status: %s", body)
+	if model.IsPDEnabled() {
+		if err := models.ReconcileRouterMembership(ctx, model); err != nil {
+			log.Warningf("LLMDeploymentSyncStatusTask: PD membership for %s: %s", model.Name, err)
+		}
+	}
 	if err := model.SyncReadyReplicas(ctx, task.UserCred); err != nil {
 		log.Warningf("LLMDeploymentSyncStatusTask: SyncReadyReplicas for %s: %s", model.Name, err)
 	}
