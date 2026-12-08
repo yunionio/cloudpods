@@ -94,29 +94,31 @@ func (m *nvidiaMPSManager) GetContainerExtraConfigures(devs []*hostapi.Container
 		return nil, nil
 	}
 
-	return []*runtimeapi.KeyValue{
-			{
-				Key:   "CUDA_MPS_PIPE_DIRECTORY",
-				Value: m.getMPSPipeDirectory(),
-			},
-			{
-				Key:   "NVIDIA_VISIBLE_DEVICES",
-				Value: strings.Join(gpuIds, ","),
-			},
-			{
-				Key:   "NVIDIA_DRIVER_CAPABILITIES",
-				Value: "all",
-			},
-		}, []*runtimeapi.Mount{
-			{
-				ContainerPath: m.getSHMPath(),
-				HostPath:      m.getSHMPath(),
-			},
-			{
-				ContainerPath: m.getMPSPipeDirectory(),
-				HostPath:      m.getMPSPipeDirectory(),
-			},
-		}
+	envs := []*runtimeapi.KeyValue{
+		{
+			Key:   "CUDA_MPS_PIPE_DIRECTORY",
+			Value: m.getMPSPipeDirectory(),
+		},
+		{
+			Key:   "NVIDIA_VISIBLE_DEVICES",
+			Value: strings.Join(gpuIds, ","),
+		},
+		{
+			Key:   "NVIDIA_DRIVER_CAPABILITIES",
+			Value: "all",
+		},
+	}
+	mounts := []*runtimeapi.Mount{
+		{
+			ContainerPath: m.getSHMPath(),
+			HostPath:      m.getSHMPath(),
+		},
+		{
+			ContainerPath: m.getMPSPipeDirectory(),
+			HostPath:      m.getMPSPipeDirectory(),
+		},
+	}
+	return envs, mounts
 }
 
 type nvidiaMPS struct {
@@ -218,6 +220,7 @@ func (m *nvidiaMPSManager) getNvidiaMPSGpusByDevPath(cudaMPSReplicas int, devPat
 			ThreadPercentage: 100 / cudaMPSReplicas,
 			gpuIndex:         index,
 		}
+		gpuDev.EnableForeignTracking(computeapi.GPU_RUNTIME_VENDOR_NVIDIA)
 		gpuDev.SetModelName(gpuName)
 		devs = append(devs, gpuDev)
 	}
@@ -271,6 +274,7 @@ func (m *nvidiaMPSManager) getNvidiaMPSGpus(cudaMPSReplicas int) ([]isolated_dev
 			ThreadPercentage: 100 / cudaMPSReplicas,
 			gpuIndex:         index,
 		}
+		gpuDev.EnableForeignTracking(computeapi.GPU_RUNTIME_VENDOR_NVIDIA)
 		gpuDev.SetModelName(gpuName)
 		devs = append(devs, gpuDev)
 	}

@@ -40,34 +40,36 @@ const (
 )
 
 type CloudDeviceInfo struct {
-	Id                  string                      `json:"id"`
-	GuestId             string                      `json:"guest_id"`
-	HostId              string                      `json:"host_id"`
-	DevType             string                      `json:"dev_type"`
-	VendorDeviceId      string                      `json:"vendor_device_id"`
-	Addr                string                      `json:"addr"`
-	DetectedOnHost      bool                        `json:"detected_on_host"`
-	MdevId              string                      `json:"mdev_id"`
-	Model               string                      `json:"model"`
-	WireId              string                      `json:"wire_id"`
-	OvsOffloadInterface string                      `json:"ovs_offload_interface"`
-	IsInfinibandNic     bool                        `json:"is_infiniband_nic"`
-	NvmeSizeMB          int                         `json:"nvme_size_mb"`
-	MemorySize          int                         `json:"memory_size"`
-	ChipsOnDevice       uint                        `json:"chips_on_device"`
-	DevicePath          string                      `json:"device_path"`
-	CardPath            string                      `json:"card_path"`
-	RenderPath          string                      `json:"render_path"`
-	Index               int                         `json:"index"`
-	DeviceMinor         int                         `json:"device_minor"`
-	MpsMemoryLimit      int                         `json:"mps_memory_limit"`
-	MpsMemoryTotal      int                         `json:"mps_memory_total"`
-	MpsThreadPercentage int                         `json:"mps_thread_percentage"`
-	NumaNode            int                         `json:"numa_node"`
-	PcieInfo            *api.IsolatedDevicePCIEInfo `json:"pcie_info"`
-	VirtualNum          int                         `json:"virtual_num"`
-	HotPluggable        bool                        `json:"hot_pluggable"`
-	SharingMode         string                      `json:"sharing_mode"`
+	Id                  string                             `json:"id"`
+	GuestId             string                             `json:"guest_id"`
+	HostId              string                             `json:"host_id"`
+	DevType             string                             `json:"dev_type"`
+	VendorDeviceId      string                             `json:"vendor_device_id"`
+	Addr                string                             `json:"addr"`
+	DetectedOnHost      bool                               `json:"detected_on_host"`
+	MdevId              string                             `json:"mdev_id"`
+	Model               string                             `json:"model"`
+	WireId              string                             `json:"wire_id"`
+	OvsOffloadInterface string                             `json:"ovs_offload_interface"`
+	IsInfinibandNic     bool                               `json:"is_infiniband_nic"`
+	NvmeSizeMB          int                                `json:"nvme_size_mb"`
+	MemorySize          int                                `json:"memory_size"`
+	ChipsOnDevice       uint                               `json:"chips_on_device"`
+	DevicePath          string                             `json:"device_path"`
+	CardPath            string                             `json:"card_path"`
+	RenderPath          string                             `json:"render_path"`
+	Index               int                                `json:"index"`
+	DeviceMinor         int                                `json:"device_minor"`
+	MpsMemoryLimit      int                                `json:"mps_memory_limit"`
+	MpsMemoryTotal      int                                `json:"mps_memory_total"`
+	MpsThreadPercentage int                                `json:"mps_thread_percentage"`
+	NumaNode            int                                `json:"numa_node"`
+	ForeignOccupied     bool                               `json:"foreign_occupied"`
+	ForeignProcesses    []api.IsolatedDeviceForeignProcess `json:"foreign_processes"`
+	PcieInfo            *api.IsolatedDevicePCIEInfo        `json:"pcie_info"`
+	VirtualNum          int                                `json:"virtual_num"`
+	HotPluggable        bool                               `json:"hot_pluggable"`
+	SharingMode         string                             `json:"sharing_mode"`
 
 	// The frame rate limiter (FRL) configuration in frames per second
 	FRL string `json:"frl"`
@@ -177,17 +179,27 @@ type IsolatedDeviceManager interface {
 	GetDeviceByAddr(addr string) IDevice
 	GetDeviceByCloudId(cloudId string) IDevice
 	ProbePCIDevices(opts *SIsolatedDeviceProbeOptions)
+	// GPURuntimeScannedVendors is the runtime vendors this probe was allowed to
+	// see and finished asking. Empty means do not reconcile host runtime rows.
+	GPURuntimeScannedVendors() []string
+	// PresentGPURuntimeVendors is the scanned vendors that still have a card.
+	PresentGPURuntimeVendors(scanned []string) []string
 	StartDetachTask()
 	BatchCustomProbe()
 	AppendDetachedDevice(dev *CloudDeviceInfo)
 	//GetQemuParams(devAddrs []string) *QemuParams
 	CheckDevIsNeedUpdate(dev IDevice, devInfo *CloudDeviceInfo) bool
+	// RefreshForeignOccupancy re-reads external GPU processes. push reports
+	// cards whose conclusion changed. A full PCI sync passes push=false and
+	// sends the stamped fields with the device update.
+	RefreshForeignOccupancy(session *mcclient.ClientSession, push bool)
 }
 
 type isolatedDeviceManager struct {
-	host            IHost
-	devices         []IDevice
-	DetachedDevices []*CloudDeviceInfo
+	host              IHost
+	devices           []IDevice
+	DetachedDevices   []*CloudDeviceInfo
+	gpuRuntimeScanned []string
 }
 
 func NewManager(host IHost) IsolatedDeviceManager {
@@ -202,6 +214,42 @@ func NewManager(host IHost) IsolatedDeviceManager {
 
 func (man *isolatedDeviceManager) GetDevices() []IDevice {
 	return man.devices
+}
+
+func (man *isolatedDeviceManager) GPURuntimeScannedVendors() []string {
+	if man == nil {
+		return nil
+	}
+	return man.gpuRuntimeScanned
+}
+
+func (man *isolatedDeviceManager) PresentGPURuntimeVendors(scanned []string) []string {
+	if man == nil {
+		return []string{}
+	}
+	allow := map[string]struct{}{}
+	for _, vendor := range scanned {
+		if vendor != "" {
+			allow[vendor] = struct{}{}
+		}
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0)
+	for _, dev := range man.devices {
+		if dev == nil || !api.IsAcceleratorDevType(dev.GetDeviceType()) {
+			continue
+		}
+		vendor := api.GPURuntimeVendor(dev.GetVendorDeviceId(), "")
+		if _, ok := allow[vendor]; !ok || vendor == "" {
+			continue
+		}
+		if _, ok := seen[vendor]; ok {
+			continue
+		}
+		seen[vendor] = struct{}{}
+		out = append(out, vendor)
+	}
+	return out
 }
 
 func (man *isolatedDeviceManager) getContainerDeviceConfiguration() (*ContainerDeviceConfiguration, error) {
@@ -248,7 +296,7 @@ func (man *isolatedDeviceManager) probeContainerDevices() {
 	}
 }
 
-func (man *isolatedDeviceManager) probeContainerNvidiaGPUs(enableCudaHAMI, enableCudaMps bool) {
+func (man *isolatedDeviceManager) probeContainerNvidiaGPUs(enableCudaHAMI, enableCudaMps bool) bool {
 	devType := ContainerDeviceTypeNvidiaGpu
 	if enableCudaMps {
 		devType = ContainerDeviceTypeNvidiaMps
@@ -259,203 +307,204 @@ func (man *isolatedDeviceManager) probeContainerNvidiaGPUs(enableCudaHAMI, enabl
 	devman, err := GetContainerDeviceManager(devType)
 	if err != nil {
 		log.Errorf("no container device manager %s found", devType)
-		return
+		return false
 	}
 	devs, err := devman.ProbeDevices()
 	if err != nil {
 		log.Warningf("Probe container nvidia gpu devices: %v", err)
-		return
-	} else {
-		for idx, dev := range devs {
-			man.devices = append(man.devices, dev)
-			log.Infof("Add Container nvidia GPU device: %d => %#v", idx, dev)
-		}
+		return false
 	}
+	for idx, dev := range devs {
+		man.devices = append(man.devices, dev)
+		log.Infof("Add Container nvidia GPU device: %d => %#v", idx, dev)
+	}
+	return true
 }
 
-func (man *isolatedDeviceManager) probeContanerAmdGpus() {
+func (man *isolatedDeviceManager) probeContanerAmdGpus() bool {
 	devType := ContainerDeviceTypeAmdGpu
 
 	devman, err := GetContainerDeviceManager(devType)
 	if err != nil {
 		log.Errorf("no container device manager %s found", devType)
-		return
+		return false
 	}
 	devs, err := devman.ProbeDevices()
 	if err != nil {
 		log.Warningf("Probe container amd gpu devices: %v", err)
-		return
-	} else {
-		for idx, dev := range devs {
-			man.devices = append(man.devices, dev)
-			log.Infof("Add Container amd gpu device: %d => %#v", idx, dev)
-		}
+		return false
 	}
+	for idx, dev := range devs {
+		man.devices = append(man.devices, dev)
+		log.Infof("Add Container amd gpu device: %d => %#v", idx, dev)
+	}
+	return true
 }
 
-func (man *isolatedDeviceManager) probeContainerAscendNPUs(enable, enableHami bool) {
+func (man *isolatedDeviceManager) probeContainerAscendNPUs(enable, enableHami bool) bool {
 	devType := ContainerDeviceTypeAscendNpu
 	if enableHami {
 		devType = ContainerDeviceTypeAscendNpuHami
 	} else if !enable {
-		return
+		return false
 	}
 
 	devman, err := GetContainerDeviceManager(devType)
 	if err != nil {
 		log.Errorf("no container device manager %s found", devType)
-		return
+		return false
 	}
 	devs, err := devman.ProbeDevices()
 	if err != nil {
 		log.Warningf("Probe container Ascend npu devices: %v", err)
-		return
-	} else {
-		for idx, dev := range devs {
-			man.devices = append(man.devices, dev)
-			log.Infof("Add Container Ascend npu device: %d => %#v", idx, dev)
-		}
+		return false
 	}
+	for idx, dev := range devs {
+		man.devices = append(man.devices, dev)
+		log.Infof("Add Container Ascend npu device: %d => %#v", idx, dev)
+	}
+	return true
 }
 
-func (man *isolatedDeviceManager) probeContainerHygonDCUs(enable, enableHami bool) {
+func (man *isolatedDeviceManager) probeContainerHygonDCUs(enable, enableHami bool) bool {
 	log.Infof("==== hygon dcu probe start: enable=%v enableHami=%v", enable, enableHami)
 	devType := ContainerDeviceTypeHygonDcu
 	if enableHami {
 		devType = ContainerDeviceTypeHygonDcuHami
 	} else if !enable {
 		log.Infof("==== hygon dcu probe skipped: enable_container_hygon_dcu=false and enable_container_hygon_dcu_hami=false")
-		return
+		return false
 	}
 	log.Infof("==== hygon dcu probe using manager type: %s", devType)
 
 	devman, err := GetContainerDeviceManager(devType)
 	if err != nil {
 		log.Errorf("==== hygon dcu probe failed: no container device manager %s found: %v", devType, err)
-		return
+		return false
 	}
 	devs, err := devman.ProbeDevices()
 	if err != nil {
 		log.Warningf("==== hygon dcu probe failed: ProbeDevices error: %v", err)
-		return
+		return false
 	}
 	if len(devs) == 0 {
 		log.Infof("==== hygon dcu probe finished: no devices found")
-		return
+		return true
 	}
 	for idx, dev := range devs {
 		man.devices = append(man.devices, dev)
 		log.Infof("==== hygon dcu probe add device: idx=%d dev=%#v", idx, dev)
 	}
 	log.Infof("==== hygon dcu probe finished: total %d devices", len(devs))
+	return true
 }
 
-func (man *isolatedDeviceManager) probeContainerIluvatarGPUs(enable bool) {
+func (man *isolatedDeviceManager) probeContainerIluvatarGPUs(enable bool) bool {
 	if !enable {
 		log.Infof("iluvatar gpu probe skipped: enable_container_iluvatar_gpu=false")
-		return
+		return false
 	}
 	devman, err := GetContainerDeviceManager(ContainerDeviceTypeIluvatarGpu)
 	if err != nil {
 		log.Errorf("no container device manager %s found: %v", ContainerDeviceTypeIluvatarGpu, err)
-		return
+		return false
 	}
 	devs, err := devman.ProbeDevices()
 	if err != nil {
 		log.Warningf("Probe container iluvatar gpu devices: %v", err)
-		return
+		return false
 	}
 	if len(devs) == 0 {
 		log.Infof("iluvatar gpu probe finished: no devices found")
-		return
 	}
 	for idx, dev := range devs {
 		man.devices = append(man.devices, dev)
 		log.Infof("Add Container iluvatar GPU device: %d => %#v", idx, dev)
 	}
+	return true
 }
 
-func (man *isolatedDeviceManager) probeContainerTHeadPPUs(enable bool) {
+func (man *isolatedDeviceManager) probeContainerTHeadPPUs(enable bool) bool {
 	if !enable {
 		log.Infof("t-head ppu probe skipped: enable_container_t_head_ppu=false")
-		return
+		return false
 	}
 	devman, err := GetContainerDeviceManager(ContainerDeviceTypeTHeadPpu)
 	if err != nil {
 		log.Errorf("no container device manager %s found: %v", ContainerDeviceTypeTHeadPpu, err)
-		return
+		return false
 	}
 	devs, err := devman.ProbeDevices()
 	if err != nil {
 		log.Warningf("Probe container t-head ppu devices: %v", err)
-		return
+		return false
 	}
 	if len(devs) == 0 {
 		log.Infof("t-head ppu probe finished: no devices found")
-		return
 	}
 	for idx, dev := range devs {
 		man.devices = append(man.devices, dev)
 		log.Infof("Add Container t-head PPU device: %d => %#v", idx, dev)
 	}
+	return true
 }
 
-func (man *isolatedDeviceManager) probeContainerKunlunxinXPUs(enable bool) {
+func (man *isolatedDeviceManager) probeContainerKunlunxinXPUs(enable bool) bool {
 	if !enable {
 		log.Infof("kunlunxin xpu probe skipped: enable_container_kunlunxin_xpu=false")
-		return
+		return false
 	}
 	devman, err := GetContainerDeviceManager(ContainerDeviceTypeKunlunxinXpu)
 	if err != nil {
 		log.Errorf("no container device manager %s found: %v", ContainerDeviceTypeKunlunxinXpu, err)
-		return
+		return false
 	}
 	devs, err := devman.ProbeDevices()
 	if err != nil {
 		log.Warningf("Probe container kunlunxin xpu devices: %v", err)
-		return
+		return false
 	}
 	if len(devs) == 0 {
 		log.Infof("kunlunxin xpu probe finished: no devices found")
-		return
 	}
 	for idx, dev := range devs {
 		man.devices = append(man.devices, dev)
 		log.Infof("Add Container kunlunxin XPU device: %d => %#v", idx, dev)
 	}
+	return true
 }
 
-func (man *isolatedDeviceManager) probeContainerMthreadsGPUs(enable, enableHami bool) {
+func (man *isolatedDeviceManager) probeContainerMthreadsGPUs(enable, enableHami bool) bool {
 	devType := ContainerDeviceTypeMthreadsGpu
 	if enableHami {
 		devType = ContainerDeviceTypeMthreadsGpuHami
 	} else if !enable {
 		log.Infof("mthreads gpu probe skipped: enable_container_mthreads_gpu=false and enable_container_mthreads_gpu_hami=false")
-		return
+		return false
 	}
 	devman, err := GetContainerDeviceManager(devType)
 	if err != nil {
 		log.Errorf("no container device manager %s found: %v", devType, err)
-		return
+		return false
 	}
 	devs, err := devman.ProbeDevices()
 	if err != nil {
 		log.Warningf("Probe container mthreads gpu devices: %v", err)
-		return
+		return false
 	}
 	if len(devs) == 0 {
 		log.Infof("mthreads gpu probe finished: no devices found")
-		return
 	}
 	for idx, dev := range devs {
 		man.devices = append(man.devices, dev)
 		log.Infof("Add Container mthreads GPU device: %d => %#v", idx, dev)
 	}
+	return true
 }
 
-func (man *isolatedDeviceManager) probeGPUS(skipGPUs bool, amdVgpuPFs, nvidiaVgpuPFs []string, enableWhitelist bool, whitelistModels []IsolatedDeviceModel) {
+func (man *isolatedDeviceManager) probeGPUS(skipGPUs bool, amdVgpuPFs, nvidiaVgpuPFs []string, enableWhitelist bool, whitelistModels []IsolatedDeviceModel) bool {
 	if skipGPUs {
-		return
+		return false
 	}
 	filteredAddrs := []string{}
 	filteredAddrs = append(filteredAddrs, amdVgpuPFs...)
@@ -469,17 +518,18 @@ func (man *isolatedDeviceManager) probeGPUS(skipGPUs bool, amdVgpuPFs, nvidiaVgp
 		// ignore getPassthroughGPUS error on old machines without VGA devices
 		log.Errorf("getPassthroughGPUS error: %v", err)
 		man.host.AppendError(fmt.Sprintf("get passhtrough gpus %s", err.Error()), "isolated_devices", "", " ")
-	} else {
-		if len(warns) > 0 {
-			for i := 0; i < len(warns); i++ {
-				man.host.AppendError(warns[i].Error(), "isolated_devices", "", " ")
-			}
-		}
-		for idx, gpu := range gpus {
-			man.devices = append(man.devices, NewGPUHPCDevice(gpu, api.DEVICE_SHARING_MODE_EXCLUSIVE))
-			log.Infof("Add GPU device: %d => %#v", idx, gpu)
+		return false
+	}
+	if len(warns) > 0 {
+		for i := 0; i < len(warns); i++ {
+			man.host.AppendError(warns[i].Error(), "isolated_devices", "", " ")
 		}
 	}
+	for idx, gpu := range gpus {
+		man.devices = append(man.devices, NewGPUHPCDevice(gpu, api.DEVICE_SHARING_MODE_EXCLUSIVE))
+		log.Infof("Add GPU device: %d => %#v", idx, gpu)
+	}
+	return true
 }
 
 func (man *isolatedDeviceManager) probeCustomPCIDevs(skipCustomDevs bool, devModels []IsolatedDeviceModel, filterClassCodes []string) {
@@ -641,19 +691,41 @@ type SIsolatedDeviceProbeOptions struct {
 
 func (man *isolatedDeviceManager) ProbePCIDevices(opts *SIsolatedDeviceProbeOptions) {
 	man.devices = make([]IDevice, 0)
+	man.gpuRuntimeScanned = nil
 	isContainerHost := man.host.IsContainerHost()
 	log.Infof("==== ProbePCIDevices start: isContainerHost=%v hygonEnable=%v hygonHami=%v skipGPUs=%v",
 		isContainerHost, opts.EnableContainerHygonDCU, opts.EnableContainerHygonDCUHAMI, opts.SkipGPUs)
+	scanned := make([]string, 0)
 	if isContainerHost {
 		man.probeContainerDevices()
-		man.probeContainerNvidiaGPUs(opts.EnableCudaHAMI, opts.EnableCudaMps)
-		man.probeContanerAmdGpus()
-		man.probeContainerAscendNPUs(opts.EnableContainerAscendNpu, opts.EnableContainerAscendNpuHAMI)
-		man.probeContainerHygonDCUs(opts.EnableContainerHygonDCU, opts.EnableContainerHygonDCUHAMI)
-		man.probeContainerIluvatarGPUs(opts.EnableContainerIluvatarGPU)
-		man.probeContainerTHeadPPUs(opts.EnableContainerTHeadPPU)
-		man.probeContainerKunlunxinXPUs(opts.EnableContainerKunlunxinXPU)
-		man.probeContainerMthreadsGPUs(opts.EnableContainerMthreadsGPU, opts.EnableContainerMthreadsGPUHami)
+		if man.probeContainerNvidiaGPUs(opts.EnableCudaHAMI, opts.EnableCudaMps) {
+			scanned = append(scanned, api.GPU_RUNTIME_VENDOR_NVIDIA)
+		}
+		if man.probeContanerAmdGpus() {
+			scanned = append(scanned, api.GPU_RUNTIME_VENDOR_AMD)
+		}
+		if opts.EnableContainerAscendNpu || opts.EnableContainerAscendNpuHAMI {
+			if man.probeContainerAscendNPUs(opts.EnableContainerAscendNpu, opts.EnableContainerAscendNpuHAMI) {
+				scanned = append(scanned, api.GPU_RUNTIME_VENDOR_ASCEND)
+			}
+		}
+		if opts.EnableContainerHygonDCU || opts.EnableContainerHygonDCUHAMI {
+			if man.probeContainerHygonDCUs(opts.EnableContainerHygonDCU, opts.EnableContainerHygonDCUHAMI) {
+				scanned = append(scanned, api.GPU_RUNTIME_VENDOR_HYGON)
+			}
+		}
+		if man.probeContainerIluvatarGPUs(opts.EnableContainerIluvatarGPU) {
+			scanned = append(scanned, api.GPU_RUNTIME_VENDOR_ILUVATAR)
+		}
+		if man.probeContainerTHeadPPUs(opts.EnableContainerTHeadPPU) {
+			scanned = append(scanned, api.GPU_RUNTIME_VENDOR_THEAD)
+		}
+		if man.probeContainerKunlunxinXPUs(opts.EnableContainerKunlunxinXPU) {
+			scanned = append(scanned, api.GPU_RUNTIME_VENDOR_KUNLUNXIN)
+		}
+		if man.probeContainerMthreadsGPUs(opts.EnableContainerMthreadsGPU, opts.EnableContainerMthreadsGPUHami) {
+			scanned = append(scanned, api.GPU_RUNTIME_VENDOR_MTHREADS)
+		}
 	} else {
 		log.Infof("==== ProbePCIDevices: not container host, hygon container probe will NOT run (use host_type=container for hygon dcu)")
 		devModels, err := man.getCustomIsolatedDeviceModels()
@@ -668,8 +740,20 @@ func (man *isolatedDeviceManager) ProbePCIDevices(opts *SIsolatedDeviceProbeOpti
 		man.probeOffloadNICS(opts.OvsOffloadNics)
 		man.probeAMDVgpus(opts.AmdVgpuPFs)
 		man.probeNVIDIAVgpus(opts.NvidiaVgpuPFs)
-		man.probeGPUS(opts.SkipGPUs, opts.AmdVgpuPFs, opts.NvidiaVgpuPFs, opts.EnableWhitelist, devModels)
+		if man.probeGPUS(opts.SkipGPUs, opts.AmdVgpuPFs, opts.NvidiaVgpuPFs, opts.EnableWhitelist, devModels) {
+			scanned = append(scanned,
+				api.GPU_RUNTIME_VENDOR_NVIDIA,
+				api.GPU_RUNTIME_VENDOR_ASCEND,
+				api.GPU_RUNTIME_VENDOR_HYGON,
+				api.GPU_RUNTIME_VENDOR_KUNLUNXIN,
+				api.GPU_RUNTIME_VENDOR_ILUVATAR,
+				api.GPU_RUNTIME_VENDOR_MTHREADS,
+				api.GPU_RUNTIME_VENDOR_THEAD,
+				api.GPU_RUNTIME_VENDOR_AMD,
+			)
+		}
 	}
+	man.gpuRuntimeScanned = scanned
 	man.applyGPUModelNames()
 	log.Infof("==== ProbePCIDevices finished: total isolated devices=%d", len(man.devices))
 }
@@ -788,6 +872,14 @@ func (man *isolatedDeviceManager) CheckDevIsNeedUpdate(dev IDevice, devInfo *Clo
 	}
 	if dev.GetNvidiaMpsThreadPercentage() != devInfo.MpsThreadPercentage {
 		return true
+	}
+	if rep, ok := dev.(ForeignOccupancyReporter); ok && rep.TracksForeignOccupancy() {
+		if rep.GetForeignOccupied() != devInfo.ForeignOccupied {
+			return true
+		}
+		if !sameForeignProcesses(rep.GetForeignProcesses(), devInfo.ForeignProcesses) {
+			return true
+		}
 	}
 	if profile := dev.GetNVIDIAVgpuProfile(); profile != nil {
 		if val, _ := profile["frl"]; val != devInfo.FRL {
@@ -1163,6 +1255,16 @@ func GetApiResourceData(dev IDevice) *jsonutils.JSONDict {
 	}
 	if memSize := dev.GetMemorySize(); memSize > 0 {
 		data["memory_size"] = memSize
+	}
+	if rep, ok := dev.(ForeignOccupancyReporter); ok && rep.TracksForeignOccupancy() {
+		procs := rep.GetForeignProcesses()
+		if procs == nil {
+			procs = []api.IsolatedDeviceForeignProcess{}
+		}
+		// Always send both, including false and an empty list, so a cleared
+		// card does not keep the previous processes in region.
+		data["foreign_occupied"] = rep.GetForeignOccupied()
+		data["foreign_processes"] = procs
 	}
 	if chipsOnDevice := dev.GetChipsOnDevice(); chipsOnDevice > 0 {
 		data["chips_on_device"] = chipsOnDevice

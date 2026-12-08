@@ -280,6 +280,9 @@ func (manager *SHostManager) ListItemFilter(
 	if err != nil {
 		return nil, errors.Wrap(err, "SEnabledStatusInfrasResourceBaseManager.ListItemFilter")
 	}
+	if gpuRuntimeFilterSet(query.DriverVersion, query.RuntimeName, query.RuntimeVersion) && HostGPURuntimeManager != nil {
+		q = q.In("id", HostGPURuntimeManager.hostIdQuery(query.DriverVersion, query.RuntimeName, query.RuntimeVersion).SubQuery())
+	}
 
 	if len(query.AnyMac) > 0 {
 		anyMacI, err := net.ParseMAC(query.AnyMac)
@@ -4352,6 +4355,10 @@ func (manager *SHostManager) FetchCustomizeColumns(
 		}
 		isolatedDeviceMap[isolatedDevices[i].HostId] = append(isolatedDeviceMap[isolatedDevices[i].HostId], isolatedDevices[i])
 	}
+	gpuRuntimesByHost := map[string]map[string]SHostGPURuntime{}
+	if HostGPURuntimeManager != nil {
+		gpuRuntimesByHost = HostGPURuntimeManager.fetchByHostIds(hostIds)
+	}
 
 	schedtags, err := fetchHostSchedtags(hostIds)
 	if err != nil {
@@ -4461,7 +4468,9 @@ func (manager *SHostManager) FetchCustomizeColumns(
 				}
 			}
 			rows[i].ReservedResourceForGpu = hosts[i].GetDevsReservedResource(devs)
+			rows[i].GPUModels = hostGPUModelsFromDevices(devs)
 		}
+		rows[i].GPURuntimes = hostGPURuntimesFromMap(gpuRuntimesByHost[hostIds[i]])
 
 		if capa, ok := storages[hostIds[i]]; ok {
 			rows[i].Storage = capa.Capacity
@@ -4729,6 +4738,7 @@ func (hh *SHost) PostCreate(
 		log.Errorf("data.Unmarshal fail %s", err)
 		return
 	}
+	syncHostGPURuntimes(ctx, hh.Id, input.GPURuntimes, nil, nil)
 	kwargs := data.(*jsonutils.JSONDict)
 	ipmiInfo, err := fetchIpmiInfo(input.HostIpmiAttributes, hh.Id)
 	if err != nil {
@@ -5183,6 +5193,13 @@ func (hh *SHost) ValidateUpdateData(ctx context.Context, userCred mcclient.Token
 
 func (hh *SHost) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
 	hh.SEnabledStatusInfrasResourceBase.PostUpdate(ctx, userCred, query, data)
+
+	input := api.HostUpdateInput{}
+	if err := data.Unmarshal(&input); err != nil {
+		log.Errorf("unmarshal host update gpu runtimes: %s", err)
+	} else {
+		syncHostGPURuntimes(ctx, hh.Id, input.GPURuntimes, input.GPURuntimeVendors, input.GPURuntimeScannedVendors)
+	}
 
 	if data.Contains("cpu_cmtbound") || data.Contains("mem_cmtbound") || data.Contains("enable_numa_allocate") {
 		hh.ClearSchedDescCache()

@@ -86,9 +86,10 @@ type SHostInfo struct {
 	isRegistered bool
 	// IsRegistered     chan struct{}
 	// registerCallback func()
-	stopped bool
-	isLoged bool
-	saved   bool
+	stopped                bool
+	gpuForeignProbeStarted bool
+	isLoged                bool
+	saved                  bool
 
 	Cpu                 *SCPUInfo
 	Mem                 *SMemory
@@ -1325,7 +1326,22 @@ func (h *SHostInfo) register() {
 		log.Infof("initHostFiles success")
 	}
 	h.deployAdminAuthorizedKeys()
+	h.startGpuForeignOccupancyProbe()
 	h.onSucc()
+}
+
+func (h *SHostInfo) startGpuForeignOccupancyProbe() {
+	if h.gpuForeignProbeStarted || !h.IsContainerHost() || h.IsolatedDeviceMan == nil {
+		return
+	}
+	h.gpuForeignProbeStarted = true
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			h.IsolatedDeviceMan.RefreshForeignOccupancy(h.GetSession(), true)
+		}
+	}()
 }
 
 func (h *SHostInfo) onFail(reason error) {
@@ -1733,6 +1749,9 @@ func (h *SHostInfo) updateOrCreateHost(hostId string) (*api.HostDetails, error) 
 		input.Metadata[k] = val
 	}
 	input.Version = version.GetShortString()
+	if runtimes := isolated_device.CollectAcceleratorRuntimes(); len(runtimes) > 0 {
+		input.GPURuntimes = runtimes
+	}
 
 	if !options.HostOptions.DisableLocalVpc {
 		input.OvnVersion = ovnutils.MustGetOvnVersion()
@@ -2413,7 +2432,11 @@ func (h *SHostInfo) probeSyncIsolatedDevices() (*jsonutils.JSONArray, error) {
 	}
 
 	// devs need update
-	var devsNeedUpdate = map[string]bool{}
+	type matchedDev struct {
+		dev  isolated_device.IDevice
+		info isolated_device.CloudDeviceInfo
+	}
+	matched := make([]matchedDev, 0, len(objs))
 	for _, obj := range objs {
 		info := isolated_device.CloudDeviceInfo{}
 		if err := obj.Unmarshal(&info); err != nil {
@@ -2422,11 +2445,26 @@ func (h *SHostInfo) probeSyncIsolatedDevices() (*jsonutils.JSONArray, error) {
 		dev := h.IsolatedDeviceMan.GetDeviceByIdent(info.VendorDeviceId, info.Addr, info.MdevId)
 		if dev != nil {
 			dev.SetDeviceInfo(info)
-			devsNeedUpdate[dev.GetCloudId()] = h.IsolatedDeviceMan.CheckDevIsNeedUpdate(dev, &info)
+			if seeder, ok := dev.(isolated_device.ForeignOccupancySeeder); ok {
+				seeder.SeedForeignOccupancy(info.ForeignOccupied, info.ForeignProcesses)
+			}
+			matched = append(matched, matchedDev{dev: dev, info: info})
 		} else {
 			// detach device
 			h.IsolatedDeviceMan.AppendDetachedDevice(&info)
 		}
+	}
+
+	if h.IsContainerHost() {
+		// Stamp external-process state before the diff below reads it.
+		// push is false: SyncDeviceInfo carries the fields on this pass.
+		h.IsolatedDeviceMan.RefreshForeignOccupancy(h.GetSession(), false)
+	}
+
+	var devsNeedUpdate = map[string]bool{}
+	for _, item := range matched {
+		info := item.info
+		devsNeedUpdate[item.dev.GetCloudId()] = h.IsolatedDeviceMan.CheckDevIsNeedUpdate(item.dev, &info)
 	}
 
 	h.IsolatedDeviceMan.StartDetachTask()
@@ -2470,7 +2508,28 @@ func (h *SHostInfo) probeSyncIsolatedDevices() (*jsonutils.JSONArray, error) {
 	if err := eg.Wait(); err != nil {
 		return nil, err
 	}
+	h.reportGPURuntimes()
 	return updateDevs, nil
+}
+
+// reportGPURuntimes sends the versions from this probe and the vendors still
+// present. Vendors the probe did not scan are omitted, so their rows stay.
+func (h *SHostInfo) reportGPURuntimes() {
+	if h.IsolatedDeviceMan == nil || len(h.HostId) == 0 {
+		return
+	}
+	scanned := h.IsolatedDeviceMan.GPURuntimeScannedVendors()
+	if len(scanned) == 0 {
+		return
+	}
+	present := h.IsolatedDeviceMan.PresentGPURuntimeVendors(scanned)
+	data := jsonutils.NewDict()
+	data.Set("gpu_runtimes", jsonutils.Marshal(isolated_device.CollectAcceleratorRuntimes()))
+	data.Set("gpu_runtime_vendors", jsonutils.Marshal(present))
+	data.Set("gpu_runtime_scanned_vendors", jsonutils.Marshal(scanned))
+	if _, err := modules.Hosts.Update(h.GetSession(), h.HostId, data); err != nil {
+		log.Errorf("report host %s gpu runtimes: %s", h.HostId, err)
+	}
 }
 
 func (h *SHostInfo) deployAdminAuthorizedKeys() {
