@@ -4,7 +4,7 @@ package llm
 import "testing"
 
 func TestNormalizeAndValidateLLMImageCapabilities(t *testing.T) {
-	if err := ValidateLLMImageCapabilities([]string{"omni", "Omni"}); err != nil {
+	if err := ValidateLLMImageCapabilities([]string{"omni", "Omni", LLM_IMAGE_CAPABILITY_VLLM_ROUTER}); err != nil {
 		t.Fatalf("valid caps rejected: %v", err)
 	}
 	got := NormalizeLLMImageCapabilities([]string{" Omni ", "omni", ""})
@@ -16,6 +16,9 @@ func TestNormalizeAndValidateLLMImageCapabilities(t *testing.T) {
 	}
 	if !HasLLMImageCapability([]string{"omni"}, LLM_IMAGE_CAPABILITY_OMNI) {
 		t.Fatal("HasLLMImageCapability missed omni")
+	}
+	if !HasLLMImageCapability([]string{"vllm-router"}, LLM_IMAGE_CAPABILITY_VLLM_ROUTER) {
+		t.Fatal("HasLLMImageCapability missed vllm-router")
 	}
 }
 
