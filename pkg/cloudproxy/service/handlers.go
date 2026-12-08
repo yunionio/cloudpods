@@ -25,6 +25,9 @@ import (
 
 func InitHandlers(app *appsrv.Application, isSlave bool) {
 	db.InitAllManagers()
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
 
 	opts := options.Get()
 	app_common.ExportOptionsHandler(app, opts)
