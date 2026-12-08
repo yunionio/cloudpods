@@ -90,7 +90,11 @@ type LLMEvalTaskUpdateOptions struct {
 	EvalBatchSize    *int     `json:"eval_batch_size,omitempty"`
 	Limit            *int     `json:"limit,omitempty"`
 	Judge            *string  `json:"judge,omitempty"`
-	KeepRunner       *bool    `json:"keep_runner,omitempty" negative:"no-keep-runner" help:"keep the runner after the run; --no-keep-runner releases a runner still alive"`
+	// MaxDurationSeconds caps how long the platform waits for a detached run;
+	// 0 keeps the auto estimate. Editable after the run so a later retry can
+	// wait longer (or fail faster) without recreating the task.
+	MaxDurationSeconds *int  `json:"max_duration_seconds,omitempty"`
+	KeepRunner         *bool `json:"keep_runner,omitempty" negative:"no-keep-runner" help:"keep the runner after the run; --no-keep-runner releases a runner still alive"`
 }
 
 func (o *LLMEvalTaskUpdateOptions) GetId() string {

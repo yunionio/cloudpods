@@ -218,8 +218,14 @@ func (spec EvalScopeSpec) Validate() error {
 			}
 		}
 	}
-	if err := rejectEvalScopeToken(spec.DatasetArgs); err != nil {
-		return err
+	// Every JSON blob a caller can steer is rendered through secretAwareWord
+	// when the command is built, so a smuggled secret token would be expanded
+	// exactly like the legitimate one. Reject the placeholder in all of them,
+	// not only in the dataset args.
+	for _, blob := range []interface{}{spec.DatasetArgs, spec.GenerationConfig, spec.ModelArgs} {
+		if err := rejectEvalScopeToken(blob); err != nil {
+			return err
+		}
 	}
 	return nil
 }
