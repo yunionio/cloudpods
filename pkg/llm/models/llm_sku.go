@@ -649,6 +649,9 @@ func (sku *SLLMSku) PerformSchedulableCheck(
 			Memory: sku.Memory,
 		},
 	}
+	// One prefer host is a hard forecast pin. Several hosts are intersected
+	// with the forecast candidates below.
+	preferHosts := pinSinglePreferHost(schedInput.ServerConfigs, input.PreferHosts)
 
 	s := auth.GetAdminSession(ctx, "")
 	canCreate, raw, err := schedulermodules.SchedManager.DoScheduleForecast(s, schedInput, 1)
@@ -677,8 +680,27 @@ func (sku *SLLMSku) PerformSchedulableCheck(
 			out.QualifiedHosts++
 		}
 	}
+	preferOK := true
+	if len(preferHosts) > 1 {
+		filtered, ok := filterSchedulableHostsByPrefer(out.Hosts, preferHosts)
+		out.Hosts = filtered
+		out.QualifiedHosts = 0
+		for _, host := range filtered {
+			if host.HostId != "" {
+				out.QualifiedHosts++
+			}
+		}
+		out.TotalGpuHosts = len(filtered)
+		preferOK = ok
+		if !ok {
+			out.Schedulable = false
+			out.DistributedNnodes = 0
+			out.GpusPerNode = 0
+			out.Reason = "not schedulable: prefer_hosts are not among forecast candidates"
+		}
+	}
 
-	if canCreate && input.Nnodes < 2 {
+	if canCreate && preferOK && input.Nnodes < 2 {
 		if input.PipelineParallelSize <= 1 {
 			return out, nil
 		}

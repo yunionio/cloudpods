@@ -264,16 +264,160 @@ func PlanDeploymentReplicaWithReserved(
 	sku *SLLMSku,
 	reserved map[string]int,
 ) (*scheduler.ReplicaPlan, error) {
+	return planDeploymentReplicaWithOptions(ctx, userCred, deploy, sku, reserved, 0, nil, false, 0, 0)
+}
+
+// PlanPDRoleUnitWithReserved plans one PD role unit. forceNNodes>=2 forces a
+// multi-host unit; allowDistributed enables auto multi-host when a single host
+// cannot fit. roleBackendParameters override the SKU backend parameters when set.
+func PlanPDRoleUnitWithReserved(
+	ctx context.Context,
+	userCred mcclient.TokenCredential,
+	deploy *SLLMDeployment,
+	sku *SLLMSku,
+	reserved map[string]int,
+	forceNNodes int,
+	allowDistributed bool,
+	roleBackendParameters []string,
+	totalGPUs int,
+	pipelineParallel int,
+) (*scheduler.ReplicaPlan, error) {
+	return planDeploymentReplicaWithOptions(ctx, userCred, deploy, sku, reserved, forceNNodes, roleBackendParameters, allowDistributed, totalGPUs, pipelineParallel)
+}
+
+// PlanPDPreferredHost places one single-host PD role unit. Spread prefers a
+// host that does not already run the other role; binpack prefers a host
+// already in use. hostRoles is updated by the caller after a successful plan.
+func PlanPDPreferredHost(
+	ctx context.Context,
+	userCred mcclient.TokenCredential,
+	deploy *SLLMDeployment,
+	sku *SLLMSku,
+	reserved map[string]int,
+	hostRoles map[string]map[string]bool,
+	role string,
+	gpus int,
+) (*scheduler.ReplicaPlan, error) {
+	if gpus <= 0 {
+		return nil, errors.Error("PD role GPU count must be positive")
+	}
+	tmpl, hosts, err := reservedGPUHosts(ctx, userCred, deploy, sku, reserved)
+	if err != nil {
+		return nil, err
+	}
+	free := make([]scheduler.PDHostFree, 0, len(hosts))
+	byID := map[string]scheduler.HostGPUInventory{}
+	for _, host := range hosts {
+		if !host.Online || host.FreeGPUs <= 0 {
+			continue
+		}
+		free = append(free, scheduler.PDHostFree{HostId: host.HostId, FreeGPUs: host.FreeGPUs})
+		byID[host.HostId] = host
+	}
+	strategy := ""
+	if deploy != nil {
+		strategy = deploy.PlacementStrategy
+	}
+	hostID, ok := scheduler.PickPDHost(free, gpus, role, strategy, hostRoles)
+	if !ok {
+		return nil, errors.Errorf("no host has %d free GPUs for PD role %s", gpus, role)
+	}
+	chosen := byID[hostID]
+	devs := make(api.Devices, gpus)
+	for i := range devs {
+		devs[i] = tmpl
+	}
+	return &scheduler.ReplicaPlan{
+		Distributed: false,
+		NNodes:      1,
+		GpusPerNode: gpus,
+		Members: []scheduler.ReplicaMemberPlan{{
+			HostId:   chosen.HostId,
+			HostName: chosen.HostName,
+			HostIp:   chosen.HostIp,
+			Rank:     0,
+			Devices:  devs,
+		}},
+	}, nil
+}
+
+func planDeploymentReplicaWithOptions(
+	ctx context.Context,
+	userCred mcclient.TokenCredential,
+	deploy *SLLMDeployment,
+	sku *SLLMSku,
+	reserved map[string]int,
+	forceNNodes int,
+	backendParameters []string,
+	forceAllowDistributed bool,
+	totalGPUs int,
+	pipelineParallel int,
+) (*scheduler.ReplicaPlan, error) {
+	tmpl, hosts, err := reservedGPUHosts(ctx, userCred, deploy, sku, reserved)
+	if err != nil {
+		return nil, err
+	}
+	distributed := forceAllowDistributed ||
+		(deploy != nil && deploy.DistributedInference != nil && *deploy.DistributedInference) ||
+		forceNNodes >= 2
+	placement := ""
+	preferHosts := []string(nil)
+	nnodes := forceNNodes
+	if deploy != nil {
+		placement = deploy.PlacementStrategy
+		preferHosts = GetDeploymentPreferHosts(deploy, sku)
+		if nnodes == 0 && distributed {
+			nnodes = deploy.Nnodes
+		}
+	}
+	params := sku.BackendParameters
+	if len(backendParameters) > 0 {
+		params = backendParameters
+	}
+	gpus := len(*sku.Devices)
+	if totalGPUs > 0 {
+		gpus = totalGPUs
+	}
+	pipeline := deploymentPipelineParallelSize(deploy)
+	if pipelineParallel >= 2 {
+		pipeline = pipelineParallel
+	}
+	return scheduler.PlanReplica(scheduler.PlanOptions{
+		TotalGPUs:             gpus,
+		DeviceTemplate:        tmpl,
+		PreferHosts:           preferHosts,
+		PlacementStrategy:     placement,
+		DistributedInference:  distributed,
+		ForceSingleGPUPerNode: skuForceSingleGPUPerNode(sku),
+		ForceNNodes:           nnodes,
+		Backend:               sku.LLMType,
+		BackendParameters:     params,
+		PipelineParallelSize:  pipeline,
+		ParallelMode:          deploymentParallelMode(deploy),
+		Hosts:                 hosts,
+	})
+}
+
+func reservedGPUHosts(
+	ctx context.Context,
+	userCred mcclient.TokenCredential,
+	deploy *SLLMDeployment,
+	sku *SLLMSku,
+	reserved map[string]int,
+) (api.Device, []scheduler.HostGPUInventory, error) {
 	if sku == nil || sku.Devices == nil || len(*sku.Devices) == 0 {
-		return nil, errors.Error("sku has no GPU devices")
+		return api.Device{}, nil, errors.Error("sku has no GPU devices")
 	}
 	tmpl, ok := skuDeviceTemplate(sku)
 	if !ok || strings.TrimSpace(tmpl.Model) == "" {
-		return nil, errors.Error("sku GPU model is empty")
+		return api.Device{}, nil, errors.Error("sku GPU model is empty")
 	}
 	hosts, err := ListFreeGPUInventoryForDevice(ctx, userCred, tmpl)
 	if err != nil {
-		return nil, err
+		return api.Device{}, nil, err
+	}
+	if deploy != nil {
+		hosts = filterInventoryPreferHosts(hosts, GetDeploymentPreferHosts(deploy, sku))
 	}
 	for i := range hosts {
 		if n, ok := reserved[hosts[i].HostId]; ok {
@@ -283,33 +427,108 @@ func PlanDeploymentReplicaWithReserved(
 			}
 		}
 	}
-	distributed := deploy != nil && deploy.DistributedInference != nil && *deploy.DistributedInference
-	placement := ""
-	preferHosts := []string(nil)
-	nnodes := 0
-	if deploy != nil {
-		placement = deploy.PlacementStrategy
-		preferHosts = GetDeploymentPreferHosts(deploy, sku)
-		// A stale nnodes on a deployment with distributed inference disabled
-		// must not force a multi-host layout.
-		if distributed {
-			nnodes = deploy.Nnodes
+	return tmpl, hosts, nil
+}
+
+// ManualDeploymentReplicaPlan builds one non-PD replica from manual_units.
+// index is the logical replica slot. Distributed replicas split the SKU GPU
+// count evenly across nnodes.
+func ManualDeploymentReplicaPlan(deploy *SLLMDeployment, sku *SLLMSku, index int) (*scheduler.ReplicaPlan, error) {
+	if deploy == nil || deploy.ManualUnits == nil || index < 0 || index >= len(*deploy.ManualUnits) {
+		return nil, errors.Errorf("manual placement has no unit %d", index)
+	}
+	gpus := skuDeviceCount(sku)
+	nodes := 1
+	if deploy.DistributedInference != nil && *deploy.DistributedInference && deploy.Nnodes >= 2 {
+		nodes = deploy.Nnodes
+		if gpus > 0 {
+			gpus = gpus / nodes
 		}
 	}
-	return scheduler.PlanReplica(scheduler.PlanOptions{
-		TotalGPUs:             len(*sku.Devices),
-		DeviceTemplate:        tmpl,
-		PreferHosts:           preferHosts,
-		PlacementStrategy:     placement,
-		DistributedInference:  distributed,
-		ForceSingleGPUPerNode: skuForceSingleGPUPerNode(sku),
-		ForceNNodes:           nnodes,
-		Backend:               sku.LLMType,
-		BackendParameters:     sku.BackendParameters,
-		PipelineParallelSize:  deploymentPipelineParallelSize(deploy),
-		ParallelMode:          deploymentParallelMode(deploy),
-		Hosts:                 hosts,
-	})
+	return ManualPDReplicaPlan(sku, (*deploy.ManualUnits)[index], gpus, nodes)
+}
+
+// ManualPDReplicaPlan builds a placement from caller-pinned hosts. Device ids,
+// when set, are written onto each rank's devices so pod create pins them.
+func ManualPDReplicaPlan(sku *SLLMSku, unit api.PDUnitPin, gpus, nodes int) (*scheduler.ReplicaPlan, error) {
+	if gpus <= 0 {
+		return nil, errors.Error("PD role GPU count must be positive")
+	}
+	tmpl, ok := skuDeviceTemplate(sku)
+	if !ok {
+		return nil, errors.Error("sku GPU model is empty")
+	}
+	ranks := []api.PDRankPin{{
+		HostId:    unit.HostId,
+		DeviceIds: unit.DeviceIds,
+	}}
+	if nodes >= 2 {
+		ranks = append(ranks, unit.Followers...)
+	}
+	if len(ranks) == 0 || (nodes >= 2 && len(ranks) != nodes) {
+		return nil, errors.Errorf("manual PD unit needs %d ranks, got %d", nodes, len(ranks))
+	}
+	members := make([]scheduler.ReplicaMemberPlan, 0, len(ranks))
+	for i, rank := range ranks {
+		devs, err := devicesForPDRank(tmpl, gpus, rank.DeviceIds)
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, scheduler.ReplicaMemberPlan{
+			HostId:  strings.TrimSpace(rank.HostId),
+			Rank:    i,
+			Devices: devs,
+		})
+	}
+	return &scheduler.ReplicaPlan{
+		Distributed: len(members) >= 2,
+		NNodes:      len(members),
+		GpusPerNode: gpus,
+		Members:     members,
+	}, nil
+}
+
+func devicesForPDRank(tmpl api.Device, gpus int, deviceIDs []string) (api.Devices, error) {
+	ids := make([]string, 0, len(deviceIDs))
+	for _, id := range deviceIDs {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > 0 && len(ids) != gpus {
+		return nil, errors.Errorf("device_ids length %d must equal %d", len(ids), gpus)
+	}
+	out := make(api.Devices, gpus)
+	for i := range out {
+		out[i] = tmpl
+		if len(ids) > 0 {
+			out[i].Id = ids[i]
+		}
+	}
+	return out, nil
+}
+
+func filterInventoryPreferHosts(hosts []scheduler.HostGPUInventory, prefer []string) []scheduler.HostGPUInventory {
+	if len(prefer) == 0 {
+		return hosts
+	}
+	allowed := map[string]struct{}{}
+	for _, id := range prefer {
+		if id != "" {
+			allowed[id] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return hosts
+	}
+	out := make([]scheduler.HostGPUInventory, 0, len(hosts))
+	for _, host := range hosts {
+		if _, ok := allowed[host.HostId]; ok {
+			out = append(out, host)
+		}
+	}
+	return out
 }
 
 // deploymentPipelineParallelSize returns the deployment-level pipeline pin
@@ -337,5 +556,26 @@ func ReservePlanGPUs(reserved map[string]int, plan *scheduler.ReplicaPlan) {
 	}
 	for _, m := range plan.Members {
 		reserved[m.HostId] += len(m.Devices)
+	}
+}
+
+// ReleasePlanGPUs undoes ReservePlanGPUs after those GPUs show up as used in
+// live inventory (for example a PD engine that has already started). Leaving
+// the reservation would double-count and starve later roles on the same host.
+func ReleasePlanGPUs(reserved map[string]int, plan *scheduler.ReplicaPlan) {
+	if plan == nil || reserved == nil {
+		return
+	}
+	for _, m := range plan.Members {
+		n := len(m.Devices)
+		if n <= 0 {
+			continue
+		}
+		left := reserved[m.HostId] - n
+		if left <= 0 {
+			delete(reserved, m.HostId)
+			continue
+		}
+		reserved[m.HostId] = left
 	}
 }

@@ -78,6 +78,8 @@ func (s PortMappings) IsZero() bool {
 }
 
 type Device struct {
+	// Id pins one isolated device. Empty lets the scheduler choose by model.
+	Id          string `json:"id,omitempty"`
 	DevType     string `json:"dev_type"`
 	SharingMode string `json:"sharing_mode,omitempty"`
 	Vendor      string `json:"vendor,omitempty"`
