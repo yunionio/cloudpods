@@ -19,10 +19,12 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 
 	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
 
+	api "yunion.io/x/onecloud/pkg/apis/compute"
 	"yunion.io/x/onecloud/pkg/hostman/isolated_device"
 	"yunion.io/x/onecloud/pkg/util/fileutils2"
 )
@@ -31,6 +33,12 @@ type BaseDevice struct {
 	*isolated_device.SBaseDevice
 	Path       string
 	VirtualNum int
+
+	foreignMu        sync.Mutex
+	trackForeign     bool
+	foreignVendor    string
+	foreignOccupied  bool
+	foreignProcesses []api.IsolatedDeviceForeignProcess
 }
 
 func NewBaseDevice(
@@ -73,6 +81,83 @@ func (c BaseDevice) HotPluggable() bool {
 
 func (c *BaseDevice) SetDevicePath(devPath string) {
 	c.Path = devPath
+}
+
+// EnableForeignTracking marks this GPU as one whose compute processes are
+// compared with Cloudpods pod cgroups. vendor selects which process probe
+// owns the card. NVIDIA container GPUs pass api.GPU_RUNTIME_VENDOR_NVIDIA.
+func (c *BaseDevice) EnableForeignTracking(vendor string) {
+	if c == nil || vendor == "" {
+		return
+	}
+	c.foreignMu.Lock()
+	c.trackForeign = true
+	c.foreignVendor = vendor
+	c.foreignMu.Unlock()
+}
+
+func (c *BaseDevice) ForeignVendor() string {
+	if c == nil {
+		return ""
+	}
+	c.foreignMu.Lock()
+	defer c.foreignMu.Unlock()
+	return c.foreignVendor
+}
+
+func (c *BaseDevice) TracksForeignOccupancy() bool {
+	if c == nil {
+		return false
+	}
+	c.foreignMu.Lock()
+	defer c.foreignMu.Unlock()
+	return c.trackForeign
+}
+
+func (c *BaseDevice) GetForeignOccupied() bool {
+	if c == nil {
+		return false
+	}
+	c.foreignMu.Lock()
+	defer c.foreignMu.Unlock()
+	return c.foreignOccupied
+}
+
+func (c *BaseDevice) GetForeignProcesses() []api.IsolatedDeviceForeignProcess {
+	if c == nil {
+		return nil
+	}
+	c.foreignMu.Lock()
+	defer c.foreignMu.Unlock()
+	return copyForeignProcesses(c.foreignProcesses)
+}
+
+// SeedForeignOccupancy installs the conclusion already stored in region.
+// A failed probe must not replace it with "free".
+func (c *BaseDevice) SeedForeignOccupancy(occupied bool, holders []api.IsolatedDeviceForeignProcess) {
+	if c == nil || !c.TracksForeignOccupancy() {
+		return
+	}
+	c.SetForeignOccupancy(occupied, holders)
+}
+
+func (c *BaseDevice) SetForeignOccupancy(occupied bool, holders []api.IsolatedDeviceForeignProcess) {
+	if c == nil {
+		return
+	}
+	c.foreignMu.Lock()
+	c.foreignOccupied = occupied
+	c.foreignProcesses = copyForeignProcesses(holders)
+	c.foreignMu.Unlock()
+}
+
+func copyForeignProcesses(in []api.IsolatedDeviceForeignProcess) []api.IsolatedDeviceForeignProcess {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]api.IsolatedDeviceForeignProcess, len(in))
+	copy(out, in)
+	return out
 }
 
 func (c BaseDevice) GetNvidiaMpsMemoryLimit() int {

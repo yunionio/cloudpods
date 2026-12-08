@@ -15,7 +15,7 @@
 package gpudb
 
 var iluvatarVendorInfo = SGPUVendorInfo{
-	Vendor:     "ILUVATAR",
+	Vendor:     VendorIluvatar,
 	VendorId:   "1e3e",
 	Country:    "CN",
 	ManageTool: "ixsmi",

@@ -284,9 +284,16 @@ type IsolatedDeviceDesc struct {
 	MemorySizeAllocated int
 	VirtualNum          int
 	VirtualNumAllocated int
+	// ForeignOccupied is set when a compute process outside Cloudpods pods
+	// holds this GPU. ForeignProcesses names those processes.
+	ForeignOccupied  bool
+	ForeignProcesses []computeapi.IsolatedDeviceForeignProcess
 }
 
 func (i *IsolatedDeviceDesc) IsUsedUp() bool {
+	if i.ForeignOccupied {
+		return true
+	}
 	if i.SharingMode == computeapi.DEVICE_SHARING_MODE_HAMI {
 		return i.MemorySizeAllocated >= i.MemorySize
 	} else {

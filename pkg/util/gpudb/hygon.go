@@ -15,7 +15,7 @@
 package gpudb
 
 var hygonVendorInfo = SGPUVendorInfo{
-	Vendor:           "HYGON",
+	Vendor:           VendorHYGON,
 	VendorId:         "1d94",
 	Country:          "CN",
 	ManageTool:       "hy-smi",
