@@ -31,6 +31,70 @@ func GetDeploymentPreferHosts(dep *SLLMDeployment, sku *SLLMSku) []string {
 	return GetSkuPreferHosts(sku)
 }
 
+// HostInPreferHosts reports whether hostID is allowed by prefer_hosts.
+// An empty allow-list does not constrain placement. A non-empty list rejects
+// a blank host id.
+func HostInPreferHosts(hostID string, allowed []string) bool {
+	allowed = normalizePreferHostInputs(allowed)
+	if len(allowed) == 0 {
+		return true
+	}
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return false
+	}
+	return sets.NewString(allowed...).Has(hostID)
+}
+
+// RequireLLMOnPreferHosts fails when the guest behind llm landed outside
+// prefer_hosts. An empty allow-list does not constrain placement.
+func RequireLLMOnPreferHosts(ctx context.Context, llm *SLLM, allowed []string) error {
+	allowed = normalizePreferHostInputs(allowed)
+	if len(allowed) == 0 {
+		return nil
+	}
+	if llm == nil || strings.TrimSpace(llm.CmpId) == "" {
+		return errors.Error("llm has no server to verify prefer_hosts")
+	}
+	hostID := FetchLLMHostIdsByCmpIds(ctx, []string{llm.CmpId})[llm.CmpId]
+	if HostInPreferHosts(hostID, allowed) {
+		return nil
+	}
+	if hostID == "" {
+		return errors.Errorf("llm %s host is unknown, prefer_hosts %v", llm.Id, allowed)
+	}
+	return errors.Errorf("llm %s placed on host %s, not in prefer_hosts %v", llm.Id, hostID, allowed)
+}
+
+// pinSinglePreferHost sets PreferHost when the whitelist has exactly one host
+// so a forecast only considers that host. Multiple hosts are filtered after
+// the forecast. The returned list is normalized.
+func pinSinglePreferHost(configs *computeapi.ServerConfigs, prefer []string) []string {
+	prefer = normalizePreferHostInputs(prefer)
+	if len(prefer) == 1 && configs != nil {
+		configs.PreferHost = prefer[0]
+	}
+	return prefer
+}
+
+// filterSchedulableHostsByPrefer keeps forecast hosts whose id is in prefer.
+// An empty prefer list returns hosts unchanged. ok is false when prefer is
+// non-empty and no host remains.
+func filterSchedulableHostsByPrefer(hosts []api.LLMSchedulableHostInfo, prefer []string) ([]api.LLMSchedulableHostInfo, bool) {
+	prefer = normalizePreferHostInputs(prefer)
+	if len(prefer) == 0 {
+		return hosts, true
+	}
+	allowed := sets.NewString(prefer...)
+	out := make([]api.LLMSchedulableHostInfo, 0, len(hosts))
+	for _, host := range hosts {
+		if allowed.Has(strings.TrimSpace(host.HostId)) {
+			out = append(out, host)
+		}
+	}
+	return out, len(out) > 0
+}
+
 // SelectPreferHostForInstanceIndex picks a host from prefer_hosts using round-robin.
 func SelectPreferHostForInstanceIndex(hosts []string, index int) string {
 	if len(hosts) == 0 {

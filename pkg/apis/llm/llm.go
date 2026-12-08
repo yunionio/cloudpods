@@ -75,6 +75,9 @@ type LLMListDetails struct {
 	// Leader host's mapped ports for hostlocal networks (0 = in-pod port).
 	DistMasterPort int `json:"dist_master_port"`
 	DistDPRPCPort  int `json:"dist_dp_rpc_port"`
+
+	// Prefill/decode disaggregation role (empty = non-PD instance).
+	PDRole string `json:"pd_role"`
 }
 
 type LLMBaseCreateInput struct {
@@ -114,6 +117,9 @@ type LLMCreateInput struct {
 	// Leader host's mapped ports for hostlocal networks (0 = in-pod port).
 	DistMasterPort int `json:"dist_master_port,omitempty"`
 	DistDPRPCPort  int `json:"dist_dp_rpc_port,omitempty"`
+
+	// Prefill/decode disaggregation role (empty = non-PD instance).
+	PDRole string `json:"pd_role,omitempty"`
 }
 
 // LLMUpdateInput is the request body for updating an LLM (including llm_spec overrides).
@@ -160,6 +166,7 @@ type LLMListInput struct {
 	DistRole        string `json:"dist_role"`
 	DistGroup       *int   `json:"dist_group"`
 	LLMDeploymentId string `json:"llm_deployment_id"`
+	PDRole          string `json:"pd_role"`
 }
 
 type ModelInfo struct {

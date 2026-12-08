@@ -77,6 +77,12 @@ func TestComputeDeploymentReplicaStatusScaleToZero(t *testing.T) {
 			want:    api.LLM_DEPLOYMENT_STATUS_DEPLOYING,
 		},
 		{
+			name:    "pd members still present while scaling to zero stays deploying",
+			summary: deploymentReplicaStatusSummary{HasMembers: true},
+			desired: 0,
+			want:    api.LLM_DEPLOYMENT_STATUS_DEPLOYING,
+		},
+		{
 			name:    "positive desired with no running stays deploying",
 			desired: 2,
 			want:    api.LLM_DEPLOYMENT_STATUS_DEPLOYING,
