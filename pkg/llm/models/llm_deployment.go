@@ -69,8 +69,14 @@ type SLLMDeployment struct {
 	// Ready replica count (computed, periodically synced)
 	ReadyReplicas int `nullable:"false" default:"0" list:"user"`
 
-	// Placement strategy: spread or binpack
+	// Placement strategy: spread or binpack. Ignored when PlacementMode is manual.
 	PlacementStrategy string `width:"32" charset:"ascii" nullable:"true" default:"spread" list:"user" create:"optional" update:"user"`
+
+	// PlacementMode is auto (default) or manual. Shared by standard, distributed, and PD.
+	PlacementMode string `width:"16" charset:"ascii" nullable:"true" default:"auto" list:"user" create:"optional"`
+
+	// ManualUnits pins one host layout per non-PD replica. PD pins stay in PDConfig.
+	ManualUnits *api.ManualUnits `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional"`
 
 	// Allow CPU offloading
 	CpuOffloading *bool `nullable:"true" list:"user" create:"optional" update:"user"`
@@ -136,6 +142,11 @@ type SLLMDeployment struct {
 	AiproxyBindings     *api.AiproxyBindings `charset:"utf8" length:"long" nullable:"true" list:"user"`
 	// Gateway registration/sync progress (independent from replica-health status).
 	AiproxySyncStatus string `width:"32" charset:"ascii" nullable:"false" default:"disabled" list:"user"`
+
+	// Prefill/decode disaggregation config (JSON). Nil/disabled = ordinary deployment.
+	PDConfig *api.PDDisaggregationConfig `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional" update:"user"`
+	// Router /workers membership reconcile status for PD deployments.
+	PDMembershipStatus string `width:"32" charset:"ascii" nullable:"true" default:"disabled" list:"user"`
 }
 
 func (man *SLLMDeploymentManager) ValidateCreateData(
@@ -357,6 +368,29 @@ func (man *SLLMDeploymentManager) ValidateCreateData(
 
 	input.ParallelMode = api.NormalizeLLMDeploymentParallelMode(input.ParallelMode)
 
+	llmTypeForPD := ""
+	skuGPUsForPD := 0
+	if len(input.LLMSkuId) > 0 {
+		if skuObj, err := GetLLMSkuManager().FetchById(input.LLMSkuId); err == nil {
+			sku := skuObj.(*SLLMSku)
+			llmTypeForPD = sku.LLMType
+			skuGPUsForPD = skuDeviceCount(sku)
+		}
+	} else if input.SkuSpec != nil {
+		llmTypeForPD = input.SkuSpec.LLMType
+		if input.SkuSpec.Devices != nil {
+			skuGPUsForPD = len(*input.SkuSpec.Devices)
+		}
+	}
+	if err := validatePDCreateInput(input, llmTypeForPD, skuGPUsForPD); err != nil {
+		return input, err
+	}
+	if input.PDConfig == nil || !input.PDConfig.IsEnabled() {
+		if err := validateDeploymentPlacement(input, skuGPUsForPD, ""); err != nil {
+			return input, err
+		}
+	}
+
 	input.Status = api.STATUS_READY
 	return input, nil
 }
@@ -390,10 +424,52 @@ func (model *SLLMDeployment) ValidateUpdateData(
 	if input.Replicas != nil && *input.Replicas < 0 {
 		return input, errors.Wrap(httperrors.ErrInputParameter, "replicas must be >= 0")
 	}
+	if input.GpuSelector != nil {
+		return input, errors.Wrap(httperrors.ErrInputParameter, "gpu_selector is not supported")
+	}
+	if input.PlacementMode != nil {
+		mode, err := normalizePlacementMode(*input.PlacementMode)
+		if err != nil {
+			return input, errors.Wrap(httperrors.ErrInputParameter, err.Error())
+		}
+		if mode != model.CurrentPlacementMode() {
+			return input, errors.Wrap(httperrors.ErrInputParameter, "placement_mode is immutable after create")
+		}
+	}
+	if input.ManualUnits != nil {
+		return input, errors.Wrap(httperrors.ErrInputParameter, "manual_units is immutable after create")
+	}
+	if model.IsManualPlacement() && !model.IsPDEnabled() && input.Replicas != nil && *input.Replicas != model.Replicas {
+		return input, errors.Wrap(httperrors.ErrInputParameter, "manual placement deployments cannot be scaled; delete and recreate")
+	}
+	if model.IsPDEnabled() {
+		if input.DistributedInference != nil && *input.DistributedInference {
+			return input, errors.Wrap(httperrors.ErrInputParameter,
+				"pd_config cannot set distributed_inference; set pd_config.prefill/decode.pp")
+		}
+		if input.Nnodes != nil && *input.Nnodes >= 2 {
+			return input, errors.Wrap(httperrors.ErrInputParameter,
+				"pd_config cannot set nnodes; set pd_config.prefill/decode.pp")
+		}
+		if input.PipelineParallelSize != nil && *input.PipelineParallelSize >= 2 {
+			return input, errors.Wrap(httperrors.ErrInputParameter,
+				"pd_config cannot set pipeline_parallel_size; set pd_config.prefill/decode.pp")
+		}
+	}
 	if input.AiproxyModelPrefix != nil {
 		*input.AiproxyModelPrefix = strings.TrimSpace(*input.AiproxyModelPrefix)
 	}
-
+	skuGPUsForPD := 0
+	if input.PDConfig != nil && model.LLMSkuId != "" {
+		skuObj, err := GetLLMSkuManager().FetchById(model.LLMSkuId)
+		if err != nil {
+			return input, errors.Wrapf(err, "fetch LLMSku %s", model.LLMSkuId)
+		}
+		skuGPUsForPD = skuDeviceCount(skuObj.(*SLLMSku))
+	}
+	if err := validatePDUpdateInput(model, &input, skuGPUsForPD); err != nil {
+		return input, err
+	}
 	if input.GpuMemoryUtilization != nil || input.AutoGpuMemoryUtilization != nil {
 		llmType := ""
 		if model.LLMSkuId != "" {
@@ -599,6 +675,10 @@ func (man *SLLMDeploymentManager) FetchCustomizeColumns(
 		res[i].Replicas = models[i].Replicas
 		res[i].ReadyReplicas = models[i].ReadyReplicas
 		res[i].PlacementStrategy = models[i].PlacementStrategy
+		res[i].PlacementMode = models[i].CurrentPlacementMode()
+		if models[i].ManualUnits != nil {
+			res[i].ManualUnits = []api.PDUnitPin(*models[i].ManualUnits)
+		}
 		res[i].CpuOffloading = models[i].CpuOffloading
 		res[i].DistributedInference = models[i].DistributedInference
 		res[i].Nnodes = models[i].Nnodes
@@ -613,6 +693,8 @@ func (man *SLLMDeploymentManager) FetchCustomizeColumns(
 		res[i].AiproxyRoutingId = models[i].AiproxyRoutingId
 		res[i].AiproxySyncStatus = models[i].AiproxySyncStatus
 		res[i].PreferHosts = models[i].PreferHosts
+		res[i].PDConfig = models[i].PDConfig
+		res[i].PDMembershipStatus = models[i].PDMembershipStatus
 	}
 
 	// Batch fetch SKU data for source/backend/categories info
@@ -815,7 +897,7 @@ type SyncReadyReplicasOptions struct {
 // to the deployment row, and transitions the deployment status based on replica
 // health:
 //
-//	desired <= 0 && replicas still running or probing → deploying
+//	desired <= 0 && replicas still running, probing, or PD members remain → deploying
 //	desired <= 0 && no running replicas              → stopped
 //	ready_replicas == 0 && desired > 0               → deploying (or create_fail / start_fail)
 //	0 < ready_replicas < desired                     → partial
@@ -836,13 +918,18 @@ func (model *SLLMDeployment) SyncReadyReplicas(ctx context.Context, userCred mcc
 		forceHealthStatus = opts[0].ForceHealthStatus
 	}
 	var rows []distReplicaMemberRow
-	err := GetLLMManager().Query("id", "name", "status", "dist_role", "dist_rank", "dist_nnodes", "dist_leader_id", "dist_group").
+	err := GetLLMManager().Query("id", "name", "status", "dist_role", "dist_rank", "dist_nnodes", "dist_leader_id", "dist_group", "pd_role").
 		Equals("llm_deployment_id", model.Id).
 		All(&rows)
 	if err != nil {
 		return errors.Wrap(err, "fetch replica statuses")
 	}
-	summary := summarizeDistReplicaGroups(rows)
+	var summary deploymentReplicaStatusSummary
+	if model.IsPDEnabled() {
+		summary = summarizePDReplicaGroups(rows)
+	} else {
+		summary = summarizeDistReplicaGroups(rows)
+	}
 	if model.ReadyReplicas != summary.Running {
 		if _, err = db.Update(model, func() error {
 			model.ReadyReplicas = summary.Running
@@ -897,13 +984,16 @@ type deploymentReplicaStatusSummary struct {
 	HasCreateFailure bool
 	HasStartFailure  bool
 	HasProbing       bool
+	// HasMembers is set for PD groups that still have instance rows. It only
+	// affects the replicas<=0 branch, so a live group is not reported ready.
+	HasMembers bool
 }
 
 func computeDeploymentReplicaStatus(summary deploymentReplicaStatusSummary, desired int) string {
 	if desired <= 0 {
 		// Scale-to-zero is reconciled once nothing is still coming up.
 		// An empty string used to leave StartSyncReplicasTask's "syncing" in place.
-		if summary.Running > 0 || summary.HasProbing {
+		if summary.Running > 0 || summary.HasProbing || summary.HasMembers {
 			return api.LLM_DEPLOYMENT_STATUS_DEPLOYING
 		}
 		return api.LLM_DEPLOYMENT_STATUS_STOPPED
@@ -1039,6 +1129,14 @@ func (model *SLLMDeployment) PostCreate(ctx context.Context, userCred mcclient.T
 			model.AiproxySyncStatus = api.AIPROXY_SYNC_STATUS_PENDING
 		} else {
 			model.AiproxySyncStatus = api.AIPROXY_SYNC_STATUS_DISABLED
+		}
+		if input.PDConfig.IsEnabled() {
+			cfg := *input.PDConfig
+			cfg.Normalize()
+			model.PDConfig = &cfg
+			model.PDMembershipStatus = api.LLM_PD_MEMBERSHIP_PENDING
+		} else {
+			model.PDMembershipStatus = api.LLM_PD_MEMBERSHIP_DISABLED
 		}
 		return nil
 	}); err != nil {
@@ -1262,6 +1360,17 @@ func (model *SLLMDeployment) ValidateStopInput(
 		return httperrors.NewInvalidStatusError("invalid deployment status %s", model.Status)
 	}
 	if model.Replicas <= 0 {
+		// A previous PD stop set replicas to 0 without deleting members.
+		// Allow stop again so the sync task can finish the teardown.
+		if model.IsPDEnabled() {
+			n, err := model.countDeploymentInstances()
+			if err != nil {
+				return errors.Wrap(err, "count deployment instances")
+			}
+			if n > 0 {
+				return nil
+			}
+		}
 		return httperrors.NewInvalidStatusError("deployment already stopped")
 	}
 	return nil
@@ -1328,7 +1437,15 @@ func (model *SLLMDeployment) PerformStart(
 		return nil, err
 	}
 	target := 1
-	if input.Replicas != nil && *input.Replicas > 0 {
+	if model.IsManualPlacement() && !model.IsPDEnabled() {
+		target = 1
+		if model.ManualUnits != nil && len(*model.ManualUnits) > 0 {
+			target = len(*model.ManualUnits)
+		}
+		if input.Replicas != nil && *input.Replicas > 0 && *input.Replicas != target {
+			return nil, errors.Wrap(httperrors.ErrInputParameter, "manual placement deployments cannot be scaled; delete and recreate")
+		}
+	} else if input.Replicas != nil && *input.Replicas > 0 {
 		target = *input.Replicas
 	}
 	if _, err := db.Update(model, func() error {

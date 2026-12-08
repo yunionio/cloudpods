@@ -76,7 +76,13 @@ type SLLMBase struct {
 // GetEffectiveDevices returns the devices to apply: llm's override takes priority over sku when non-empty.
 // Drivers should call this when materializing container device specs so that SLLM overrides on the
 // instance are honored (not just on server-level IsolatedDevices allocation).
+// PD routers are always CPU-only, even when Devices was lost to omitempty and
+// would otherwise fall back to the SKU GPU list.
 func GetEffectiveDevices(llm *SLLM, sku *SLLMSku) *api.Devices {
+	if llm != nil && llm.IsPDRouter() {
+		empty := api.Devices{}
+		return &empty
+	}
 	var llmBase *SLLMBase
 	var skuBase *SLLMSkuBase
 	if llm != nil {
@@ -90,6 +96,11 @@ func GetEffectiveDevices(llm *SLLM, sku *SLLMSku) *api.Devices {
 
 func getEffectiveDevices(llmBase *SLLMBase, skuBase *SLLMSkuBase) *api.Devices {
 	if llmBase != nil && llmBase.Devices != nil && !llmBase.Devices.IsZero() {
+		return llmBase.Devices
+	}
+	// Explicit empty Devices on the instance means "no GPU" (e.g. PD router);
+	// do not fall back to the SKU's accelerator claim.
+	if llmBase != nil && llmBase.Devices != nil && llmBase.Devices.IsZero() {
 		return llmBase.Devices
 	}
 	if skuBase != nil {
@@ -129,7 +140,10 @@ func devicesSpecEqual(a, b *api.Devices) bool {
 // single-node instances whose Devices override may be a stale create-time
 // plan snapshot. Distributed members keep their per-rank subset.
 func shouldAlignDeploymentDevicesWithSku(llm *SLLM) bool {
-	return llm != nil && llm.LLMDeploymentId != "" && !llm.IsDistributedMember()
+	// PD members keep the role's planned device count (and any pinned device
+	// ids). Aligning them back to the SKU would give both roles the same
+	// cards and would attach GPUs to the CPU-only router.
+	return llm != nil && llm.LLMDeploymentId != "" && !llm.IsDistributedMember() && !llm.IsPDMember()
 }
 
 // alignDeploymentLLMDevicesWithSku refreshes llm.Devices from the current SKU

@@ -101,6 +101,9 @@ type SLLM struct {
 	// followers on a hostlocal network (0 = use the in-pod port of DistGroup).
 	DistMasterPort int `nullable:"false" default:"0" list:"user" create:"optional"`
 	DistDPRPCPort  int `nullable:"false" default:"0" list:"user" create:"optional"`
+
+	// Prefill/decode disaggregation role: prefill / decode / router; empty = non-PD.
+	PDRole string `width:"16" charset:"ascii" nullable:"true" list:"user" create:"optional"`
 }
 
 // CustomizeCreate saves Dify customized envs from create input when present.
@@ -238,7 +241,22 @@ func (man *SLLMManager) ValidateCreateData(ctx context.Context, userCred mcclien
 		return input, err
 	}
 	input.LLMSkuId = lSku.Id
-	input.LLMImageId = lSku.GetLLMImageId()
+	imageID := PDRouterImageID(input.PDRole, input.LLMImageId, lSku.GetLLMImageId())
+	if imageID != lSku.GetLLMImageId() {
+		imgObj, err := GetLLMImageManager().FetchById(imageID)
+		if err != nil {
+			return input, errors.Wrapf(err, "fetch pd router image %s", imageID)
+		}
+		img := imgObj.(*SLLMImage)
+		if img.Status != api.STATUS_READY {
+			return input, httperrors.NewInvalidStatusError("pd router image %s status is %s", img.Id, img.Status)
+		}
+		if img.LLMType != "" && img.LLMType != lSku.LLMType {
+			return input, httperrors.NewInputParameterError("pd router image %s type %s does not match sku type %s", img.Id, img.LLMType, lSku.LLMType)
+		}
+		imageID = img.Id
+	}
+	input.LLMImageId = imageID
 
 	if input.LLMSpec != nil {
 		drv := lSku.GetLLMContainerDriver()
@@ -267,6 +285,9 @@ func (man *SLLMManager) ValidateCreateData(ctx context.Context, userCred mcclien
 		return input, err
 	}
 	if err := validateDistributedMemberWritePermission(userCred, input); err != nil {
+		return input, err
+	}
+	if err := validatePDRoleCreateInput(input); err != nil {
 		return input, err
 	}
 
@@ -409,6 +430,9 @@ func (man *SLLMManager) ListItemFilter(ctx context.Context, q *sqlchemy.SQuery, 
 	if input.DistRole != "" {
 		q = q.Equals("dist_role", input.DistRole)
 	}
+	if input.PDRole != "" {
+		q = q.Equals("pd_role", input.PDRole)
+	}
 	if input.DistGroup != nil {
 		q = q.Equals("dist_group", *input.DistGroup)
 	}
@@ -460,6 +484,7 @@ func (man *SLLMManager) FetchCustomizeColumns(
 		res[idx].DistMasterAddr = llm.DistMasterAddr
 		res[idx].DistMasterPort = llm.DistMasterPort
 		res[idx].DistDPRPCPort = llm.DistDPRPCPort
+		res[idx].PDRole = llm.PDRole
 	}
 
 	// fetch volume

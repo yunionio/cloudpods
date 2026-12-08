@@ -224,8 +224,12 @@ type LLMDeploymentCreateInput struct {
 
 	// Expected number of replicas (SLLM instances)
 	Replicas int `json:"replicas"`
-	// Placement strategy: spread or binpack
+	// Placement strategy: spread or binpack. Used only when PlacementMode is auto.
 	PlacementStrategy string `json:"placement_strategy"`
+	// PlacementMode is auto (default) or manual for standard, distributed, and PD.
+	PlacementMode string `json:"placement_mode,omitempty"`
+	// ManualUnits pins hosts for a non-PD deployment. PD pins live on role units.
+	ManualUnits *ManualUnits `json:"manual_units,omitempty"`
 	// Allow CPU offloading for partial GPU models
 	CpuOffloading *bool `json:"cpu_offloading"`
 	// Allow distributed inference across multiple hosts
@@ -268,6 +272,10 @@ type LLMDeploymentCreateInput struct {
 	AutoRegisterAiproxy *bool `json:"auto_register_aiproxy"`
 	// AiproxyModelPrefix is deprecated and no longer affects client model alias.
 	AiproxyModelPrefix string `json:"aiproxy_model_prefix"`
+
+	// PDConfig enables prefill/decode disaggregation. When enabled, Replicas is
+	// treated as a 0/1 service switch and role counts come from PDConfig.
+	PDConfig *PDDisaggregationConfig `json:"pd_config,omitempty"`
 }
 
 // LLMDeploymentUpdateInput is the input for updating an existing LLMModel.
@@ -276,6 +284,8 @@ type LLMDeploymentUpdateInput struct {
 
 	Replicas                 *int                       `json:"replicas,omitempty"`
 	PlacementStrategy        *string                    `json:"placement_strategy,omitempty"`
+	PlacementMode            *string                    `json:"placement_mode,omitempty"`
+	ManualUnits              *ManualUnits               `json:"manual_units,omitempty"`
 	CpuOffloading            *bool                      `json:"cpu_offloading,omitempty"`
 	DistributedInference     *bool                      `json:"distributed_inference,omitempty"`
 	Nnodes                   *int                       `json:"nnodes,omitempty"`
@@ -291,6 +301,7 @@ type LLMDeploymentUpdateInput struct {
 	AccessPolicy             *string                    `json:"access_policy,omitempty"`
 	AutoRegisterAiproxy      *bool                      `json:"auto_register_aiproxy,omitempty"`
 	AiproxyModelPrefix       *string                    `json:"aiproxy_model_prefix,omitempty"`
+	PDConfig                 *PDDisaggregationConfig    `json:"pd_config,omitempty"`
 }
 
 type LLMDeploymentRestartInput struct {
@@ -340,25 +351,27 @@ type LLMDeploymentListInput struct {
 type LLMDeploymentDetails struct {
 	apis.VirtualResourceDetails
 
-	Source               string   `json:"source"`
-	HuggingfaceRepoId    string   `json:"huggingface_repo_id"`
-	HuggingfaceFilename  string   `json:"huggingface_filename"`
-	ModelScopeModelId    string   `json:"model_scope_model_id"`
-	ModelScopeFilePath   string   `json:"model_scope_file_path"`
-	LocalPath            string   `json:"local_path"`
-	PreferHosts          []string `json:"prefer_hosts,omitempty"`
-	Categories           []string `json:"categories,omitempty"`
-	Backend              string   `json:"backend"`
-	BackendVersion       string   `json:"backend_version"`
-	Replicas             int      `json:"replicas"`
-	ReadyReplicas        int      `json:"ready_replicas"`
-	PlacementStrategy    string   `json:"placement_strategy"`
-	CpuOffloading        *bool    `json:"cpu_offloading,omitempty"`
-	DistributedInference *bool    `json:"distributed_inference,omitempty"`
-	Nnodes               int      `json:"nnodes"`
-	ParallelMode         string   `json:"parallel_mode"`
-	PipelineParallelSize int      `json:"pipeline_parallel_size"`
-	GpuMemoryUtilization *float64 `json:"gpu_memory_utilization,omitempty"`
+	Source               string      `json:"source"`
+	HuggingfaceRepoId    string      `json:"huggingface_repo_id"`
+	HuggingfaceFilename  string      `json:"huggingface_filename"`
+	ModelScopeModelId    string      `json:"model_scope_model_id"`
+	ModelScopeFilePath   string      `json:"model_scope_file_path"`
+	LocalPath            string      `json:"local_path"`
+	PreferHosts          []string    `json:"prefer_hosts,omitempty"`
+	Categories           []string    `json:"categories,omitempty"`
+	Backend              string      `json:"backend"`
+	BackendVersion       string      `json:"backend_version"`
+	Replicas             int         `json:"replicas"`
+	ReadyReplicas        int         `json:"ready_replicas"`
+	PlacementStrategy    string      `json:"placement_strategy"`
+	PlacementMode        string      `json:"placement_mode"`
+	ManualUnits          []PDUnitPin `json:"manual_units,omitempty"`
+	CpuOffloading        *bool       `json:"cpu_offloading,omitempty"`
+	DistributedInference *bool       `json:"distributed_inference,omitempty"`
+	Nnodes               int         `json:"nnodes"`
+	ParallelMode         string      `json:"parallel_mode"`
+	PipelineParallelSize int         `json:"pipeline_parallel_size"`
+	GpuMemoryUtilization *float64    `json:"gpu_memory_utilization,omitempty"`
 
 	// Derived parallel layout of the deployment. Empty for single-host
 	// deployments where pipeline parallelism is not pinned.
@@ -388,6 +401,9 @@ type LLMDeploymentDetails struct {
 	AiproxyModelPrefix  string `json:"aiproxy_model_prefix"`
 	AiproxyRoutingId    string `json:"aiproxy_routing_id"`
 	AiproxySyncStatus   string `json:"aiproxy_sync_status"`
+
+	PDConfig           *PDDisaggregationConfig `json:"pd_config,omitempty"`
+	PDMembershipStatus string                  `json:"pd_membership_status,omitempty"`
 }
 
 // LLMDistMemberInfo describes one pod (leader or follower) of a multi-host

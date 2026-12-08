@@ -34,6 +34,10 @@ func BuildLLMMetricsTarget(llm *SLLM, sku *SLLMSku) *api.LLMMetricsTarget {
 	if llm == nil || sku == nil {
 		return nil
 	}
+	// PD router is not an inference engine; skip host metrics scrape.
+	if llm.IsPDRouter() {
+		return nil
+	}
 	backend := strings.ToLower(strings.TrimSpace(sku.LLMType))
 	switch backend {
 	case string(api.LLM_CONTAINER_VLLM), string(api.LLM_CONTAINER_SGLANG), string(api.LLM_CONTAINER_OLLAMA):
@@ -41,12 +45,16 @@ func BuildLLMMetricsTarget(llm *SLLM, sku *SLLMSku) *api.LLMMetricsTarget {
 		return nil
 	}
 
+	role := llm.DistRole
+	if llm.PDRole != "" {
+		role = llm.PDRole
+	}
 	target := &api.LLMMetricsTarget{
 		LLMId:        llm.Id,
 		LLMName:      llm.Name,
 		DeploymentId: llm.LLMDeploymentId,
 		Backend:      backend,
-		Role:         llm.DistRole,
+		Role:         role,
 		DistGroup:    llm.DistGroup,
 		DistRank:     llm.DistRank,
 		MetricsPath:  api.DefaultLLMMetricsPath,
