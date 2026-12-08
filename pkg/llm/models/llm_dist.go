@@ -27,9 +27,13 @@ func (llm *SLLM) IsDistributedMember() bool {
 }
 
 // ShouldRegisterAiproxy is true for single-pod replicas and distributed leaders.
+// Prefill/decode PD engines never register; only the PD router does.
 func (llm *SLLM) ShouldRegisterAiproxy() bool {
 	if llm == nil {
 		return false
+	}
+	if llm.IsPDMember() {
+		return llm.IsPDRouter()
 	}
 	return !llm.IsDistFollower()
 }
@@ -58,6 +62,7 @@ type distReplicaMemberRow struct {
 	CmpId           string
 	LLMIp           string
 	LLMDeploymentId string
+	PDRole          string
 }
 
 func (r distReplicaMemberRow) isFollower() bool {

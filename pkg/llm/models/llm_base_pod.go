@@ -143,6 +143,7 @@ func buildLegacyIsolatedDeviceConfigs(devices api.Devices, vramClaimMb int) ([]*
 
 func isolatedDeviceConfigFromDevice(dev *api.Device, memMb int) *computeapi.IsolatedDeviceConfig {
 	return &computeapi.IsolatedDeviceConfig{
+		Id:            dev.Id,
 		DevType:       dev.DevType,
 		SharingMode:   dev.SharingMode,
 		Vendor:        dev.Vendor,

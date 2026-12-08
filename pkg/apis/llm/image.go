@@ -11,11 +11,13 @@ import (
 
 // LLM image capability markers (orthogonal to llm_type).
 const (
-	LLM_IMAGE_CAPABILITY_OMNI = "omni"
+	LLM_IMAGE_CAPABILITY_OMNI        = "omni"
+	LLM_IMAGE_CAPABILITY_VLLM_ROUTER = "vllm-router"
 )
 
 var LLM_IMAGE_CAPABILITIES = sets.NewString(
 	LLM_IMAGE_CAPABILITY_OMNI,
+	LLM_IMAGE_CAPABILITY_VLLM_ROUTER,
 )
 
 // NormalizeLLMImageCapabilities lowercases, trims and deduplicates capabilities.
