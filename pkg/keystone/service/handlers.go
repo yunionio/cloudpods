@@ -34,6 +34,9 @@ const (
 
 func InitHandlers(app *appsrv.Application, isSlave bool) {
 	db.InitAllManagers()
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
 
 	// add version handler with API_VERSION prefix
 	app.AddDefaultHandler("GET", API_VERSION+"/version", appsrv.VersionHandler, "version")

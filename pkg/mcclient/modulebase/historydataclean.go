@@ -40,3 +40,26 @@ func HistoryDataClean(s *mcclient.ClientSession, serviceType string, day *int) (
 	}
 	return jsonutils.Parse(body)
 }
+
+// HistoryDataCleanBody POSTs the given body verbatim to the service's
+// /history-data-clean endpoint. The endpoint is registered without a version
+// prefix on every database-connected service, so the request must not carry a
+// version segment (unlike versioned resource APIs). Used by the apigateway
+// module dispatch (e.g. POST /api/v1/compute-history-data-clean).
+func HistoryDataCleanBody(s *mcclient.ClientSession, serviceType string, body jsonutils.JSONObject) (jsonutils.JSONObject, error) {
+	man := &BaseManager{serviceType: serviceType}
+	input := body
+	if input == nil {
+		input = jsonutils.NewDict()
+	}
+	resp, err := man.rawRequest(s, "POST", "/history-data-clean", nil, strings.NewReader(input.String()))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return jsonutils.Parse(bodyBytes)
+}
