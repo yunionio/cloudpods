@@ -348,7 +348,7 @@ func SharableManagerFilterByOwner(ctx context.Context, manager IStandaloneModelM
 			// system view
 			if userCred != nil {
 				result := policy.PolicyManager.Allow(scope, userCred, consts.GetServiceType(), manager.KeywordPlural(), policy.PolicyActionList)
-				log.Debugf("policy result: %s", jsonutils.Marshal(result))
+				// log.Debugf("policy result: %s", jsonutils.Marshal(result))
 				if !result.DomainTags.IsEmpty() && (resScope == rbacscope.ScopeDomain || resScope == rbacscope.ScopeProject) && scope == rbacscope.ScopeSystem {
 					subq := manager.Query("id")
 					policyTagFilters := tagutils.STagFilters{}
