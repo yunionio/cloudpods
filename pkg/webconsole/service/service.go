@@ -87,6 +87,11 @@ func start() {
 	// api handler
 	root.PathPrefix(ApiPathPrefix).Handler(app)
 
+	if !baseOpts.IsSlaveNode {
+		// history-data-clean 仅 master 节点注册，挂到根路径供 climc 直接访问
+		root.Path("/history-data-clean").Handler(app)
+	}
+
 	srv := server.NewConnectionServer()
 	// websocket command text console handler
 	root.Handle(ConnectPathPrefix, srv)

@@ -27,6 +27,9 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 	db.InitAllManagers()
 	db.RegistUserCredCacheUpdater()
 	db.AddScopeResourceCountHandler("", app)
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
 
 	app_common.ExportOptionsHandler(app, &options.Options)
 
