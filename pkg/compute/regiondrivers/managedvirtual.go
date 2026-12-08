@@ -246,7 +246,12 @@ func (self *SManagedVirtualizationRegionDriver) RequestStartLoadbalancer(ctx con
 		if err != nil {
 			return nil, err
 		}
-		return nil, iLoadbalancer.Start()
+		err = iLoadbalancer.Start()
+		// NLB and some other LBs have no start API; create already leaves them running.
+		if errors.Cause(err) == cloudprovider.ErrNotSupported || errors.Cause(err) == cloudprovider.ErrNotImplemented {
+			return nil, nil
+		}
+		return nil, err
 	})
 	return nil
 }
@@ -473,7 +478,6 @@ func (self *SManagedVirtualizationRegionDriver) RequestCreateLoadbalancerBackend
 			Name:      lbbg.Name,
 			GroupType: lbbg.Type,
 			Scheduler: lbbg.Scheduler,
-			Backends:  []cloudprovider.SLoadbalancerBackend{},
 		}
 		if hc, err := lbbg.GetHealthCheck(); err == nil {
 			group.HealthCheckId = hc.ExternalId
@@ -482,15 +486,9 @@ func (self *SManagedVirtualizationRegionDriver) RequestCreateLoadbalancerBackend
 		if err != nil {
 			return nil, errors.Wrapf(err, "GetBackends")
 		}
-		for i := range backends {
-			group.Backends = append(group.Backends, cloudprovider.SLoadbalancerBackend{
-				Weight:      backends[i].Weight,
-				Port:        backends[i].Port,
-				Name:        backends[i].Name,
-				BackendType: backends[i].BackendType,
-				BackendRole: backends[i].BackendRole,
-				Address:     backends[i].Address,
-			})
+		group.Backends, err = lbbg.GetBackendsParams()
+		if err != nil {
+			return nil, errors.Wrapf(err, "GetBackendsParams")
 		}
 		iLbbg, err := iLb.CreateILoadBalancerBackendGroup(group)
 		if err != nil {
@@ -581,17 +579,25 @@ func (self *SManagedVirtualizationRegionDriver) RequestCreateLoadbalancerBackend
 			return nil, err
 		}
 		opts := &cloudprovider.SLoadbalancerBackend{
-			Name:    lbb.Name,
-			Weight:  lbb.Weight,
-			Port:    lbb.Port,
-			Address: lbb.Address,
+			Name:        lbb.Name,
+			Weight:      lbb.Weight,
+			Port:        lbb.Port,
+			Address:     lbb.Address,
+			BackendType: lbb.BackendType,
+			BackendRole: lbb.BackendRole,
 		}
-		if lbb.BackendType == api.LB_BACKEND_GUEST {
+		switch lbb.BackendType {
+		case api.LB_BACKEND_GUEST:
 			guest := lbb.GetGuest()
 			if guest == nil {
 				return nil, fmt.Errorf("failed to find guest for lbb %s", lbb.Name)
 			}
 			opts.ExternalId = guest.ExternalId
+		case api.LB_BACKEND_IP, api.LB_BACKEND_ADDRESS:
+			if len(opts.Address) == 0 {
+				return nil, fmt.Errorf("empty address for lbb %s", lbb.Name)
+			}
+			opts.ExternalId = opts.Address
 		}
 		iLoadbalancerBackend, err := iLoadbalancerBackendGroup.AddBackendServer(opts)
 		if err != nil {
@@ -631,13 +637,16 @@ func (self *SManagedVirtualizationRegionDriver) RequestDeleteLoadbalancerBackend
 			return nil, err
 		}
 		opts := &cloudprovider.SLoadbalancerBackend{
-			Weight:     lbb.Weight,
-			Port:       lbb.Port,
-			Name:       lbb.Name,
-			Address:    lbb.Address,
-			ExternalId: lbb.ExternalId,
+			Weight:      lbb.Weight,
+			Port:        lbb.Port,
+			Name:        lbb.Name,
+			Address:     lbb.Address,
+			ExternalId:  lbb.ExternalId,
+			BackendType: lbb.BackendType,
+			BackendRole: lbb.BackendRole,
 		}
-		if lbb.BackendType == api.LB_BACKEND_GUEST {
+		switch lbb.BackendType {
+		case api.LB_BACKEND_GUEST:
 			guest := lbb.GetGuest()
 			if guest == nil {
 				log.Warningf("failed to find guest for lbb %s", lbb.Name)
@@ -651,6 +660,10 @@ func (self *SManagedVirtualizationRegionDriver) RequestDeleteLoadbalancerBackend
 				return nil, err
 			}
 			opts.ExternalId = guest.ExternalId
+		case api.LB_BACKEND_IP, api.LB_BACKEND_ADDRESS:
+			if len(opts.Address) > 0 {
+				opts.ExternalId = opts.Address
+			}
 		}
 		return nil, iLoadbalancerBackendGroup.RemoveBackendServer(opts)
 	})

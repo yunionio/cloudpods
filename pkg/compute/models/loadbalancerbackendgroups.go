@@ -24,6 +24,7 @@ import (
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/pkg/gotypes"
 	"yunion.io/x/pkg/util/compare"
+	"yunion.io/x/pkg/util/netutils"
 	"yunion.io/x/pkg/util/rbacscope"
 	"yunion.io/x/pkg/utils"
 	"yunion.io/x/sqlchemy"
@@ -287,7 +288,19 @@ func (man *SLoadbalancerBackendGroupManager) ValidateCreateData(ctx context.Cont
 			input.Backends[i].ExternalId = host.ExternalId
 			input.Backends[i].Address = host.AccessIp
 			backendRegion, _ = host.GetRegion()
+		case api.LB_BACKEND_IP:
+			_, err := netutils.NewIPV4Addr(input.Backends[i].Id)
+			if err != nil {
+				return nil, err
+			}
+			input.Backends[i].Address = input.Backends[i].Id
+			input.Backends[i].ExternalId = input.Backends[i].Address
+			input.Backends[i].Name = input.Backends[i].Address
 		case api.LB_BACKEND_ADDRESS:
+			if len(input.Backends[i].Address) == 0 {
+				return nil, httperrors.NewMissingParameterError("address")
+			}
+			input.Backends[i].ExternalId = input.Backends[i].Address
 		default:
 			return nil, httperrors.NewInputParameterError("unexpected backend type %s", input.Backends[i].BackendType)
 		}
@@ -610,6 +623,10 @@ func (lbbg *SLoadbalancerBackendGroup) GetBackendsParams() ([]cloudprovider.SLoa
 		guest := b.GetGuest()
 		if guest != nil {
 			externalId = guest.GetExternalId()
+		}
+
+		if len(externalId) == 0 && (b.BackendType == api.LB_BACKEND_IP || b.BackendType == api.LB_BACKEND_ADDRESS) {
+			externalId = b.Address
 		}
 
 		ret[i] = cloudprovider.SLoadbalancerBackend{
