@@ -15,6 +15,7 @@
 package predicates
 
 import (
+	"strings"
 	"testing"
 
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
@@ -351,4 +352,135 @@ func TestIsolatedDeviceShortageMessage(t *testing.T) {
 
 func boolPtr(v bool) *bool {
 	return &v
+}
+
+func TestForeignOccupiedExcludedFromFreeSet(t *testing.T) {
+	busy := &core.IsolatedDeviceDesc{
+		ID:              "busy",
+		DevType:         computeapi.GPU_TYPE,
+		SharingMode:     computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
+		Model:           "A100",
+		Addr:            "01:00.0",
+		MemorySize:      81920,
+		VirtualNum:      1,
+		ForeignOccupied: true,
+		ForeignProcesses: []computeapi.IsolatedDeviceForeignProcess{
+			{Pid: 1234, Name: "python", MemoryMb: 4096},
+		},
+	}
+	free := &core.IsolatedDeviceDesc{
+		ID:          "free",
+		DevType:     computeapi.GPU_TYPE,
+		SharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
+		MemorySize:  81920,
+		VirtualNum:  1,
+	}
+	if !busy.IsUsedUp() {
+		t.Fatal("foreign occupied GPU should be used up")
+	}
+	if free.IsUsedUp() {
+		t.Fatal("idle GPU should stay available")
+	}
+	note := isolatedDeviceUnavailableNote([]*core.IsolatedDeviceDesc{busy, free}, func(d *core.IsolatedDeviceDesc) bool {
+		return d.DevType == computeapi.GPU_TYPE
+	}, computeapi.DEVICE_SHARING_MODE_EXCLUSIVE, 0)
+	want := `, unavailable: addr "01:00.0" model "A100" foreign occupied by python(pid=1234, 4096MiB)`
+	if note != want {
+		t.Fatalf("note = %q want %q", note, want)
+	}
+}
+
+func TestIsolatedDeviceUnavailableNotePerDevice(t *testing.T) {
+	matchGPU := func(d *core.IsolatedDeviceDesc) bool {
+		return d.DevType == computeapi.GPU_TYPE
+	}
+	devs := []*core.IsolatedDeviceDesc{
+		{
+			ID:              "gpu-a",
+			DevType:         computeapi.GPU_TYPE,
+			SharingMode:     computeapi.DEVICE_SHARING_MODE_UNLIMITED,
+			Model:           "GeForce RTX 5060 Ti",
+			Addr:            "01:00.0",
+			DevicePath:      "GPU-aaa",
+			MemorySize:      16311,
+			VirtualNum:      1,
+			ForeignOccupied: true,
+			ForeignProcesses: []computeapi.IsolatedDeviceForeignProcess{
+				{Pid: 3495729, Name: "VLLM::EngineCore", MemoryMb: 13458},
+			},
+		},
+		{
+			ID:              "gpu-b",
+			DevType:         computeapi.GPU_TYPE,
+			SharingMode:     computeapi.DEVICE_SHARING_MODE_UNLIMITED,
+			Model:           "GeForce RTX 5060 Ti",
+			Addr:            "06:00.0",
+			DevicePath:      "GPU-bbb",
+			MemorySize:      16311,
+			VirtualNum:      1,
+			ForeignOccupied: true,
+			ForeignProcesses: []computeapi.IsolatedDeviceForeignProcess{
+				{Pid: 3739442, Name: "VLLM::EngineCore", MemoryMb: 13458},
+			},
+		},
+		{
+			ID:                  "gpu-c",
+			DevType:             computeapi.GPU_TYPE,
+			SharingMode:         computeapi.DEVICE_SHARING_MODE_UNLIMITED,
+			Model:               "GeForce RTX 5060 Ti",
+			Addr:                "07:00.0",
+			GuestID:             "guest-1",
+			MemorySize:          16311,
+			VirtualNum:          1,
+			VirtualNumAllocated: 1,
+		},
+		{
+			ID:                  "gpu-d",
+			DevType:             computeapi.GPU_TYPE,
+			SharingMode:         computeapi.DEVICE_SHARING_MODE_HAMI,
+			Model:               "A100",
+			Addr:                "08:00.0",
+			MemorySize:          81920,
+			MemorySizeAllocated: 80000,
+			VirtualNum:          1,
+		},
+	}
+	note := isolatedDeviceUnavailableNote(devs, matchGPU, computeapi.DEVICE_SHARING_MODE_UNLIMITED, 0)
+	wantParts := []string{
+		`addr "01:00.0" device_path "GPU-aaa" model "GeForce RTX 5060 Ti" foreign occupied by VLLM::EngineCore(pid=3495729, 13458MiB)`,
+		`addr "06:00.0" device_path "GPU-bbb" model "GeForce RTX 5060 Ti" foreign occupied by VLLM::EngineCore(pid=3739442, 13458MiB)`,
+		`addr "07:00.0" model "GeForce RTX 5060 Ti" used by guest "guest-1"`,
+	}
+	if !strings.HasPrefix(note, ", unavailable: ") {
+		t.Fatalf("note prefix = %q", note)
+	}
+	for _, part := range wantParts {
+		if !strings.Contains(note, part) {
+			t.Fatalf("missing %q in %q", part, note)
+		}
+	}
+	if strings.Contains(note, `addr "08:00.0"`) {
+		t.Fatalf("HAMI free-memory card should not be listed without minMem: %q", note)
+	}
+
+	hamiNote := isolatedDeviceUnavailableNote(devs[3:], matchGPU, computeapi.DEVICE_SHARING_MODE_HAMI, 5815)
+	wantHAMI := `, unavailable: addr "08:00.0" model "A100" free memory 1920 MiB < required 5815 MiB`
+	if hamiNote != wantHAMI {
+		t.Fatalf("hami note = %q want %q", hamiNote, wantHAMI)
+	}
+
+	small := &core.IsolatedDeviceDesc{
+		ID:          "gpu-small",
+		DevType:     computeapi.GPU_TYPE,
+		SharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
+		Model:       "T4",
+		Addr:        "09:00.0",
+		MemorySize:  4096,
+		VirtualNum:  1,
+	}
+	exclNote := isolatedDeviceUnavailableNote([]*core.IsolatedDeviceDesc{small}, matchGPU, computeapi.DEVICE_SHARING_MODE_EXCLUSIVE, 8192)
+	wantExcl := `, unavailable: addr "09:00.0" model "T4" memory_size 4096 MiB < required 8192 MiB`
+	if exclNote != wantExcl {
+		t.Fatalf("excl note = %q want %q", exclNote, wantExcl)
+	}
 }
