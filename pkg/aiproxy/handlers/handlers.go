@@ -43,6 +43,9 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 	taskman.AddTaskHandler("", app, isSlave)
 
 	db.AddScopeResourceCountHandler("", app)
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
 
 	app.AddHandler2("POST", openaiCompatAPIPrefix+"/chat/completions", chatCompletionsHandler, nil, "aiproxy_openai_v1_chat_completions", nil).
 		SetProcessTimeout(openaiLongProcessTimeout)

@@ -63,6 +63,10 @@ const (
 func initHandlers(app *appsrv.Application, isSlave bool) {
 	app_common.ExportOptionsHandler(app, &o.Options)
 
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
+
 	app.AddHandler("GET", ApiPathPrefix+"sftp/<session-id>/list", server.AuthenticateSftp(server.HandleSftpList))
 	app.AddHandler("GET", ApiPathPrefix+"sftp/<session-id>/download", server.AuthenticateSftp(server.HandleSftpDownload))
 	app.AddHandler("GET", ApiPathPrefix+"container/<container-id>/list", server.AuthenticateSftp(server.HandleContainerList))
