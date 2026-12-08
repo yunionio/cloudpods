@@ -390,6 +390,9 @@ func handleLLMRouterAgentRoute(ctx context.Context, w http.ResponseWriter, r *ht
 func InitHandlers(app *appsrv.Application, isSlave bool) {
 	db.InitAllManagers()
 	db.RegistUserCredCacheUpdater()
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
 
 	app_common.ExportOptionsHandler(app, &options.Options)
 
