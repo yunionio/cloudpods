@@ -55,6 +55,8 @@ const (
 )
 
 func initHandlers(app *appsrv.Application) {
+	db.AddHistoryDataCleanHandler("", app)
+
 	app.AddHandler("POST", ApiPathPrefix+"k8s/<podName>/shell", auth.Authenticate(handleK8sShell))
 	app.AddHandler("POST", ApiPathPrefix+"climc/shell", auth.Authenticate(handleClimcShell))
 	app.AddHandler("POST", ApiPathPrefix+"k8s/<podName>/log", auth.Authenticate(handleK8sLog))

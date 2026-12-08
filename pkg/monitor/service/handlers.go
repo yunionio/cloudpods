@@ -35,6 +35,7 @@ import (
 
 func InitHandlers(app *appsrv.Application) {
 	db.InitAllManagers()
+	db.AddHistoryDataCleanHandler("", app)
 
 	db.RegisterModelManager(db.TenantCacheManager)
 	db.RegisterModelManager(db.UserCacheManager)

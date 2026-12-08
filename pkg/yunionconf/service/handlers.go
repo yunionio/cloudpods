@@ -37,6 +37,7 @@ func InitHandlers(app *appsrv.Application) {
 
 	db.AddScopeResourceCountHandler("", app)
 	addBugReportHandler("", app)
+	db.AddHistoryDataCleanHandler("", app)
 
 	for _, manager := range []db.IModelManager{
 		db.UserCacheManager,

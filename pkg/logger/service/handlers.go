@@ -25,6 +25,7 @@ import (
 
 func initHandlers(app *appsrv.Application) {
 	db.InitAllManagers()
+	db.AddHistoryDataCleanHandler("", app)
 
 	models.InitActionLog()
 	models.InitBaremetalEvent()

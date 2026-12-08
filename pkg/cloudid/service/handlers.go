@@ -39,6 +39,7 @@ import (
 
 func InitHandlers(app *appsrv.Application) {
 	db.InitAllManagers()
+	db.AddHistoryDataCleanHandler("", app)
 
 	taskman.AddTaskHandler("v1", app)
 	db.AddScopeResourceCountHandler("", app)
