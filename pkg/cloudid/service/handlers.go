@@ -41,6 +41,9 @@ import (
 
 func InitHandlers(app *appsrv.Application, isSlave bool) {
 	db.InitAllManagers()
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
 
 	app_common.ExportOptionsHandler(app, &options.Options)
 
