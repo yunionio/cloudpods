@@ -15,7 +15,7 @@
 package gpudb
 
 var theadVendorInfo = SGPUVendorInfo{
-	Vendor:           "THEAD",
+	Vendor:           VendorTHead,
 	VendorId:         "1ded",
 	Country:          "CN",
 	ManageTool:       "ppu-smi",

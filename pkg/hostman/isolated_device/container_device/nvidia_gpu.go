@@ -33,6 +33,8 @@ import (
 
 func init() {
 	isolated_device.RegisterContainerDeviceManager(newNvidiaGPUManager())
+	isolated_device.RegisterForeignProcessProbe(nvidiaForeignProbe{})
+	isolated_device.RegisterAcceleratorRuntimeProbe(nvidiaRuntimeProbe{})
 }
 
 type nvidiaGPUManager struct{}
@@ -204,6 +206,7 @@ func getNvidiaGPUs(sharingMode string, manager isolated_device.IContainerDeviceM
 			gpuIndex:    indexInt,
 			deviceMinor: driverInfo.DeviceMinor,
 		}
+		gpuDev.EnableForeignTracking(api.GPU_RUNTIME_VENDOR_NVIDIA)
 		gpuDev.SetModelName(gpuName)
 		devs = append(devs, gpuDev)
 	}

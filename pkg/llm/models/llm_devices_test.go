@@ -55,7 +55,7 @@ func TestHasHygonDevices(t *testing.T) {
 	normalizedHygonSku := &SLLMSku{
 		SLLMSkuBase: SLLMSkuBase{
 			Devices: &api.Devices{
-				{DevType: computeapi.GPU_TYPE, Vendor: "HYGON", Model: "BW"},
+				{DevType: computeapi.GPU_TYPE, Vendor: computeapi.GPU_VENDOR_HYGON, Model: "BW"},
 			},
 		},
 	}
@@ -101,7 +101,7 @@ func TestHasIluvatarDevices(t *testing.T) {
 	normalizedSku := &SLLMSku{
 		SLLMSkuBase: SLLMSkuBase{
 			Devices: &api.Devices{
-				{DevType: computeapi.GPU_TYPE, Vendor: "ILUVATAR", Model: "BI-V150S"},
+				{DevType: computeapi.GPU_TYPE, Vendor: computeapi.GPU_VENDOR_ILUVATAR, Model: "BI-V150S"},
 			},
 		},
 	}
@@ -147,7 +147,7 @@ func TestHasTHeadDevices(t *testing.T) {
 	normalizedSku := &SLLMSku{
 		SLLMSkuBase: SLLMSkuBase{
 			Devices: &api.Devices{
-				{DevType: computeapi.GPU_TYPE, Vendor: "THEAD", Model: "PPU-ZW810E"},
+				{DevType: computeapi.GPU_TYPE, Vendor: computeapi.GPU_VENDOR_THEAD, Model: "PPU-ZW810E"},
 			},
 		},
 	}
@@ -193,7 +193,7 @@ func TestHasKunlunxinDevices(t *testing.T) {
 	normalizedSku := &SLLMSku{
 		SLLMSkuBase: SLLMSkuBase{
 			Devices: &api.Devices{
-				{DevType: computeapi.GPU_TYPE, Vendor: "KUNLUNXIN", Model: "P800 OAM"},
+				{DevType: computeapi.GPU_TYPE, Vendor: computeapi.GPU_VENDOR_KUNLUNXIN, Model: "P800 OAM"},
 			},
 		},
 	}
@@ -250,7 +250,7 @@ func TestHasMthreadsDevices(t *testing.T) {
 	normalizedSku := &SLLMSku{
 		SLLMSkuBase: SLLMSkuBase{
 			Devices: &api.Devices{
-				{DevType: computeapi.GPU_TYPE, Vendor: "MTHREADS", Model: "MTT S5000"},
+				{DevType: computeapi.GPU_TYPE, Vendor: computeapi.GPU_VENDOR_MTHREADS, Model: "MTT S5000"},
 			},
 		},
 	}

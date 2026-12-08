@@ -1,6 +1,7 @@
 package models
 
 import (
+	"strings"
 	"testing"
 
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
@@ -32,126 +33,126 @@ func TestNormalizeLLMSkuDeviceLegacyTypes(t *testing.T) {
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_NVIDIA_GPU_SHARE},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_UNLIMITED,
-			wantVendor:      "NVIDIA",
+			wantVendor:      computeapi.GPU_VENDOR_NVIDIA,
 		},
 		{
 			name:            "NVIDIA_MPS",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_NVIDIA_MPS},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_MPS,
-			wantVendor:      "NVIDIA",
+			wantVendor:      computeapi.GPU_VENDOR_NVIDIA,
 		},
 		{
 			name:            "NVIDIA_GPU",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_NVIDIA_GPU},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
-			wantVendor:      "NVIDIA",
+			wantVendor:      computeapi.GPU_VENDOR_NVIDIA,
 		},
 		{
 			name:            "NVIDIA_HAMI",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_NVIDIA_HAMI},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
-			wantVendor:      "NVIDIA",
+			wantVendor:      computeapi.GPU_VENDOR_NVIDIA,
 		},
 		{
 			name:            "HYGON_DCU",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_HYGON_DCU},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
-			wantVendor:      "HYGON",
+			wantVendor:      computeapi.GPU_VENDOR_HYGON,
 		},
 		{
 			name:            "HYGON_DCU_HAMI",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_HYGON_DCU_HAMI},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
-			wantVendor:      "HYGON",
+			wantVendor:      computeapi.GPU_VENDOR_HYGON,
 		},
 		{
 			name:            "ASCEND_NPU",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_ASCEND_NPU},
 			wantDevType:     computeapi.NPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
-			wantVendor:      "ASCEND",
+			wantVendor:      computeapi.GPU_VENDOR_ASCEND,
 		},
 		{
 			name:            "ASCEND_NPU_HAMI",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_ASCEND_NPU_HAMI},
 			wantDevType:     computeapi.NPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
-			wantVendor:      "ASCEND",
+			wantVendor:      computeapi.GPU_VENDOR_ASCEND,
 		},
 		{
 			name:            "ILUVATAR_GPU",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_ILUVATAR_GPU},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
-			wantVendor:      "ILUVATAR",
+			wantVendor:      computeapi.GPU_VENDOR_ILUVATAR,
 		},
 		{
 			name:            "THEAD_PPU",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_THEAD_PPU},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
-			wantVendor:      "THEAD",
+			wantVendor:      computeapi.GPU_VENDOR_THEAD,
 		},
 		{
 			name:            "KUNLUNXIN_XPU",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_KUNLUNXIN_XPU},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
-			wantVendor:      "KUNLUNXIN",
+			wantVendor:      computeapi.GPU_VENDOR_KUNLUNXIN,
 		},
 		{
 			name:            "MTHREADS_GPU",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_MTHREADS_GPU},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
-			wantVendor:      "MTHREADS",
+			wantVendor:      computeapi.GPU_VENDOR_MTHREADS,
 		},
 		{
 			name:            "MTHREADS_GPU_HAMI",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_MTHREADS_GPU_HAMI},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
-			wantVendor:      "MTHREADS",
+			wantVendor:      computeapi.GPU_VENDOR_MTHREADS,
 		},
 		{
 			name:            "ILUVATAR vendor preserved and canonicalized",
-			in:              api.Device{DevType: computeapi.GPU_TYPE, Vendor: "iluvatar", Model: "BI-V150S"},
+			in:              api.Device{DevType: computeapi.GPU_TYPE, Vendor: strings.ToLower(computeapi.GPU_VENDOR_ILUVATAR), Model: "BI-V150S"},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
-			wantVendor:      "ILUVATAR",
+			wantVendor:      computeapi.GPU_VENDOR_ILUVATAR,
 		},
 		{
 			name:            "ASCEND vendor empty DevType defaults to NPU",
-			in:              api.Device{Vendor: "ASCEND", Model: "910B2"},
+			in:              api.Device{Vendor: computeapi.GPU_VENDOR_ASCEND, Model: "910B2"},
 			wantDevType:     computeapi.NPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
-			wantVendor:      "ASCEND",
+			wantVendor:      computeapi.GPU_VENDOR_ASCEND,
 		},
 		{
 			name:            "ASCEND vendor corrects stored GPU to NPU",
-			in:              api.Device{DevType: computeapi.GPU_TYPE, Vendor: "ascend", Model: "910B2"},
+			in:              api.Device{DevType: computeapi.GPU_TYPE, Vendor: strings.ToLower(computeapi.GPU_VENDOR_ASCEND), Model: "910B2"},
 			wantDevType:     computeapi.NPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
-			wantVendor:      "ASCEND",
+			wantVendor:      computeapi.GPU_VENDOR_ASCEND,
 		},
 		{
 			name:            "explicit sharing_mode preserved",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_NVIDIA_GPU_SHARE, SharingMode: computeapi.DEVICE_SHARING_MODE_MPS},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_MPS,
-			wantVendor:      "NVIDIA",
+			wantVendor:      computeapi.GPU_VENDOR_NVIDIA,
 		},
 		{
 			name:            "explicit vendor preserved and canonicalized",
-			in:              api.Device{DevType: computeapi.GPU_TYPE, Vendor: "hygon", Model: "BW"},
+			in:              api.Device{DevType: computeapi.GPU_TYPE, Vendor: strings.ToLower(computeapi.GPU_VENDOR_HYGON), Model: "BW"},
 			wantDevType:     computeapi.GPU_TYPE,
 			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
-			wantVendor:      "HYGON",
+			wantVendor:      computeapi.GPU_VENDOR_HYGON,
 		},
 	}
 	for _, tc := range cases {
@@ -392,8 +393,8 @@ func TestLLMPodIsolatedDeviceConfigFromSKU(t *testing.T) {
 	if out[1].DevType != computeapi.GPU_TYPE || out[1].SharingMode != computeapi.DEVICE_SHARING_MODE_UNLIMITED {
 		t.Fatalf("device1 = %#v", out[1])
 	}
-	if out[1].Vendor != "NVIDIA" {
-		t.Fatalf("device1 Vendor = %q, want NVIDIA", out[1].Vendor)
+	if out[1].Vendor != computeapi.GPU_VENDOR_NVIDIA {
+		t.Fatalf("device1 Vendor = %q, want %s", out[1].Vendor, computeapi.GPU_VENDOR_NVIDIA)
 	}
 	if out[0].MemoryRequest != perDev || out[1].MemoryRequest != perDev {
 		t.Fatalf("MemoryRequest = %d,%d want %d", out[0].MemoryRequest, out[1].MemoryRequest, perDev)
@@ -437,13 +438,13 @@ func TestBuildIsolatedDeviceMemoryParamsVendor(t *testing.T) {
 		DevType:     computeapi.GPU_TYPE,
 		SharingMode: computeapi.DEVICE_SHARING_MODE_EXCLUSIVE,
 		Model:       "BW",
-		Vendor:      "HYGON",
+		Vendor:      computeapi.GPU_VENDOR_HYGON,
 	})
 	vendors, err := params.GetArray("vendor")
 	if err != nil || len(vendors) != 1 {
 		t.Fatalf("vendor = %v err=%v", params, err)
 	}
-	if s, _ := vendors[0].GetString(); s != "HYGON" {
+	if s, _ := vendors[0].GetString(); s != computeapi.GPU_VENDOR_HYGON {
 		t.Fatalf("vendor = %q", s)
 	}
 }
