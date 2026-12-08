@@ -158,6 +158,24 @@ func TestReservePlanGPUsAccumulatesPerHost(t *testing.T) {
 	}
 }
 
+func TestReleasePlanGPUsClearsAfterInventoryOwnsThem(t *testing.T) {
+	reserved := map[string]int{}
+	plan := &scheduler.ReplicaPlan{Members: []scheduler.ReplicaMemberPlan{
+		{HostId: "h1", Devices: make(api.Devices, 4)},
+	}}
+	ReservePlanGPUs(reserved, plan)
+	ReleasePlanGPUs(reserved, plan)
+	if len(reserved) != 0 {
+		t.Fatalf("reserved = %+v, want empty after release", reserved)
+	}
+
+	reserved = map[string]int{"h1": 6}
+	ReleasePlanGPUs(reserved, plan)
+	if reserved["h1"] != 2 {
+		t.Fatalf("reserved[h1] = %d, want 2", reserved["h1"])
+	}
+}
+
 func TestBuildDistGroupInfosSortsMembersAndReportsHosts(t *testing.T) {
 	rows := []distReplicaMemberRow{
 		{Id: "f1", Name: "dep-0-f1", Status: api.LLM_STATUS_RUNNING, DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 1, DistNnodes: 2, DistGroup: 0, CmpId: "srv-f", LLMIp: "10.0.0.2"},

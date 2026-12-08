@@ -113,11 +113,38 @@ func (task *LLMDeploymentCreateTask) createSkuAndReconcileWithMountedModel(
 }
 
 func (task *LLMDeploymentCreateTask) reconcileAndComplete(ctx context.Context, model *models.SLLMDeployment, body jsonutils.JSONObject) {
+	if model.IsPDEnabled() {
+		model.SetStatus(ctx, task.UserCred, api.LLM_DEPLOYMENT_STATUS_DEPLOYING, "creating PD group")
+		task.SetStage("OnPDGroupComplete", nil)
+		params := jsonutils.NewDict()
+		pdTask, err := taskman.TaskManager.NewTask(ctx, "LLMPDGroupCreateTask", model, task.UserCred, params, task.GetTaskId(), "", nil)
+		if err != nil {
+			task.taskFailedGeneric(ctx, model, errors.Wrap(err, "NewTask LLMPDGroupCreateTask"))
+			return
+		}
+		if err := pdTask.ScheduleRun(nil); err != nil {
+			task.taskFailedGeneric(ctx, model, errors.Wrap(err, "schedule LLMPDGroupCreateTask"))
+		}
+		return
+	}
+
 	err := reconcileReplicas(ctx, task.UserCred, model, task.GetParams())
 	if err != nil {
 		task.taskFailedGeneric(ctx, model, err)
 		return
 	}
+	task.finishAfterInstancesCreated(ctx, model)
+}
+
+func (task *LLMDeploymentCreateTask) OnPDGroupComplete(ctx context.Context, model *models.SLLMDeployment, body jsonutils.JSONObject) {
+	task.finishAfterInstancesCreated(ctx, model)
+}
+
+func (task *LLMDeploymentCreateTask) OnPDGroupCompleteFailed(ctx context.Context, model *models.SLLMDeployment, body jsonutils.JSONObject) {
+	task.taskFailedGeneric(ctx, model, fmt.Errorf("PD group create failed: %s", body))
+}
+
+func (task *LLMDeploymentCreateTask) finishAfterInstancesCreated(ctx context.Context, model *models.SLLMDeployment) {
 	// Move into the running-state state machine. SyncReadyReplicas picks the
 	// concrete status (deploying / partial / ready) based on how many instances
 	// are already running. As each SLLM reaches running, its SetStatus override
@@ -274,6 +301,11 @@ func assignDeploymentAutoCreatedSku(model *models.SLLMDeployment, skuId string) 
 // reconcileReplicas ensures the number of logical replicas matches deploy.Replicas.
 // A logical replica is either one single-pod SLLM or one distributed group.
 func reconcileReplicas(ctx context.Context, userCred mcclient.TokenCredential, deploy *models.SLLMDeployment, params jsonutils.JSONObject) error {
+	if deploy.IsPDEnabled() {
+		// PD replicas is a 0/1 switch handled by LLMDeploymentSyncReplicasTask.
+		// Ordinary replica-count reconcile does not apply.
+		return nil
+	}
 	desired := deploy.Replicas
 	if desired < 0 {
 		desired = 0
@@ -517,6 +549,9 @@ func scaleUp(ctx context.Context, userCred mcclient.TokenCredential, deployment 
 	for i := 0; i < count; i++ {
 		group := nextIndex + i
 		plan, planErr := models.PlanDeploymentReplicaWithReserved(ctx, userCred, deployment, llmSku, reserved)
+		if deployment.IsManualPlacement() && !deployment.IsPDEnabled() {
+			plan, planErr = models.ManualDeploymentReplicaPlan(deployment, llmSku, group)
+		}
 		if planErr != nil {
 			lastErr = planErr
 			log.Errorf("reconcile: plan replica group %d failed: %s", group, planErr)

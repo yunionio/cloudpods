@@ -331,6 +331,10 @@ func (v *vllm) GetEffectiveSpec(llm *models.SLLM, sku *models.SLLMSku) interface
 
 func (v *vllm) ValidateLLMCreateData(ctx context.Context, userCred mcclient.TokenCredential, sku *models.SLLMSku, input *api.LLMCreateInput) (*api.LLMCreateInput, error) {
 	llmType := string(api.LLM_CONTAINER_VLLM)
+	// PD router is CPU-only and has no GPU or model mount. Its image may differ from the SKU.
+	if input != nil && input.PDRole == api.LLM_PD_ROLE_ROUTER {
+		return input, nil
+	}
 	if err := models.ValidateRequireDevices(llmType, input.Devices, nil, sku); err != nil {
 		return input, err
 	}
@@ -460,6 +464,10 @@ func (v *vllm) ValidateLLMUpdateSpec(ctx context.Context, userCred mcclient.Toke
 }
 
 func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *models.SLLMImage, sku *models.SLLMSku, props []string, devices []computeapi.SIsolatedDevice, diskId string) (*computeapi.PodContainerCreateInput, error) {
+	if llm != nil && llm.IsPDRouter() {
+		return v.getPDRouterContainerSpec(ctx, llm, image, sku)
+	}
+
 	var postOverlays []*commonapi.ContainerVolumeMountDiskPostOverlay
 	if llm != nil {
 		var err error
@@ -476,6 +484,21 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	if sku != nil {
 		backendParameters = sku.BackendParameters
 	}
+	if llm != nil && llm.IsPDEngine() {
+		if cfg := deploymentPDConfig(llm); cfg != nil {
+			switch llm.PDRole {
+			case api.LLM_PD_ROLE_PREFILL:
+				if len(cfg.Prefill.BackendParameters) > 0 {
+					backendParameters = append([]string(nil), cfg.Prefill.BackendParameters...)
+				}
+			case api.LLM_PD_ROLE_DECODE:
+				if len(cfg.Decode.BackendParameters) > 0 {
+					backendParameters = append([]string(nil), cfg.Decode.BackendParameters...)
+				}
+			}
+		}
+		backendParameters = filterBackendParametersForPD(backendParameters)
+	}
 	// Embedding/reranker models need a pooling runner. Inject the category-derived
 	// default in front so an explicit SKU/user parameter overrides it.
 	backendParameters = prependDefaultServingArgs(
@@ -483,9 +506,23 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	)
 	// The deployment-level pipeline pin overrides SKU backend parameters; it
 	// must land before the topology/command split so both the topology
-	// derivation and the single-node command see it.
-	if pp := deploymentPinnedPipelineParallel(llm); pp > 0 {
-		backendParameters = injectPipelineParallelParameter(backendParameters, "pipeline-parallel-size", pp)
+	// derivation and the single-node command see it. PD roles use their own pp.
+	if llm == nil || !llm.IsPDEngine() {
+		if pp := deploymentPinnedPipelineParallel(llm); pp > 0 {
+			backendParameters = injectPipelineParallelParameter(backendParameters, "pipeline-parallel-size", pp)
+		}
+	}
+	if llm != nil && llm.IsPDEngine() {
+		if cfg := deploymentPDConfig(llm); cfg != nil {
+			spec := cfg.Role(llm.PDRole)
+			pp := spec.PP
+			if pp < 2 && spec.Nnodes >= 2 {
+				pp = spec.Nnodes
+			}
+			if pp >= 2 {
+				backendParameters = injectPipelineParallelParameter(backendParameters, "pipeline-parallel-size", pp)
+			}
+		}
 	}
 	// Derive the topology from the user's raw parameters; the filtered copy is
 	// only used to build the final command. Otherwise a planner-managed flag
@@ -528,12 +565,29 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	}
 	startScript := buildVLLMEntrypointScript(modelPath, tensorParallelSize, backendParameters, effSpec, hygon, distFlags, omitGlobalTP)
 	needsDPEnv := distShape == scheduler.ShapeDPOnly || distShape == scheduler.ShapeNested
+	pdInjection, hasPD, err := buildPDEngineInjection(llm)
+	if err != nil {
+		return nil, errors.Wrap(err, "build pd engine injection")
+	}
+	if hasPD && len(pdInjection.Args) > 0 {
+		// Append --kv-transfer-config after the serve command body.
+		extra := make([]string, 0, len(pdInjection.Args))
+		for _, a := range pdInjection.Args {
+			extra = append(extra, shellQuoteSingle(a))
+		}
+		startScript = startScript + " " + strings.Join(extra, " ")
+	}
 	if llm != nil && llm.IsDistributedMember() {
 		prefix := distributedStartScriptPrefix()
 		if needsDPEnv {
 			prefix = prefix + "\n" + vllmDPEnvScriptPrefix(llm)
 		}
+		if hasPD {
+			prefix = prefix + "\n" + pdEnvScriptPrefix()
+		}
 		startScript = prefix + "\n" + startScript
+	} else if hasPD {
+		startScript = pdStartScriptPrefix() + "\n" + startScript
 	}
 	envs := []*commonapi.ContainerKeyValue{
 		{
@@ -548,6 +602,9 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	envs = appendDistributedEnv(envs, llm)
 	if needsDPEnv {
 		envs = appendVLLMDPEnv(envs, llm)
+	}
+	if hasPD {
+		envs = appendPDEngineEnv(envs, pdInjection, llm)
 	}
 	spec := computeapi.ContainerSpec{
 		ContainerSpec: commonapi.ContainerSpec{
@@ -622,6 +679,33 @@ func (v *vllm) GetContainerSpecs(ctx context.Context, llm *models.SLLM, image *m
 		return nil, err
 	}
 	return []*computeapi.PodContainerCreateInput{ctr}, nil
+}
+
+func (v *vllm) getPDRouterContainerSpec(ctx context.Context, llm *models.SLLM, image *models.SLLMImage, sku *models.SLLMSku) (*computeapi.PodContainerCreateInput, error) {
+	startScript, err := buildPDRouterStartScript(llm)
+	if err != nil {
+		return nil, errors.Wrap(err, "build pd router start script")
+	}
+	envs := []*commonapi.ContainerKeyValue{
+		{Key: "HUGGING_FACE_HUB_CACHE", Value: api.LLM_VLLM_CACHE_DIR},
+		{Key: "HF_ENDPOINT", Value: api.LLM_VLLM_HF_ENDPOINT},
+	}
+	spec := computeapi.ContainerSpec{
+		ContainerSpec: commonapi.ContainerSpec{
+			Command:       []string{"/bin/sh", "-c"},
+			Args:          []string{startScript},
+			EnableLxcfs:   true,
+			AlwaysRestart: true,
+			Envs:          envs,
+		},
+	}
+	if image != nil {
+		image.ApplyToContainerSpec(&spec.ContainerSpec)
+	}
+	// /health is served by vllm-router before any worker is registered. /v1/models
+	// stays empty until membership reconcile, so it cannot be the startup probe.
+	spec.StartupProbe = newLLMHTTPStartupProbe(api.LLM_VLLM_DEFAULT_PORT, "/health")
+	return &computeapi.PodContainerCreateInput{ContainerSpec: spec}, nil
 }
 
 func (v *vllm) GetLLMAccessUrlInfo(ctx context.Context, userCred mcclient.TokenCredential, llm *models.SLLM, input *models.LLMAccessInfoInput) (*api.LLMAccessUrlInfo, error) {
