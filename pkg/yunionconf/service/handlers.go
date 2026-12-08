@@ -39,6 +39,9 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 
 	db.AddScopeResourceCountHandler("", app)
 	addBugReportHandler("", app, isSlave)
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
 
 	app_common.ExportOptionsHandler(app, &options.Options)
 

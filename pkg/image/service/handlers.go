@@ -40,6 +40,9 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 	db.RegistUserCredCacheUpdater()
 
 	db.AddScopeResourceCountHandler(API_VERSION, app)
+	if !isSlave {
+		db.AddHistoryDataCleanHandler("", app)
+	}
 
 	quotas.AddQuotaHandler(&models.QuotaManager.SQuotaBaseManager, API_VERSION, app, isSlave)
 	usages.AddUsageHandler(API_VERSION, app)
