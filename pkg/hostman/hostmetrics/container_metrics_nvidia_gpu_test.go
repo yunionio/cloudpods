@@ -16,7 +16,16 @@ package hostmetrics
 
 import (
 	"testing"
+
+	"yunion.io/x/onecloud/pkg/hostman/guestman"
+	"yunion.io/x/onecloud/pkg/hostman/isolated_device"
 )
+
+func TestPodCgroupParentMatchesForeignOccupancy(t *testing.T) {
+	if guestman.PodCgroupParent() != "/"+isolated_device.PodCgroupName {
+		t.Fatalf("PodCgroupParent %q != /%s", guestman.PodCgroupParent(), isolated_device.PodCgroupName)
+	}
+}
 
 func TestBuildNvidiaGpuAssignedQuotasHamiUsesMemoryLimit(t *testing.T) {
 	got := buildNvidiaGpuAssignedQuotas(

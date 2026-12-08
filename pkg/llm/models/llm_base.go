@@ -466,7 +466,7 @@ func HasHygonDevices(llm *SLLM, sku *SLLMSku) bool {
 		return false
 	}
 	for _, d := range *devs {
-		if strings.EqualFold(d.Vendor, "HYGON") {
+		if strings.EqualFold(d.Vendor, computeapi.GPU_VENDOR_HYGON) {
 			return true
 		}
 		switch d.DevType {
@@ -484,7 +484,7 @@ func HasIluvatarDevices(llm *SLLM, sku *SLLMSku) bool {
 		return false
 	}
 	for _, d := range *devs {
-		if strings.EqualFold(d.Vendor, "ILUVATAR") {
+		if strings.EqualFold(d.Vendor, computeapi.GPU_VENDOR_ILUVATAR) {
 			return true
 		}
 		if d.DevType == computeapi.CONTAINER_DEV_ILUVATAR_GPU {
@@ -501,7 +501,7 @@ func HasTHeadDevices(llm *SLLM, sku *SLLMSku) bool {
 		return false
 	}
 	for _, d := range *devs {
-		if strings.EqualFold(d.Vendor, "THEAD") {
+		if strings.EqualFold(d.Vendor, computeapi.GPU_VENDOR_THEAD) {
 			return true
 		}
 		if d.DevType == computeapi.CONTAINER_DEV_THEAD_PPU {
@@ -518,7 +518,7 @@ func HasMthreadsDevices(llm *SLLM, sku *SLLMSku) bool {
 		return false
 	}
 	for _, d := range *devs {
-		if strings.EqualFold(d.Vendor, "MTHREADS") {
+		if strings.EqualFold(d.Vendor, computeapi.GPU_VENDOR_MTHREADS) {
 			return true
 		}
 		if d.DevType == computeapi.CONTAINER_DEV_MTHREADS_GPU || d.DevType == computeapi.CONTAINER_DEV_MTHREADS_GPU_HAMI {
@@ -535,7 +535,7 @@ func HasKunlunxinDevices(llm *SLLM, sku *SLLMSku) bool {
 		return false
 	}
 	for _, d := range *devs {
-		if strings.EqualFold(d.Vendor, "KUNLUNXIN") {
+		if strings.EqualFold(d.Vendor, computeapi.GPU_VENDOR_KUNLUNXIN) {
 			return true
 		}
 		if d.DevType == computeapi.CONTAINER_DEV_KUNLUNXIN_XPU {

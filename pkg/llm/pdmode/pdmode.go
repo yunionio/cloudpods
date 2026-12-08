@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 )
 
@@ -56,7 +57,7 @@ var modes = map[string]Mode{
 	api.LLM_PD_MODE_VLLM_NIXL: {
 		Name:             api.LLM_PD_MODE_VLLM_NIXL,
 		Engine:           api.LLM_MODEL_BACKEND_VLLM,
-		Vendor:           "nvidia",
+		Vendor:           computeapi.GPU_RUNTIME_VENDOR_NVIDIA,
 		KVLeaseSeconds:   60,
 		MinEngineVersion: "0.27.1",
 		Prefill: Role{

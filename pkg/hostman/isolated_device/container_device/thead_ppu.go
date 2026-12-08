@@ -202,20 +202,20 @@ func getTHeadPPUs(manager isolated_device.IContainerDeviceManager) ([]isolated_d
 	smiPath := tHeadPpuSmiPath()
 	if !hygonPathExists(smiPath) {
 		log.Infof("t-head ppu probe skipped: ppu-smi not found at %s", smiPath)
-		return nil, nil
+		return nil, errors.Errorf("ppu-smi not found at %s", smiPath)
 	}
 
 	parsed := []*parsedTHeadPPU{}
-	queryOut, err := runPpuSmi("--query-ppu=index,name,uuid,pci.bus_id,memory.total", "--format=csv,noheader,nounits")
-	if err != nil {
-		log.Warningf("ppu-smi --query-ppu failed: %v", err)
+	queryOut, queryErr := runPpuSmi("--query-ppu=index,name,uuid,pci.bus_id,memory.total", "--format=csv,noheader,nounits")
+	if queryErr != nil {
+		log.Warningf("ppu-smi --query-ppu failed: %v", queryErr)
 	} else {
 		parsed = parsePpuSmiQueryCSV(queryOut)
 	}
 
-	listOut, err := runPpuSmi("-L")
-	if err != nil {
-		log.Warningf("ppu-smi -L failed: %v", err)
+	listOut, listErr := runPpuSmi("-L")
+	if listErr != nil {
+		log.Warningf("ppu-smi -L failed: %v", listErr)
 	} else {
 		parsed = mergeTHeadPpuProbe(parsed, parsePpuSmiList(listOut))
 		if len(parsed) == 0 {
@@ -223,6 +223,9 @@ func getTHeadPPUs(manager isolated_device.IContainerDeviceManager) ([]isolated_d
 				parsed = append(parsed, &parsedTHeadPPU{Index: idx, UUID: uuid})
 			}
 		}
+	}
+	if queryErr != nil && listErr != nil {
+		return nil, errors.Wrap(queryErr, "ppu-smi")
 	}
 
 	if len(parsed) == 0 {
