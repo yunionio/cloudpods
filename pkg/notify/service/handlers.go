@@ -29,6 +29,7 @@ const (
 
 func InitHandlers(app *appsrv.Application) {
 	db.InitAllManagers()
+	db.AddHistoryDataCleanHandler("", app)
 
 	models.InitEventLog()
 	models.InitEmailQueue()
