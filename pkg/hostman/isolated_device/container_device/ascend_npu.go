@@ -51,7 +51,7 @@ func extractPartitionNumber(device string) (int, error) {
 	return num, nil
 }
 
-func (m *ascendNPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *ascendNPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	npus := []string{}
 	for _, dev := range devs {
 		if dev.IsolatedDevice == nil {

@@ -2469,7 +2469,7 @@ func (s *sPodGuestInstance) getIsolatedDeviceExtraConfig(spec *hostapi.Container
 	}
 	for _, devMan := range restDevTypeOrder {
 		devs := restDevsByType[devMan]
-		envs, mounts := devMan.GetContainerExtraConfigures(devs)
+		envs, mounts := devMan.GetContainerExtraConfigures(devs, s.HomeDir())
 		if len(envs) > 0 {
 			ctrCfg.Envs = append(ctrCfg.Envs, envs...)
 		}

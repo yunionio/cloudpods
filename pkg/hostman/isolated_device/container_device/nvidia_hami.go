@@ -16,15 +16,20 @@ package container_device
 
 import (
 	"fmt"
+	"os"
+	"path"
 	"strings"
 
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+
+	"yunion.io/x/log"
 
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 	hostapi "yunion.io/x/onecloud/pkg/apis/host"
 	"yunion.io/x/onecloud/pkg/hostman/hostinfo"
 	"yunion.io/x/onecloud/pkg/hostman/isolated_device"
 	"yunion.io/x/onecloud/pkg/hostman/options"
+	fileutils "yunion.io/x/onecloud/pkg/util/fileutils2"
 )
 
 func init() {
@@ -54,7 +59,7 @@ func (m *nvidiaHAMIManager) ProbeDevices() ([]isolated_device.IDevice, error) {
 	return probeNvidiaGpus(computeapi.DEVICE_SHARING_MODE_HAMI, m)
 }
 
-func (m *nvidiaHAMIManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *nvidiaHAMIManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	gpuIds := []string{}
 	memoryLimit := ""
 	smLimit := ""
@@ -79,6 +84,15 @@ func (m *nvidiaHAMIManager) GetContainerExtraConfigures(devs []*hostapi.Containe
 	if len(gpuIds) == 0 {
 		return nil, nil
 	}
+	//envOv
+	envOverride := fmt.Sprintf("CUDA_DEVICE_MEMORY_LIMIT=%s\nCUDA_DEVICE_SM_LIMIT=%s\nHAMI_LIMITS_FORMAT=1\n", memoryLimit, smLimit)
+	usageFile := path.Join(homeDir, "usage.cache")
+	if !fileutils.Exists(usageFile) {
+		if _, err := os.Create(usageFile); err != nil {
+			log.Errorf("create usage cache file %s error: %s", usageFile, err)
+		}
+	}
+
 	retEnvs := []*runtimeapi.KeyValue{}
 	if len(gpuIds) > 0 {
 		retEnvs = append(retEnvs, []*runtimeapi.KeyValue{
@@ -92,7 +106,7 @@ func (m *nvidiaHAMIManager) GetContainerExtraConfigures(devs []*hostapi.Containe
 			},
 			{
 				Key:   "LD_PRELOAD",
-				Value: options.HostOptions.HAMICoreLibvgpuPath,
+				Value: "/usr/local/vgpu/libvgpu.so",
 			},
 			{
 				Key:   "CUDA_DEVICE_MEMORY_LIMIT",
@@ -106,11 +120,40 @@ func (m *nvidiaHAMIManager) GetContainerExtraConfigures(devs []*hostapi.Containe
 			})
 		}
 	}
-	return retEnvs, []*runtimeapi.Mount{
+
+	retMonts := []*runtimeapi.Mount{
 		{
-			ContainerPath: options.HostOptions.HAMICoreLibvgpuPath,
+			ContainerPath: "/usr/local/vgpu/libvgpu.so",
 			HostPath:      options.HostOptions.HAMICoreLibvgpuPath,
 			Readonly:      true,
 		},
+		{
+			ContainerPath: "/etc/ld.so.preload",
+			HostPath:      options.HostOptions.HAMICoreLibvgpuPreloadPath,
+		},
 	}
+	if fileutils.Exists(usageFile) {
+		envOverride += "CUDA_DEVICE_MEMORY_SHARED_CACHE=/usr/local/vgpu/usage.cache\n"
+
+		retEnvs = append(retEnvs, &runtimeapi.KeyValue{
+			Key:   "CUDA_DEVICE_MEMORY_SHARED_CACHE",
+			Value: "/usr/local/vgpu/usage.cache",
+		})
+		retMonts = append(retMonts, &runtimeapi.Mount{
+			ContainerPath: "/usr/local/vgpu/usage.cache",
+			HostPath:      usageFile,
+		})
+	}
+	envOverrideFile := path.Join(homeDir, "overrideEnv")
+	if err := fileutils.FilePutContents(envOverrideFile, envOverride, false); err != nil {
+		log.Errorf("failed write %s to %s: %s", envOverride, envOverrideFile, err)
+	} else {
+		retMonts = append(retMonts, &runtimeapi.Mount{
+			ContainerPath: "/overrideEnv",
+			HostPath:      envOverrideFile,
+			Readonly:      true,
+		})
+	}
+
+	return retEnvs, retMonts
 }
