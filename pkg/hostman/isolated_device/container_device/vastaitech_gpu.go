@@ -197,7 +197,7 @@ func (v *vastaitechGPUManager) ProbeDevices() ([]isolated_device.IDevice, error)
 	return nil, nil
 }
 
-func (v *vastaitechGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (v *vastaitechGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	return nil, nil
 }
 

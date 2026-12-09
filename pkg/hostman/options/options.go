@@ -281,8 +281,9 @@ type SHostOptions struct {
 	CudaMPSLogDirectory  string `help:"cuda mps log dir" default:"/tmp/nvidia-mps/log"`
 	CudaMPSReplicas      int    `help:"cuda mps replicas" default:"10"`
 
-	EnableCudaHAMI      bool   `help:"enable cuda hami" default:"true"`
-	HAMICoreLibvgpuPath string `help:"hami core libvgpu.so path" default:"/opt/cloud/hami/libvgpu.so"`
+	EnableCudaHAMI             bool   `help:"enable cuda hami" default:"true"`
+	HAMICoreLibvgpuPath        string `help:"hami core libvgpu.so path" default:"/opt/cloud/hami/libvgpu.so"`
+	HAMICoreLibvgpuPreloadPath string `help:"hami libvgpu preload path" default:"/opt/cloud/hami/ld.so.preload.nvidia"`
 
 	SkipCheckKernelMods []string `help:"skip check kernel modules"`
 
@@ -290,6 +291,7 @@ type SHostOptions struct {
 	EnableContainerAscendNPUHami bool   `help:"enable container npu hami" default:"true"`
 	AscendNpuHamiShmPath         string `help:"ascend npu hami shm path" default:"/opt/cloud/hami-shared-region"`
 	AscendNpuHamiLibvnpuPath     string `help:"ascend npu hami libvnpu.so path" default:"/opt/cloud/hami/libvnpu.so"`
+	AscendNpuHamiPreloadPath     string `help:"hami libvgpu preload path" default:"/opt/cloud/hami/ld.so.preload.ascend"`
 
 	EnableContainerHygonDCU     bool   `help:"enable container hygon dcu" default:"true"`
 	EnableContainerHygonDCUHami bool   `help:"enable container hygon dcu hami" default:"false"`

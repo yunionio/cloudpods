@@ -83,7 +83,7 @@ func (m *cphAMDGPUManager) NewContainerDevices(input *hostapi.ContainerCreateInp
 	return []*runtimeapi.Device{cDev}, nil, nil
 }
 
-func (m *cphAMDGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *cphAMDGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	return nil, nil
 }
 
