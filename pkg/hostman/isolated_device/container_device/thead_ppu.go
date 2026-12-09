@@ -76,7 +76,7 @@ func (m *tHeadPPUManager) NewContainerDevices(input *hostapi.ContainerCreateInpu
 	return ctrDevs, tHeadPpuCommonDevices(), nil
 }
 
-func (m *tHeadPPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *tHeadPPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	indices := collectTHeadPpuVisibleIndices(devs)
 	return buildTHeadPpuExtraConfigures(indices, tHeadPpuSdkHome(), hygonPathExists)
 }

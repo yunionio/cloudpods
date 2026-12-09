@@ -76,7 +76,7 @@ func (m *nvidiaMPSManager) getSHMPath() string {
 	return shmPath
 }
 
-func (m *nvidiaMPSManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *nvidiaMPSManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	gpuIds := []string{}
 	for _, dev := range devs {
 		if dev.IsolatedDevice == nil {

@@ -76,7 +76,7 @@ func (m *kunlunxinXPUManager) NewContainerDevices(input *hostapi.ContainerCreate
 	return ctrDevs, kunlunxinXpuCommonDevices(), nil
 }
 
-func (m *kunlunxinXPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *kunlunxinXPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	indices := collectKunlunxinXpuVisibleIndices(devs)
 	return buildKunlunxinXpuExtraConfigures(
 		indices,

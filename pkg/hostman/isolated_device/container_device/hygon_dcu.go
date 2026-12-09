@@ -99,7 +99,7 @@ func (dev *hygonDCU) GetContainerDeviceManager() isolated_device.IContainerDevic
 	return dev.manager
 }
 
-func (m *hygonDCUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *hygonDCUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	indices := []string{}
 	for _, dev := range devs {
 		if dev.IsolatedDevice == nil {

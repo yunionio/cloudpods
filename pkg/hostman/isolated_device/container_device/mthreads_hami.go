@@ -68,7 +68,7 @@ func (m *mthreadsGPUHamiManager) NewContainerDevices(input *hostapi.ContainerCre
 	return newMthreadsContainerDevices(dev)
 }
 
-func (m *mthreadsGPUHamiManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *mthreadsGPUHamiManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	indices := make([]string, 0)
 	memoryLimit := 0
 	smLimit := 0

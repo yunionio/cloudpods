@@ -57,7 +57,7 @@ func (m *mthreadsGPUManager) NewContainerDevices(input *hostapi.ContainerCreateI
 	return newMthreadsContainerDevices(dev)
 }
 
-func (m *mthreadsGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *mthreadsGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	return buildMthreadsExtraConfigures(collectMthreadsVisibleIndices(devs))
 }
 
