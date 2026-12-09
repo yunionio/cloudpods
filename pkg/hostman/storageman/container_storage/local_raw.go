@@ -79,7 +79,7 @@ func (m *localLoopDiskManager) ProbeDevices() ([]isolated_device.IDevice, error)
 	return nil, nil
 }
 
-func (m *localLoopDiskManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *localLoopDiskManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	return nil, nil
 }
 
