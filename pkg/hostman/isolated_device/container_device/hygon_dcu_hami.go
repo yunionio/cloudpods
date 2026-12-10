@@ -91,7 +91,7 @@ func isHygonVDcuRequest(devs []*hostapi.ContainerDevice, fullMemMiB int) bool {
 	return memLimit < fullMemMiB
 }
 
-func (m *hygonDCUHamiManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *hygonDCUHamiManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	if len(devs) == 0 {
 		return nil, nil
 	}
