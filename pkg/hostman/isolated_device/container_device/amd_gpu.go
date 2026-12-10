@@ -53,7 +53,7 @@ func (m *amdGPUManager) ProbeDevices() ([]isolated_device.IDevice, error) {
 	return getAMDGpus(m, api.DEVICE_SHARING_MODE_EXCLUSIVE)
 }
 
-func (m *amdGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *amdGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	return nil, nil
 	//mounts := []*runtimeapi.Mount{}
 	//if fileutils.Exists("/dev/kfd") {
