@@ -19,6 +19,20 @@ import (
 	"testing"
 )
 
+func TestFormatForeignHolders(t *testing.T) {
+	got := FormatForeignHolders([]IsolatedDeviceForeignProcess{
+		{Pid: 1234, Name: "python", MemoryMb: 4096},
+		{Pid: 88, Name: "train"},
+	})
+	want := "python(pid=1234, 4096MiB), train(pid=88)"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if FormatForeignHolders(nil) != "" {
+		t.Fatal("empty holders should format as empty")
+	}
+}
+
 func TestSIsolatedDevicePCIInfo_GetThroughputPerLane(t *testing.T) {
 	type fields struct {
 		TransferRatePerLane string

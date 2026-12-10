@@ -19,6 +19,7 @@ import (
 
 	"yunion.io/x/pkg/util/sets"
 
+	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 	"yunion.io/x/onecloud/pkg/compute/models"
 )
 
@@ -41,10 +42,10 @@ const (
 	USB_TYPE        = "USB"
 	NIC_TYPE        = "NIC"
 
-	// Hard code vendor const
-	NVIDIA           = "NVIDIA"
+	// Hard code vendor const. Names and PCI ids live in apis/compute.
+	NVIDIA           = computeapi.GPU_VENDOR_NVIDIA
 	AMD              = "AMD"
-	NVIDIA_VENDOR_ID = "10de"
+	NVIDIA_VENDOR_ID = computeapi.NVIDIA_VENDOR_ID
 	AMD_VENDOR_ID    = "1002"
 )
 

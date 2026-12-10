@@ -560,6 +560,18 @@ func (h *BaseHostDesc) GetIsolatedDevices() []*core.IsolatedDeviceDesc {
 	return h.IsolatedDevices
 }
 
+func decodeForeignProcesses(obj jsonutils.JSONObject) []computeapi.IsolatedDeviceForeignProcess {
+	if obj == nil {
+		return nil
+	}
+	ps := make([]computeapi.IsolatedDeviceForeignProcess, 0)
+	if err := obj.Unmarshal(&ps); err != nil {
+		log.Debugf("decode isolated device foreign processes: %s", err)
+		return nil
+	}
+	return ps
+}
+
 func (h *BaseHostDesc) fillIsolatedDevices(b *baseBuilder, host *computemodels.SHost) error {
 	allDevs := b.getIsolatedDevices(host.Id)
 	if len(allDevs) == 0 {
@@ -582,6 +594,8 @@ func (h *BaseHostDesc) fillIsolatedDevices(b *baseBuilder, host *computemodels.S
 			MemorySizeAllocated: devModel.MemoryAllocated,
 			VirtualNum:          devModel.VirtualNum,
 			VirtualNumAllocated: devModel.GuestCount,
+			ForeignOccupied:     devModel.ForeignOccupied,
+			ForeignProcesses:    decodeForeignProcesses(devModel.ForeignProcesses),
 		}
 		devs[index] = dev
 	}

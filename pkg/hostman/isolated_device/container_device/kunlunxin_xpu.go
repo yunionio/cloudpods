@@ -17,7 +17,6 @@ package container_device
 import (
 	"os"
 	"strconv"
-	"strings"
 
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
@@ -142,14 +141,11 @@ func kunlunxinXpuLDLibraryPath() string {
 }
 
 func runXpuSmi(args ...string) (string, error) {
-	smiPath := kunlunxinXpuSmiPath()
-	cmd := procutils.NewRemoteCommandAsFarAsPossible(smiPath, args...)
-	cmd.SetEnv([]string{"LD_LIBRARY_PATH=" + kunlunxinXpuLDLibraryPath()})
-	out, err := cmd.Output()
+	smiPath, err := resolveKunlunxinXpuSmiPath()
 	if err != nil {
-		return string(out), errors.Wrapf(err, "xpu-smi %s", strings.Join(args, " "))
+		return "", err
 	}
-	return string(out), nil
+	return runXpuSmiAt(smiPath, args...)
 }
 
 func lookupKunlunxinPCIDevice(busId, modelName string) *isolated_device.PCIDevice {
@@ -205,16 +201,10 @@ func collectKunlunxinXpuVisibleIndices(devs []*hostapi.ContainerDevice) []string
 }
 
 func getKunlunxinXPUs(manager isolated_device.IContainerDeviceManager) ([]isolated_device.IDevice, error) {
-	smiPath := kunlunxinXpuSmiPath()
-	if !hygonPathExists(smiPath) {
-		log.Infof("kunlunxin xpu probe skipped: xpu-smi not found at %s", smiPath)
-		return nil, nil
-	}
-
 	out, err := runXpuSmi()
 	if err != nil {
 		log.Warningf("xpu-smi failed: %v", err)
-		return nil, nil
+		return nil, err
 	}
 	parsed := parseXpuSmiTable(out)
 	if len(parsed) == 0 {
