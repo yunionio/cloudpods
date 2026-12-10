@@ -244,12 +244,12 @@ func hygonDebugOutputSnippet(output string, maxLines int) string {
 
 func getHygonDCUs(manager isolated_device.IContainerDeviceManager, sharingMode string) ([]isolated_device.IDevice, error) {
 	log.Infof("==== getHygonDCUs start: sharingMode=%s", sharingMode)
-	hySmiPath := options.HostOptions.HygonHySmiPath
+	hySmiPath, err := resolveHygonSmiPath()
 	log.Infof("==== getHygonDCUs config: hySmiPath=%s hyhalPath=%s dtkPath=%s remoteExecutor=%v",
 		hySmiPath, options.HostOptions.HygonHyhalPath, options.HostOptions.HygonDtkPath, hygonUseRemoteFS())
-	if !hygonPathExists(hySmiPath) {
-		log.Infof("==== getHygonDCUs abort: hy-smi not found at %s (remote=%v)", hySmiPath, hygonUseRemoteFS())
-		return nil, nil
+	if err != nil {
+		log.Infof("==== getHygonDCUs abort: %v (remote=%v)", err, hygonUseRemoteFS())
+		return nil, err
 	}
 
 	memOut, err := procutils.NewRemoteCommandAsFarAsPossible(hySmiPath, "--showmeminfo", "vram").Output()

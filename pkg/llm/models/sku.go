@@ -199,25 +199,25 @@ func normalizeLLMSkuDevice(dev *api.Device) {
 	if dev.Vendor == "" {
 		switch origDevType {
 		case computeapi.CONTAINER_DEV_HYGON_DCU, computeapi.CONTAINER_DEV_HYGON_DCU_HAMI:
-			dev.Vendor = "HYGON"
+			dev.Vendor = computeapi.GPU_VENDOR_HYGON
 		case computeapi.CONTAINER_DEV_NVIDIA_GPU, computeapi.CONTAINER_DEV_NVIDIA_MPS,
 			computeapi.CONTAINER_DEV_NVIDIA_GPU_SHARE, computeapi.CONTAINER_DEV_NVIDIA_HAMI:
-			dev.Vendor = "NVIDIA"
+			dev.Vendor = computeapi.GPU_VENDOR_NVIDIA
 		case computeapi.CONTAINER_DEV_ASCEND_NPU, computeapi.CONTAINER_DEV_ASCEND_NPU_HAMI:
-			dev.Vendor = "ASCEND"
+			dev.Vendor = computeapi.GPU_VENDOR_ASCEND
 		case computeapi.CONTAINER_DEV_ILUVATAR_GPU:
-			dev.Vendor = "ILUVATAR"
+			dev.Vendor = computeapi.GPU_VENDOR_ILUVATAR
 		case computeapi.CONTAINER_DEV_THEAD_PPU:
-			dev.Vendor = "THEAD"
+			dev.Vendor = computeapi.GPU_VENDOR_THEAD
 		case computeapi.CONTAINER_DEV_KUNLUNXIN_XPU:
-			dev.Vendor = "KUNLUNXIN"
+			dev.Vendor = computeapi.GPU_VENDOR_KUNLUNXIN
 		case computeapi.CONTAINER_DEV_MTHREADS_GPU, computeapi.CONTAINER_DEV_MTHREADS_GPU_HAMI:
-			dev.Vendor = "MTHREADS"
+			dev.Vendor = computeapi.GPU_VENDOR_MTHREADS
 		}
 	}
 	dev.Vendor = canonicalizeLLMDeviceVendor(dev.Vendor)
 	// Ascend devices are NPUs; correct empty/legacy GPU defaults when vendor is ASCEND.
-	if dev.Vendor == "ASCEND" && (origDevType == "" || origDevType == computeapi.GPU_TYPE) {
+	if dev.Vendor == computeapi.GPU_VENDOR_ASCEND && (origDevType == "" || origDevType == computeapi.GPU_TYPE) {
 		dev.DevType = computeapi.NPU_TYPE
 	}
 }

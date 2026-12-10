@@ -15,7 +15,7 @@
 package gpudb
 
 var nvidiaVendorInfo = SGPUVendorInfo{
-	Vendor:              "NVIDIA",
+	Vendor:              VendorNVIDIA,
 	VendorId:            "10de",
 	Country:             "US",
 	ManageTool:          "nvidia-smi",
