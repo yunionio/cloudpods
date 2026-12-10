@@ -91,6 +91,7 @@ func (s *Service) rewriteTelegrafInfluxBodyIfNeeded(ctx context.Context, r *http
 		if gd.Domain != "" {
 			tags["domain"] = gd.Domain
 		}
+		tags["hypervisor"] = "kvm"
 		if len(tags) == 0 {
 			return nil, false
 		}
@@ -204,27 +205,6 @@ func rewriteInfluxLineTags(line string, resolveTags func(vmId string) (map[strin
 	b.WriteByte(' ')
 	b.WriteString(fields)
 	return b.String(), true, nil
-}
-
-// rewriteInfluxLineTenant rewrites tenant_id tag only. Kept for unit tests.
-func rewriteInfluxLineTenant(line string, resolveTenant func(vmId string) (tenantId string, ok bool)) (string, bool, error) {
-	return rewriteInfluxLineTags(line, func(vmId string) (map[string]string, bool) {
-		tenantId, ok := resolveTenant(vmId)
-		if !ok {
-			return nil, false
-		}
-		return map[string]string{"tenant_id": tenantId}, true
-	})
-}
-
-func rewriteInfluxLineProtocolTenant(body []byte, resolveTenant func(vmId string) (tenantId string, ok bool)) ([]byte, bool, error) {
-	return rewriteInfluxLineProtocolTags(body, func(vmId string) (map[string]string, bool) {
-		tenantId, ok := resolveTenant(vmId)
-		if !ok {
-			return nil, false
-		}
-		return map[string]string{"tenant_id": tenantId}, true
-	})
 }
 
 func splitMeasurementTagsAndFields(line string) (measTags string, fields string, ok bool) {
