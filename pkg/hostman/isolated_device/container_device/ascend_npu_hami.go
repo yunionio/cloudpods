@@ -36,7 +36,7 @@ func (m *ascendNPUHamiManager) GetRegisterType() isolated_device.ContainerDevice
 	return isolated_device.ContainerDeviceTypeAscendNpuHami
 }
 
-func (m *ascendNPUHamiManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *ascendNPUHamiManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	npus := []string{}
 	memoryLimit := ""
 	smLimit := ""
@@ -78,7 +78,7 @@ func (m *ascendNPUHamiManager) GetContainerExtraConfigures(devs []*hostapi.Conta
 		},
 		{
 			Key:   "LD_PRELOAD",
-			Value: options.HostOptions.AscendNpuHamiLibvnpuPath,
+			Value: "/hami-vnpu-core/libvnpu.so",
 		},
 		{
 			Key:   "NPU_MEM_QUOTA",
@@ -102,9 +102,13 @@ func (m *ascendNPUHamiManager) GetContainerExtraConfigures(devs []*hostapi.Conta
 			Readonly:      false,
 		},
 		{
-			ContainerPath: options.HostOptions.AscendNpuHamiLibvnpuPath,
+			ContainerPath: "/hami-vnpu-core/libvnpu.so",
 			HostPath:      options.HostOptions.AscendNpuHamiLibvnpuPath,
 			Readonly:      true,
+		},
+		{
+			ContainerPath: "/etc/ld.so.preload",
+			HostPath:      options.HostOptions.AscendNpuHamiPreloadPath,
 		},
 	}
 }
