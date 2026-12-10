@@ -105,6 +105,11 @@ func (self *GuestStartTask) OnReleasedDevicesFailed(ctx context.Context, guest *
 }
 
 func (self *GuestStartTask) RequestStart(ctx context.Context, guest *models.SGuest) {
+	if guest.PendingDeleted {
+		// guest pending deleted
+		self.OnStartCompleteFailed(ctx, guest, jsonutils.NewString("request guest start but is pending deleted"))
+	}
+
 	self.SetStage("OnStartComplete", nil)
 	host, _ := guest.GetHost()
 	guest.SetStatus(ctx, self.UserCred, api.VM_STARTING, "")
