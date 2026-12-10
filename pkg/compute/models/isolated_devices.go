@@ -182,6 +182,13 @@ type SIsolatedDevice struct {
 	Fp16Tflops float64 `nullable:"true" list:"domain" update:"domain" create:"domain_optional"`
 	// TdpW is the maximum thermal design power in watts.
 	TdpW int `nullable:"true" list:"domain" update:"domain" create:"domain_optional"`
+
+	// ForeignOccupied is set by the host when a compute process outside
+	// Cloudpods pods holds this GPU. Such a device is not schedulable.
+	ForeignOccupied bool `nullable:"true" default:"false" list:"user" update:"domain" create:"domain_optional"`
+	// ForeignProcesses is the occupying compute processes (pid, name, MiB).
+	// Empty when ForeignOccupied is false.
+	ForeignProcesses jsonutils.JSONObject `nullable:"true" list:"user" get:"user" update:"domain" create:"domain_optional"`
 }
 
 func (manager *SIsolatedDeviceManager) GetIVirtualModelManager() db.IVirtualModelManager {
@@ -370,6 +377,16 @@ func (manager *SIsolatedDeviceManager) ListItemFilter(
 	if query.Unused != nil && *query.Unused {
 		q = manager.queryWithoutGuest(q)
 	}
+	if query.ForeignOccupied != nil {
+		if *query.ForeignOccupied {
+			q = q.Filter(sqlchemy.IsTrue(q.Field("foreign_occupied")))
+		} else {
+			q = q.Filter(sqlchemy.OR(
+				sqlchemy.IsNull(q.Field("foreign_occupied")),
+				sqlchemy.IsFalse(q.Field("foreign_occupied")),
+			))
+		}
+	}
 
 	if len(query.DevType) > 0 {
 		q = q.In("dev_type", query.DevType)
@@ -406,6 +423,10 @@ func (manager *SIsolatedDeviceManager) ListItemFilter(
 	if !query.ShowBaremetalIsolatedDevices {
 		sq := HostManager.Query("id").In("host_type", []string{api.HOST_TYPE_HYPERVISOR, api.HOST_TYPE_CONTAINER, api.HOST_TYPE_ZETTAKIT}).SubQuery()
 		q = q.In("host_id", sq)
+	}
+
+	if gpuRuntimeFilterSet(query.DriverVersion, query.RuntimeName, query.RuntimeVersion) && HostGPURuntimeManager != nil {
+		q = q.In("host_id", HostGPURuntimeManager.hostIdQuery(query.DriverVersion, query.RuntimeName, query.RuntimeVersion).SubQuery())
 	}
 
 	if query.GuestId != "" {
@@ -706,7 +727,7 @@ func (manager *SIsolatedDeviceManager) attachSpecificDeviceToGuest(ctx context.C
 		dev.DevType = devConfig.DevType
 	}
 	if !dev.IsEnough(devConfig.MemoryRequest) {
-		return errors.Errorf("Dev %s not enough", dev.Id)
+		return dev.errNotEnough()
 	}
 	return guest.attachIsolatedDevice(ctx, userCred, dev, devConfig.NetworkIndex, devConfig.DiskIndex, &devConfig.MemoryRequest, devConfig.GpuType)
 }
@@ -718,17 +739,17 @@ func (manager *SIsolatedDeviceManager) attachHostDeviceToGuestByDevicePath(ctx c
 	// if dev type is not nic, wire is empty string
 	devs, err := manager.findHostAvailableByDevAttr(devConfig.Model, "device_path", devConfig.DevicePath, host.Id, devConfig.WireId, devConfig.SharingMode)
 	if err != nil || len(devs) == 0 {
-		return fmt.Errorf("Can't found model %s device_path %s on host %s", devConfig.Model, devConfig.DevicePath, host.Id)
+		return manager.withForeignHold(fmt.Sprintf("Can't found model %s device_path %s on host %s", devConfig.Model, devConfig.DevicePath, host.Id), host.Id, devConfig.Model, devConfig.SharingMode, devConfig.DevicePath)
 	}
 	devs = filterDevicesBySharingMode(devs, devConfig.SharingMode)
 	if len(devs) == 0 {
-		return fmt.Errorf("Can't found model %s device_path %s sharing_mode %s on host %s",
-			devConfig.Model, devConfig.DevicePath, devConfig.SharingMode, host.Id)
+		return manager.withForeignHold(fmt.Sprintf("Can't found model %s device_path %s sharing_mode %s on host %s",
+			devConfig.Model, devConfig.DevicePath, devConfig.SharingMode, host.Id), host.Id, devConfig.Model, devConfig.SharingMode, devConfig.DevicePath)
 	}
 	devs = filterDevicesByMemoryMb(devs, devConfig.MemoryMb)
 	if len(devs) == 0 {
-		return fmt.Errorf("device_path %s on host %s does not satisfy memory_mb=%d",
-			devConfig.DevicePath, host.Id, devConfig.MemoryMb)
+		return manager.withForeignHold(fmt.Sprintf("device_path %s on host %s does not satisfy memory_mb=%d",
+			devConfig.DevicePath, host.Id, devConfig.MemoryMb), host.Id, devConfig.Model, devConfig.SharingMode, devConfig.DevicePath)
 	}
 
 	var selectedDev SIsolatedDevice
@@ -746,7 +767,7 @@ func (manager *SIsolatedDeviceManager) attachHostDeviceToGuestByDevicePath(ctx c
 		selectedDev = devs[0]
 	}
 	if !selectedDev.IsEnough(devConfig.MemoryRequest) {
-		return errors.Errorf("Dev %s not enough", selectedDev.Id)
+		return selectedDev.errNotEnough()
 	}
 	return guest.attachIsolatedDevice(ctx, userCred, &selectedDev, devConfig.NetworkIndex, devConfig.DiskIndex, &devConfig.MemoryRequest, devConfig.GpuType)
 }
@@ -937,20 +958,20 @@ func (manager *SIsolatedDeviceManager) attachHostDeviceToGuestByModel(
 	// if dev type is not nic, wire is empty string
 	devs, err := manager.findHostAvailableByDevConfig(devConfig.Model, devConfig.DevType, host.Id, devConfig.WireId, devConfig.SharingMode)
 	if err != nil || len(devs) == 0 {
-		return fmt.Errorf("Can't found model %s on host %s", devConfig.Model, host.Id)
+		return manager.withForeignHold(fmt.Sprintf("Can't found model %s on host %s", devConfig.Model, host.Id), host.Id, devConfig.Model, devConfig.SharingMode, "")
 	}
 	devs = filterDevicesBySharingMode(devs, devConfig.SharingMode)
 	if len(devs) == 0 {
-		return fmt.Errorf("Can't found model %s sharing_mode %s on host %s",
-			devConfig.Model, devConfig.SharingMode, host.Id)
+		return manager.withForeignHold(fmt.Sprintf("Can't found model %s sharing_mode %s on host %s",
+			devConfig.Model, devConfig.SharingMode, host.Id), host.Id, devConfig.Model, devConfig.SharingMode, "")
 	}
 	// Honour the request's VRAM floor. Predicate already verified enough
 	// fitting devices exist on the host; here we make sure attach picks one
 	// of them rather than a same-Model but smaller-VRAM card.
 	devs = filterDevicesByMemoryMb(devs, devConfig.MemoryMb)
 	if len(devs) == 0 {
-		return fmt.Errorf("model %s on host %s has no device with memory_mb>=%d",
-			devConfig.Model, host.Id, devConfig.MemoryMb)
+		return manager.withForeignHold(fmt.Sprintf("model %s on host %s has no device with memory_mb>=%d",
+			devConfig.Model, host.Id, devConfig.MemoryMb), host.Id, devConfig.Model, devConfig.SharingMode, "")
 	}
 	// 1. group devices by device_path and numa nodes
 	//groupDevs := make(SorttedGroupDevs, 0)
@@ -1586,6 +1607,9 @@ type GpuSpec struct {
 func (self *SIsolatedDevice) GetSpec(statusCheck bool) *jsonutils.JSONDict {
 	host := self.getHost()
 	if statusCheck {
+		if self.ForeignOccupied {
+			return nil
+		}
 		gdevs, _ := self.GetAllGuestIsolatedDevices()
 		if len(gdevs) > 0 {
 			return nil
@@ -1656,6 +1680,7 @@ func (manager *SIsolatedDeviceManager) FetchCustomizeColumns(
 	shareRows := manager.SSharableBaseResourceManager.FetchCustomizeColumns(ctx, userCred, query, objs, fields, isList)
 	guestIds := make([][]string, len(rows))
 	guestIdsAll := make([]string, 0)
+	hostIds := make([]string, 0)
 	for i := range rows {
 		rows[i] = api.IsolateDeviceDetails{
 			StandaloneResourceDetails: stdRows[i],
@@ -1689,6 +1714,16 @@ func (manager *SIsolatedDeviceManager) FetchCustomizeColumns(
 		if len(guestIds[i]) > 0 {
 			guestIdsAll = append(guestIdsAll, guestIds[i]...)
 		}
+		if dev.HostId != "" {
+			hostIds = append(hostIds, dev.HostId)
+		}
+	}
+	gpuRuntimes := map[string]map[string]SHostGPURuntime{}
+	if HostGPURuntimeManager != nil {
+		gpuRuntimes = HostGPURuntimeManager.fetchByHostIds(hostIds)
+	}
+	for i := range rows {
+		fillIsolatedDeviceGPURuntime(&rows[i], objs[i].(*SIsolatedDevice), gpuRuntimes)
 	}
 
 	guests := make(map[string]SGuest)
@@ -1713,7 +1748,6 @@ func (manager *SIsolatedDeviceManager) FetchCustomizeColumns(
 				rows[i].GuestStatus[j] = guest.Status
 			}
 		}
-
 	}
 
 	return rows
@@ -2062,6 +2096,11 @@ func (manager *SIsolatedDeviceManager) GetAvailableIsolatedDeviceQuery(isq *sqlc
 	)
 
 	isq = isq.Filter(sqlchemy.OR(cond1, cond2))
+	// NULL stays schedulable so rows from before this column existed are unchanged.
+	isq = isq.Filter(sqlchemy.OR(
+		sqlchemy.IsNull(isq.Field("foreign_occupied")),
+		sqlchemy.IsFalse(isq.Field("foreign_occupied")),
+	))
 
 	return isq
 }
@@ -2145,7 +2184,77 @@ func (dev *SIsolatedDevice) mthreadsSgpuInstanceFull() bool {
 	return cnt >= api.MthreadsSgpuMaxInstances
 }
 
+func (dev *SIsolatedDevice) foreignProcessList() []api.IsolatedDeviceForeignProcess {
+	if dev.ForeignProcesses == nil {
+		return nil
+	}
+	ps := make([]api.IsolatedDeviceForeignProcess, 0)
+	if err := dev.ForeignProcesses.Unmarshal(&ps); err != nil {
+		log.Debugf("unmarshal foreign processes of %s: %s", dev.Id, err)
+		return nil
+	}
+	return ps
+}
+
+func (dev *SIsolatedDevice) errNotEnough() error {
+	msg := fmt.Sprintf("Dev %s not enough", dev.Id)
+	if dev.ForeignOccupied {
+		if holders := api.FormatForeignHolders(dev.foreignProcessList()); holders != "" {
+			msg += ", held by " + holders
+		} else {
+			msg += ", held by another process"
+		}
+	}
+	return errors.Error(msg)
+}
+
+func (manager *SIsolatedDeviceManager) foreignHoldSuffix(hostId, model, sharingMode, devicePath string) (string, error) {
+	q := manager.Query().Equals("host_id", hostId).IsTrue("foreign_occupied")
+	if model != "" {
+		q = q.Equals("model", model)
+	}
+	if sharingMode != "" {
+		q = q.Equals("sharing_mode", sharingMode)
+	}
+	if devicePath != "" {
+		q = q.Equals("device_path", devicePath)
+	}
+	devs := make([]SIsolatedDevice, 0)
+	if err := q.All(&devs); err != nil {
+		return "", err
+	}
+	seen := map[string]struct{}{}
+	parts := make([]string, 0)
+	for i := range devs {
+		s := api.FormatForeignHolders(devs[i].foreignProcessList())
+		if s == "" {
+			s = "another process"
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "; "), nil
+}
+
+func (manager *SIsolatedDeviceManager) withForeignHold(msg, hostId, model, sharingMode, devicePath string) error {
+	suffix, err := manager.foreignHoldSuffix(hostId, model, sharingMode, devicePath)
+	if err != nil {
+		log.Errorf("foreign hold suffix: %s", err)
+		return errors.Error(msg)
+	}
+	if suffix == "" {
+		return errors.Error(msg)
+	}
+	return errors.Errorf("%s, held by %s", msg, suffix)
+}
+
 func (dev *SIsolatedDevice) IsEnough(memoryRequest int) bool {
+	if dev.ForeignOccupied {
+		return false
+	}
 	if dev.SharingMode != api.DEVICE_SHARING_MODE_HAMI {
 		cnt, err := dev.getAllocatedCount()
 		if err != nil {
@@ -2167,6 +2276,9 @@ func (dev *SIsolatedDevice) IsEnough(memoryRequest int) bool {
 }
 
 func (dev *SIsolatedDevice) IsFull() bool {
+	if dev.ForeignOccupied {
+		return true
+	}
 	if dev.SharingMode != api.DEVICE_SHARING_MODE_HAMI {
 		cnt, err := dev.getAllocatedCount()
 		if err != nil {

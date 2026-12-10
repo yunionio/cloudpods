@@ -16,6 +16,7 @@ package compute
 
 import (
 	"fmt"
+	"strings"
 
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/pkg/errors"
@@ -26,6 +27,37 @@ import (
 const (
 	ErrMsgIsolatedDeviceUsedByServer = "Isolated device used by server"
 )
+
+// IsolatedDeviceForeignProcess is a compute process outside Cloudpods pods
+// that holds memory on a GPU. Pid and Name come from nvidia-smi; MemoryMb is
+// 0 when the tool does not report used_gpu_memory.
+type IsolatedDeviceForeignProcess struct {
+	Pid      int    `json:"pid"`
+	Name     string `json:"name"`
+	MemoryMb int    `json:"memory_mb"`
+}
+
+// FormatForeignHolders renders occupying processes for scheduler and attach
+// errors. Memory is omitted when unknown. Example:
+// python(pid=1234, 4096MiB), train(pid=88).
+func FormatForeignHolders(ps []IsolatedDeviceForeignProcess) string {
+	parts := make([]string, 0, len(ps))
+	for _, p := range ps {
+		if p.Pid <= 0 && p.Name == "" {
+			continue
+		}
+		name := p.Name
+		if name == "" {
+			name = "process"
+		}
+		if p.MemoryMb > 0 {
+			parts = append(parts, fmt.Sprintf("%s(pid=%d, %dMiB)", name, p.Pid, p.MemoryMb))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s(pid=%d)", name, p.Pid))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
 
 type IsolateDeviceDetails struct {
 	apis.StandaloneResourceDetails
@@ -61,6 +93,13 @@ type GpuDeviceDetails struct {
 	FormFactor               string  `json:"form_factor"`
 	Interconnect             string  `json:"interconnect"`
 	InterconnectBandwidthGBs float64 `json:"interconnect_bandwidth_gb_s"`
+
+	// 宿主机上该厂商的驱动版本。来自 host_gpu_runtimes，不落在设备行上。
+	DriverVersion string `json:"driver_version"`
+	// cuda / cann / dtk / rocm
+	RuntimeName string `json:"runtime_name"`
+	// 运行时版本，例如 12.2
+	RuntimeVersion string `json:"runtime_version"`
 }
 
 type IsolatedDeviceListInput struct {
@@ -76,6 +115,16 @@ type IsolatedDeviceListInput struct {
 	Usb *bool `json:"usb"`
 	// 只列出未使用的直通设备
 	Unused *bool `json:"unused"`
+
+	// 是否被平台外计算进程占用。false 同时包含 NULL，兼容尚未采集的旧行。
+	ForeignOccupied *bool `json:"foreign_occupied"`
+
+	// 宿主机驱动版本，等值匹配
+	DriverVersion []string `json:"driver_version"`
+	// 宿主机运行时名称，如 cuda / cann / dtk
+	RuntimeName []string `json:"runtime_name"`
+	// 宿主机运行时版本，等值匹配
+	RuntimeVersion []string `json:"runtime_version"`
 
 	// # PCI / GPU-HPC / GPU-VGA / USB / NIC
 	// 设备类型

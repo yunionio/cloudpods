@@ -9,6 +9,7 @@ import (
 
 	"gopkg.in/yaml.v2"
 
+	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 )
 
@@ -215,7 +216,7 @@ func checkCatalogSpec(t *testing.T, setName, wantSource string, sp *api.LLMModel
 	}
 	if sp.GpuFilters != nil {
 		for _, v := range sp.GpuFilters.Vendor {
-			if v == "ascend" || v == "hygon" {
+			if v == computeapi.GPU_RUNTIME_VENDOR_ASCEND || v == computeapi.GPU_RUNTIME_VENDOR_HYGON {
 				t.Errorf("%s: unexpected gpu vendor %q", where, v)
 			}
 		}

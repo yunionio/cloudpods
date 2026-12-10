@@ -15,7 +15,7 @@
 package gpudb
 
 var kunlunxinVendorInfo = SGPUVendorInfo{
-	Vendor:     "KUNLUNXIN",
+	Vendor:     VendorKunlunxin,
 	VendorId:   "1d22",
 	Country:    "CN",
 	ManageTool: "xpu-smi",

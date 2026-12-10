@@ -62,6 +62,97 @@ const (
 	MTHREADS_VENDOR_ID   = "1ed5"
 )
 
+const (
+	// Catalog names. Same spelling as gpudb vendor identity and ID_VENDOR_MAP.
+	GPU_VENDOR_NVIDIA    = gpudb.VendorNVIDIA
+	GPU_VENDOR_HYGON     = gpudb.VendorHYGON
+	GPU_VENDOR_ASCEND    = gpudb.VendorAscend
+	GPU_VENDOR_ILUVATAR  = gpudb.VendorIluvatar
+	GPU_VENDOR_THEAD     = gpudb.VendorTHead
+	GPU_VENDOR_KUNLUNXIN = gpudb.VendorKunlunxin
+	GPU_VENDOR_MTHREADS  = gpudb.VendorMthreads
+	// GPU_VENDOR_HUAWEI is accepted when matching a card to the Ascend runtime row.
+	// gpudb stores the catalog name as ASCEND.
+	GPU_VENDOR_HUAWEI = "HUAWEI"
+	// GPU_VENDOR_AMD is the PCI vendor name used when a card has no gpudb catalog entry.
+	GPU_VENDOR_AMD = "AMD"
+
+	// host_gpu_runtimes.vendor. One row per vendor on a host.
+	GPU_RUNTIME_VENDOR_NVIDIA    = "nvidia"
+	GPU_RUNTIME_VENDOR_ASCEND    = "ascend"
+	GPU_RUNTIME_VENDOR_HYGON     = "hygon"
+	GPU_RUNTIME_VENDOR_KUNLUNXIN = "kunlunxin"
+	GPU_RUNTIME_VENDOR_ILUVATAR  = "iluvatar"
+	GPU_RUNTIME_VENDOR_MTHREADS  = "mthreads"
+	GPU_RUNTIME_VENDOR_THEAD     = "thead"
+	GPU_RUNTIME_VENDOR_AMD       = "amd"
+
+	// host_gpu_runtimes.runtime_name.
+	GPU_RUNTIME_CUDA = "cuda"
+	GPU_RUNTIME_CANN = "cann"
+	GPU_RUNTIME_DTK  = "dtk"
+	GPU_RUNTIME_ROCM = "rocm"
+	GPU_RUNTIME_XRE  = "xre"
+	GPU_RUNTIME_HGGC = "hggc"
+	GPU_RUNTIME_MUSA = "musa"
+)
+
+// GPURuntimeVendor maps a card to the host_gpu_runtimes vendor key.
+// vendorId may be "10de" or "10de:20b2". An unknown card returns "".
+func GPURuntimeVendor(vendorId, vendorName string) string {
+	vendorId = strings.ToLower(strings.TrimSpace(vendorId))
+	if i := strings.IndexByte(vendorId, ':'); i >= 0 {
+		vendorId = vendorId[:i]
+	}
+	switch vendorId {
+	case NVIDIA_VENDOR_ID:
+		return GPU_RUNTIME_VENDOR_NVIDIA
+	case ASCEND_VENDOR_ID:
+		return GPU_RUNTIME_VENDOR_ASCEND
+	case HYGON_VENDOR_ID:
+		return GPU_RUNTIME_VENDOR_HYGON
+	case KUNLUNXIN_VENDOR_ID:
+		return GPU_RUNTIME_VENDOR_KUNLUNXIN
+	case ILUVATAR_VENDOR_ID:
+		return GPU_RUNTIME_VENDOR_ILUVATAR
+	case MTHREADS_VENDOR_ID:
+		return GPU_RUNTIME_VENDOR_MTHREADS
+	case THEAD_VENDOR_ID:
+		return GPU_RUNTIME_VENDOR_THEAD
+	case AMD_VENDOR_ID:
+		return GPU_RUNTIME_VENDOR_AMD
+	}
+	switch strings.ToUpper(strings.TrimSpace(vendorName)) {
+	case GPU_VENDOR_NVIDIA:
+		return GPU_RUNTIME_VENDOR_NVIDIA
+	case GPU_VENDOR_ASCEND, GPU_VENDOR_HUAWEI:
+		return GPU_RUNTIME_VENDOR_ASCEND
+	case GPU_VENDOR_HYGON:
+		return GPU_RUNTIME_VENDOR_HYGON
+	case GPU_VENDOR_KUNLUNXIN:
+		return GPU_RUNTIME_VENDOR_KUNLUNXIN
+	case GPU_VENDOR_ILUVATAR:
+		return GPU_RUNTIME_VENDOR_ILUVATAR
+	case GPU_VENDOR_MTHREADS:
+		return GPU_RUNTIME_VENDOR_MTHREADS
+	case GPU_VENDOR_THEAD:
+		return GPU_RUNTIME_VENDOR_THEAD
+	case GPU_VENDOR_AMD:
+		return GPU_RUNTIME_VENDOR_AMD
+	}
+	return ""
+}
+
+// IsAcceleratorDevType reports whether a passthrough device is a GPU or NPU.
+func IsAcceleratorDevType(devType string) bool {
+	switch devType {
+	case GPU_TYPE, NPU_TYPE, GPU_HPC_TYPE, GPU_VGA_TYPE, SRIOV_VGPU_TYPE, LEGACY_VGPU_TYPE:
+		return true
+	default:
+		return false
+	}
+}
+
 var HeterogeneousVendors = []string{
 	VASTAITECH_VENDOR_ID, HYGON_VENDOR_ID, ASCEND_VENDOR_ID, ILUVATAR_VENDOR_ID, THEAD_VENDOR_ID, KUNLUNXIN_VENDOR_ID, MTHREADS_VENDOR_ID,
 }

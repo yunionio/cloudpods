@@ -173,6 +173,7 @@ func (m *nvidiaGPUShareManager) newNvidiaGpuShare(devPath string, virtualNumber 
 	}
 	devUsages[devAddr].Used = true
 	dev.SetDevicePath(nvidiaGPUDev.Path)
+	dev.EnableForeignTracking(api.GPU_RUNTIME_VENDOR_NVIDIA)
 
 	return &nvidiaGpuShareDev{
 		manager: m,

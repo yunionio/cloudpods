@@ -111,6 +111,7 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 
 		models.HostFileJointsManager,
 		models.SnapshotPolicyDiskManager,
+		models.HostGPURuntimeManager,
 	} {
 		db.RegisterModelManager(manager)
 	}
