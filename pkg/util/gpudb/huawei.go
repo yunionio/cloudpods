@@ -15,7 +15,7 @@
 package gpudb
 
 var huaweiVendorInfo = SGPUVendorInfo{
-	Vendor:                 "Ascend",
+	Vendor:                 VendorAscend,
 	VendorId:               "19e5",
 	Country:                "CN",
 	ManageTool:             "npu-smi",

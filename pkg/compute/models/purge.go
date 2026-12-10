@@ -691,6 +691,7 @@ func (self *SStorage) purge(ctx context.Context, userCred mcclient.TokenCredenti
 func (self *SZone) purgeHosts(ctx context.Context, managerId string) error {
 	hosts := HostManager.Query("id").Equals("manager_id", managerId).Equals("zone_id", self.Id)
 	isolateds := IsolatedDeviceManager.Query("id").In("host_id", hosts.SubQuery())
+	gpuRuntimes := HostGPURuntimeManager.Query("row_id").In("host_id", hosts.SubQuery())
 	hoststorages := HoststorageManager.Query("row_id").In("host_id", hosts.SubQuery())
 	hostbackupStorages := HostBackupstorageManager.Query("row_id").In("host_id", hosts.SubQuery())
 	hostwires := HostwireManagerDeprecated.Query("row_id").In("host_id", hosts.SubQuery())
@@ -744,6 +745,7 @@ func (self *SZone) purgeHosts(ctx context.Context, managerId string) error {
 		{manager: HostBackupstorageManager, key: "row_id", q: hostbackupStorages},
 		{manager: HostwireManagerDeprecated, key: "row_id", q: hostwires},
 		{manager: IsolatedDeviceManager, key: "id", q: isolateds},
+		{manager: HostGPURuntimeManager, key: "row_id", q: gpuRuntimes},
 		{manager: HostManager, key: "id", q: hosts},
 	}
 	for i := range pairs {
@@ -757,6 +759,7 @@ func (self *SZone) purgeHosts(ctx context.Context, managerId string) error {
 
 func (self *SHost) purge(ctx context.Context, userCred mcclient.TokenCredential) error {
 	isolateds := IsolatedDeviceManager.Query("id").Equals("host_id", self.Id)
+	gpuRuntimes := HostGPURuntimeManager.Query("row_id").Equals("host_id", self.Id)
 	hoststorages := HoststorageManager.Query("row_id").Equals("host_id", self.Id)
 	hostbackupStorages := HostBackupstorageManager.Query("row_id").Equals("host_id", self.Id)
 	hostwires := HostwireManagerDeprecated.Query("row_id").Equals("host_id", self.Id)
@@ -802,6 +805,7 @@ func (self *SHost) purge(ctx context.Context, userCred mcclient.TokenCredential)
 		{manager: HostBackupstorageManager, key: "row_id", q: hostbackupStorages},
 		{manager: HostwireManagerDeprecated, key: "row_id", q: hostwires},
 		{manager: IsolatedDeviceManager, key: "id", q: isolateds},
+		{manager: HostGPURuntimeManager, key: "row_id", q: gpuRuntimes},
 	}
 	for i := range pairs {
 		err := pairs[i].purgeAll(ctx)
