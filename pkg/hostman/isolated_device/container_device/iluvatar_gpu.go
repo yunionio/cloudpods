@@ -81,7 +81,7 @@ func (m *iluvatarGPUManager) NewContainerDevices(input *hostapi.ContainerCreateI
 	return ctrDevs, iluvatarCommonDevices(), nil
 }
 
-func (m *iluvatarGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
+func (m *iluvatarGPUManager) GetContainerExtraConfigures(devs []*hostapi.ContainerDevice, homeDir string) ([]*runtimeapi.KeyValue, []*runtimeapi.Mount) {
 	indices := collectIluvatarVisibleIndices(devs)
 	return buildIluvatarExtraConfigures(indices, iluvatarCorexHome(), hygonPathExists)
 }
