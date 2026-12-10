@@ -245,6 +245,91 @@ func isolatedDeviceShortageMessage(spec isolatedDeviceShortageSpec, reqCount, ho
 	return b.String()
 }
 
+// isolatedDeviceDescLabel identifies one card in shortage notes.
+func isolatedDeviceDescLabel(dev *core.IsolatedDeviceDesc) string {
+	if dev == nil {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if addr := strings.TrimSpace(dev.Addr); addr != "" {
+		parts = append(parts, fmt.Sprintf("addr %q", addr))
+	} else if id := strings.TrimSpace(dev.ID); id != "" {
+		parts = append(parts, fmt.Sprintf("id %q", id))
+	}
+	if path := strings.TrimSpace(dev.DevicePath); path != "" {
+		parts = append(parts, fmt.Sprintf("device_path %q", path))
+	}
+	if model := strings.TrimSpace(dev.Model); model != "" {
+		parts = append(parts, fmt.Sprintf("model %q", model))
+	}
+	return strings.Join(parts, " ")
+}
+
+func isolatedDeviceFailsMinMemory(dev *core.IsolatedDeviceDesc, sharingMode string, minMemoryMb int) bool {
+	if dev == nil || minMemoryMb <= 0 {
+		return false
+	}
+	if sharingMode == compute.DEVICE_SHARING_MODE_HAMI {
+		return dev.AvailableMemorySize() < minMemoryMb
+	}
+	return dev.MemorySize > 0 && dev.MemorySize < minMemoryMb
+}
+
+func isolatedDeviceUnavailableReason(dev *core.IsolatedDeviceDesc, sharingMode string, minMemoryMb int) string {
+	if dev == nil {
+		return ""
+	}
+	if dev.ForeignOccupied {
+		holders := compute.FormatForeignHolders(dev.ForeignProcesses)
+		if holders == "" {
+			holders = "another process"
+		}
+		return "foreign occupied by " + holders
+	}
+	if dev.IsUsedUp() {
+		if guest := strings.TrimSpace(dev.GuestID); guest != "" {
+			return fmt.Sprintf("used by guest %q", guest)
+		}
+		return "fully allocated"
+	}
+	if isolatedDeviceFailsMinMemory(dev, sharingMode, minMemoryMb) {
+		if sharingMode == compute.DEVICE_SHARING_MODE_HAMI {
+			return fmt.Sprintf("free memory %d MiB < required %d MiB", dev.AvailableMemorySize(), minMemoryMb)
+		}
+		return fmt.Sprintf("memory_size %d MiB < required %d MiB", dev.MemorySize, minMemoryMb)
+	}
+	return ""
+}
+
+// isolatedDeviceUnavailableNote lists matching cards that cannot satisfy the
+// request, with per-device identity and reason. Empty when every matched card
+// is free enough.
+func isolatedDeviceUnavailableNote(devs []*core.IsolatedDeviceDesc, match func(*core.IsolatedDeviceDesc) bool, sharingMode string, minMemoryMb int) string {
+	parts := make([]string, 0)
+	for _, dev := range devs {
+		if dev == nil {
+			continue
+		}
+		if match != nil && !match(dev) {
+			continue
+		}
+		reason := isolatedDeviceUnavailableReason(dev, sharingMode, minMemoryMb)
+		if reason == "" {
+			continue
+		}
+		label := isolatedDeviceDescLabel(dev)
+		if label == "" {
+			parts = append(parts, reason)
+			continue
+		}
+		parts = append(parts, label+" "+reason)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return ", unavailable: " + strings.Join(parts, "; ")
+}
+
 func (f *IsolatedDevicePredicate) Execute(ctx context.Context, u *core.Unit, c core.Candidater) (bool, []core.PredicateFailureReason, error) {
 	h := NewPredicateHelper(f, u, c)
 	reqIsoDevs := u.SchedData().IsolatedDevices
@@ -275,7 +360,9 @@ func (f *IsolatedDevicePredicate) Execute(ctx context.Context, u *core.Unit, c c
 		}
 		if fDev := getter.GetIsolatedDevice(dev.Id); fDev != nil {
 			if fDev.IsUsedUp() {
-				h.Exclude(fmt.Sprintf("IsolatedDevice %q already used up", dev.Id))
+				msg := fmt.Sprintf("IsolatedDevice %q already used up", dev.Id)
+				msg += isolatedDeviceUnavailableNote([]*core.IsolatedDeviceDesc{fDev}, nil, fDev.SharingMode, 0)
+				h.Exclude(msg)
 				return h.GetResult()
 			}
 		} else {
@@ -314,7 +401,13 @@ func (f *IsolatedDevicePredicate) Execute(ctx context.Context, u *core.Unit, c c
 		freeCount := f.getIsolatedDeviceCountBySharingMode(sharingMode, devs)
 		if freeCount < (reqCount + pendingCnt) {
 			spec := shortageSpecFromRequests(reqIsoDevs, match, devType, sharingMode, minMem)
-			h.Exclude(isolatedDeviceShortageMessage(spec, reqCount, hostFree, pendingCnt))
+			note := isolatedDeviceUnavailableNote(getter.GetIsolatedDevices(), func(d *core.IsolatedDeviceDesc) bool {
+				if devType != "" && d.DevType != devType {
+					return false
+				}
+				return sharingMode == "" || d.SharingMode == sharingMode
+			}, sharingMode, minMem)
+			h.Exclude(isolatedDeviceShortageMessage(spec, reqCount, hostFree, pendingCnt) + note)
 			return h.GetResult()
 		}
 		cap := freeCount / reqCount
@@ -358,7 +451,17 @@ func (f *IsolatedDevicePredicate) Execute(ctx context.Context, u *core.Unit, c c
 		pendingCnt := pendingUsage.Get(path.Join(key.devType, key.sharingMode))
 		freeCount := f.getIsolatedDeviceCountBySharingMode(key.sharingMode, devs)
 		if len(devs) == 0 || freeCount < (reqCount+pendingCnt) {
-			h.Exclude(isolatedDeviceShortageMessage(spec, reqCount, hostFree, pendingCnt))
+			vm := core.NewVendorModelByStr(key.vendorModel)
+			note := isolatedDeviceUnavailableNote(getter.GetIsolatedDevices(), func(d *core.IsolatedDeviceDesc) bool {
+				if key.devType != "" && d.DevType != key.devType {
+					return false
+				}
+				if key.sharingMode != "" && d.SharingMode != key.sharingMode {
+					return false
+				}
+				return d.GetVendorModel().IsMatch(vm)
+			}, key.sharingMode, minMem)
+			h.Exclude(isolatedDeviceShortageMessage(spec, reqCount, hostFree, pendingCnt) + note)
 			return h.GetResult()
 		}
 		cap := freeCount / reqCount
@@ -393,7 +496,13 @@ func (f *IsolatedDevicePredicate) Execute(ctx context.Context, u *core.Unit, c c
 			spec := shortageSpecFromRequests(reqIsoDevs, match, k.devType, k.sharingMode, k.minMemMb)
 			// VRAM fit is a device count even for HAMI (cards with enough remaining memory).
 			spec.amountIsMemory = false
-			h.Exclude(isolatedDeviceShortageMessage(spec, reqCnt, fit, 0))
+			note := isolatedDeviceUnavailableNote(getter.GetIsolatedDevices(), func(d *core.IsolatedDeviceDesc) bool {
+				if k.devType != "" && d.DevType != k.devType {
+					return false
+				}
+				return k.sharingMode == "" || d.SharingMode == k.sharingMode
+			}, k.sharingMode, k.minMemMb)
+			h.Exclude(isolatedDeviceShortageMessage(spec, reqCnt, fit, 0) + note)
 			return h.GetResult()
 		}
 		cap := fit / reqCnt
@@ -437,7 +546,16 @@ func (f *IsolatedDevicePredicate) Execute(ctx context.Context, u *core.Unit, c c
 		pendingCnt := pendingUsage.Get(path.Join(key.devType, key.sharingMode))
 		freeCount := f.getIsolatedDeviceCountBySharingMode(key.sharingMode, devs)
 		if len(devs) == 0 || freeCount < (reqCnt+pendingCnt) {
-			h.Exclude(isolatedDeviceShortageMessage(spec, reqCnt, hostFree, pendingCnt))
+			note := isolatedDeviceUnavailableNote(getter.GetIsolatedDevices(), func(d *core.IsolatedDeviceDesc) bool {
+				if d.DevicePath != key.devicePath {
+					return false
+				}
+				if key.devType != "" && d.DevType != key.devType {
+					return false
+				}
+				return key.sharingMode == "" || d.SharingMode == key.sharingMode
+			}, key.sharingMode, minMem)
+			h.Exclude(isolatedDeviceShortageMessage(spec, reqCnt, hostFree, pendingCnt) + note)
 			return h.GetResult()
 		}
 		cap := freeCount / reqCnt

@@ -225,7 +225,7 @@ func getIluvatarGPUs(manager isolated_device.IContainerDeviceManager) ([]isolate
 	ixsmiPath := iluvatarIxsmiPath()
 	if !hygonPathExists(ixsmiPath) {
 		log.Infof("iluvatar gpu probe skipped: ixsmi not found at %s", ixsmiPath)
-		return nil, nil
+		return nil, errors.Errorf("ixsmi not found at %s", ixsmiPath)
 	}
 
 	tableOut, err := runIxsmi()

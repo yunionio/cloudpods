@@ -15,7 +15,7 @@
 package gpudb
 
 var mthreadsVendorInfo = SGPUVendorInfo{
-	Vendor:     "MTHREADS",
+	Vendor:     VendorMthreads,
 	VendorId:   "1ed5",
 	Country:    "CN",
 	ManageTool: "mthreads-gmi",

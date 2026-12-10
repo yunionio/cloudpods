@@ -191,6 +191,33 @@ type HostListInput struct {
 	// 按虚拟存储使用率排序
 	// enmu: asc,desc
 	OrderByVirtualStorageUsage string `json:"order_by_virtual_storage_usage"`
+
+	// 驱动版本，等值匹配 host_gpu_runtimes.driver_version
+	DriverVersion []string `json:"driver_version"`
+	// 运行时名称，如 cuda / cann / dtk
+	RuntimeName []string `json:"runtime_name"`
+	// 运行时版本，等值匹配，不做区间比较
+	RuntimeVersion []string `json:"runtime_version"`
+}
+
+// HostGPURuntime is one vendor software stack reported by the host agent.
+type HostGPURuntime struct {
+	// nvidia, ascend, hygon
+	Vendor string `json:"vendor"`
+	// 驱动版本
+	DriverVersion string `json:"driver_version"`
+	// cuda, cann, dtk, rocm
+	RuntimeName string `json:"runtime_name"`
+	// 运行时版本，例如 12.2
+	RuntimeVersion string `json:"runtime_version"`
+}
+
+// HostGPUModelStat is the count of accelerator cards of one model on a host.
+type HostGPUModelStat struct {
+	// example: NVIDIA A100-SXM4-80GB
+	Model string `json:"model"`
+	// example: 2
+	Count int `json:"count"`
 }
 
 type HostDetails struct {
@@ -273,6 +300,11 @@ type HostDetails struct {
 	IsolatedDeviceCount     int
 	IsolatedDeviceTypeCount map[string]int
 	GuestPinnedCpus         []int
+
+	// GPUModels aggregates accelerator card models on this host.
+	GPUModels []HostGPUModelStat `json:"gpu_models"`
+	// GPURuntimes is the host-level driver/runtime per vendor.
+	GPURuntimes []HostGPURuntime `json:"gpu_runtimes"`
 
 	// host init warnning
 	SysWarn string `json:"sys_warn"`
@@ -569,6 +601,9 @@ type HostCreateInput struct {
 
 	// 主机启动模式, 可能值位PXE和ISO
 	BootMode string `json:"boot_mode"`
+
+	// 宿主机各厂商的驱动和运行时。探针失败时不带该厂商。
+	GPURuntimes []HostGPURuntime `json:"gpu_runtimes"`
 }
 
 type HostUpdateInput struct {
@@ -612,6 +647,15 @@ type HostUpdateInput struct {
 	BootMode string `json:"boot_mode"`
 
 	EnableNumaAllocate *bool `json:"enable_numa_allocate"`
+
+	// 宿主机各厂商的驱动和运行时。探针失败时不带该厂商。
+	GPURuntimes []HostGPURuntime `json:"gpu_runtimes"`
+
+	// GPURuntimeVendors 非空指针表示这次是设备探测后的对账。
+	// nil 只更新版本，不删行。空数组表示扫过的厂商现在都没有卡。
+	GPURuntimeVendors *[]string `json:"gpu_runtime_vendors"`
+	// GPURuntimeScannedVendors 是这次允许扫描的厂商。只删除扫过但现在没有卡的行。
+	GPURuntimeScannedVendors []string `json:"gpu_runtime_scanned_vendors"`
 }
 
 type HostOfflineInput struct {

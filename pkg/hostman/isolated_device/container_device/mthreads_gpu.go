@@ -179,7 +179,7 @@ func getMthreadsGPUs(manager isolated_device.IContainerDeviceManager, sharingMod
 	bin := mthreadsGmiPath()
 	if !hygonPathExists(bin) {
 		log.Infof("mthreads gpu probe skipped: mthreads-gmi not found at %s", bin)
-		return nil, nil
+		return nil, errors.Errorf("mthreads-gmi not found at %s", bin)
 	}
 
 	tableOut, err := runMthreadsGmi()
