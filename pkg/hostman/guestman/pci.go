@@ -346,9 +346,9 @@ func (s *SKVMGuestInstance) initIsolatedDevices(pciRoot, pciBridge *desc.PCICont
 
 	manager := s.manager.GetHost().GetIsolatedDeviceManager()
 	for i := 0; i < len(s.Desc.IsolatedDevices); i++ {
-		dev := manager.GetDeviceByAddr(s.Desc.IsolatedDevices[i].Addr)
+		dev := manager.GetDeviceByCloudId(s.Desc.IsolatedDevices[i].Id)
 		if dev == nil {
-			return errors.Errorf("GetDeviceByAddr failed: addr: %v", s.Desc.IsolatedDevices[i].Addr)
+			return errors.Errorf("GetDeviceByCloudId failed: id: %v", s.Desc.IsolatedDevices[i].Id)
 		}
 		if s.Desc.IsolatedDevices[i].DevType == compute.USB_TYPE {
 			s.Desc.IsolatedDevices[i].Usb = desc.NewUsbDevice("usb-host", dev.GetQemuId())
