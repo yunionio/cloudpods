@@ -152,8 +152,8 @@ func TestPlanReplicaSkipsOfflineHosts(t *testing.T) {
 			{HostId: "h1", Online: false, FreeGPUs: 8},
 		},
 	})
-	if err == nil {
-		t.Fatal("expected offline-only hosts to be rejected")
+	if err == nil || !strings.Contains(err.Error(), "h1: offline") {
+		t.Fatalf("error = %v, want offline host h1", err)
 	}
 }
 
@@ -167,8 +167,32 @@ func TestPlanReplicaSkipsHostsWithInsufficientVram(t *testing.T) {
 			{HostId: "h2", Online: true, FreeGPUs: 4, MinVRAMMb: 32000},
 		},
 	})
-	if err == nil {
-		t.Fatal("expected hosts below the requested VRAM to be filtered out")
+	if err == nil || !strings.Contains(err.Error(), "vram 24000MiB < 40000MiB") || !strings.Contains(err.Error(), "memory_mb 40000") {
+		t.Fatalf("error = %v, want insufficient VRAM", err)
+	}
+}
+
+func TestPlanReplicaEmptyInventoryExplainsRequest(t *testing.T) {
+	_, err := PlanReplica(PlanOptions{
+		TotalGPUs:      2,
+		DeviceTemplate: api.Device{Model: "A100", SharingMode: "EXCLUSIVE"},
+	})
+	if err == nil || !strings.Contains(err.Error(), `model "A100"`) || !strings.Contains(err.Error(), "exclusive devices must be unused") {
+		t.Fatalf("error = %v, want empty inventory for model A100", err)
+	}
+}
+
+func TestPlanReplicaPreferHostsMissExplains(t *testing.T) {
+	_, err := PlanReplica(PlanOptions{
+		TotalGPUs:      2,
+		DeviceTemplate: api.Device{Model: "A100"},
+		PreferHosts:    []string{"other"},
+		Hosts: []HostGPUInventory{
+			{HostId: "h1", HostName: "host-a", HostIp: "192.168.1.10", Online: true, FreeGPUs: 4, GpuModel: "A100"},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "host-a (192.168.1.10): not in prefer_hosts") {
+		t.Fatalf("error = %v, want prefer_hosts miss", err)
 	}
 }
 

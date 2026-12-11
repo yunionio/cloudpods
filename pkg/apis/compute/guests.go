@@ -184,6 +184,14 @@ type ServerResumeInput struct {
 	apis.Meta
 }
 
+// 直通设备的绑定配额，按 isolated_device_id 与 ServerDetails.IsolatedDevices 对应。
+type IsolatedDeviceAllocation struct {
+	// 与 ServerDetails.IsolatedDevices 中的 SIsolatedDevice.Id 对应
+	IsolatedDeviceId string `json:"isolated_device_id"`
+	// HAMi 实际绑定的显存配额（MiB）；整卡模式为 0
+	DeviceMemorySize int `json:"device_memory_size"`
+}
+
 type ServerDetails struct {
 	apis.VirtualResourceDetails
 	apis.EncryptedResourceDetails
@@ -276,6 +284,8 @@ type ServerDetails struct {
 
 	// 直通设备（GPU）列表
 	IsolatedDevices []SIsolatedDevice `json:"isolated_devices"`
+	// 直通设备（GPU）的绑定配额
+	IsolatedDeviceAllocations []IsolatedDeviceAllocation `json:"isolated_device_allocations"`
 	// 是否支持GPU
 	IsGpu    bool   `json:"is_gpu"`
 	GpuModel string `json:"gpu_model"`

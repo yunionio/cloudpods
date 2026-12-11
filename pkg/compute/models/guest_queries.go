@@ -241,8 +241,9 @@ func (manager *SGuestManager) FetchCustomizeColumns(
 			}
 		}
 	}
-	if len(fields) == 0 || fields.Contains("isolated_devices") || fields.Contains("is_gpu") {
-		gdevs := fetchGuestIsolatedDevices(guestIds)
+	if len(fields) == 0 || fields.Contains("isolated_devices") || fields.Contains("is_gpu") ||
+		fields.Contains("isolated_device_allocations") {
+		gdevs, gallocs := fetchGuestIsolatedDevices(guestIds)
 		if gdevs != nil {
 			for i := range rows {
 				if gdev, ok := gdevs[guestIds[i]]; ok {
@@ -260,6 +261,9 @@ func (manager *SGuestManager) FetchCustomizeColumns(
 					if len(fields) == 0 || fields.Contains("is_gpu") {
 						rows[i].IsGpu = false
 					}
+				}
+				if len(fields) == 0 || fields.Contains("isolated_devices") || fields.Contains("isolated_device_allocations") {
+					rows[i].IsolatedDeviceAllocations = gallocs[guestIds[i]]
 				}
 			}
 		}
@@ -953,19 +957,24 @@ func fetchContainers(guestIds []string) (map[string][]*api.PodContainerDesc, err
 	return ret, nil
 }
 
-func fetchGuestIsolatedDevices(guestIds []string) map[string][]api.SIsolatedDevice {
+// fetchGuestIsolatedDevices returns bound devices and their per-device
+// allocations in one pass, keyed by guest id. The allocation carries the HAMi
+// slice size that ServerDetails cannot otherwise expose.
+func fetchGuestIsolatedDevices(guestIds []string) (map[string][]api.SIsolatedDevice, map[string][]api.IsolatedDeviceAllocation) {
 	q := GuestIsolatedDeviceManager.Query().In("guest_id", guestIds)
 	devs := make([]SGuestIsolatedDevice, 0)
 	err := q.All(&devs)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	ret := make(map[string][]api.SIsolatedDevice)
+	devsByGuest := make(map[string][]api.SIsolatedDevice)
+	allocsByGuest := make(map[string][]api.IsolatedDeviceAllocation)
 	for i := range devs {
 		gdev := devs[i].GetIsolatedDevice()
 		if gdev == nil {
 			continue
 		}
+		guestId := devs[i].GuestId
 		dev := api.SIsolatedDevice{}
 		dev.Id = gdev.Id
 		dev.HostId = gdev.HostId
@@ -975,14 +984,13 @@ func fetchGuestIsolatedDevices(guestIds []string) map[string][]api.SIsolatedDevi
 		dev.Addr = gdev.Addr
 		dev.VendorDeviceId = gdev.VendorDeviceId
 		dev.NumaNode = byte(gdev.NumaNode)
-		gdevs, ok := ret[devs[i].GuestId]
-		if !ok {
-			gdevs = make([]api.SIsolatedDevice, 0)
-		}
-		gdevs = append(gdevs, dev)
-		ret[devs[i].GuestId] = gdevs
+		devsByGuest[guestId] = append(devsByGuest[guestId], dev)
+		allocsByGuest[guestId] = append(allocsByGuest[guestId], api.IsolatedDeviceAllocation{
+			IsolatedDeviceId: gdev.Id,
+			DeviceMemorySize: devs[i].DeviceMemorySize,
+		})
 	}
-	return ret
+	return devsByGuest, allocsByGuest
 }
 
 func fetchGuestCdroms(guestIds []string) map[string][]SGuestcdrom {
