@@ -389,10 +389,14 @@ type AiVirtualKeyDeleteOptions struct {
 type AiRoutingListOptions struct {
 	options.BaseListOptions
 
-	ModelPattern  string `json:"model_pattern"`
-	AiProxyNodeId string `json:"ai_proxy_node_id"`
-	RouterEnabled *bool  `help:"filter by router enabled flag" json:"router_enabled"`
-	Enabled       *bool  `help:"filter by enabled flag" json:"enabled"`
+	ModelPattern       string `json:"model_pattern"`
+	AiProxyNodeId      string `json:"ai_proxy_node_id"`
+	RouterEnabled      *bool  `help:"filter by router enabled flag" json:"router_enabled"`
+	RouterOnUnmatched  *bool  `help:"filter by router_on_unmatched flag" json:"router_on_unmatched"`
+	RouterBackend      string `help:"filter by router backend" json:"router_backend"`
+	RouterAiProviderId string `help:"filter by decision ai_provider id" json:"router_ai_provider_id"`
+	RouterAiModelId    string `help:"filter by decision ai_model id" json:"router_ai_model_id"`
+	Enabled            *bool  `help:"filter by enabled flag" json:"enabled"`
 }
 
 func (o *AiRoutingListOptions) Params() (jsonutils.JSONObject, error) {
@@ -407,12 +411,17 @@ type AiRoutingCreateOptions struct {
 	apis.SharableVirtualResourceCreateInput
 
 	Priority             int    `json:"priority,omitzero"`
+	ModelKey             string `json:"model_key,omitempty"`
 	ModelPattern         string `json:"model_pattern,omitempty"`
 	AiProxyNodeId        string `json:"ai_proxy_node_id,omitempty"`
-	RouterEnabled        *bool  `help:"enable external model router" json:"router_enabled,omitempty"`
-	RouterUrl            string `help:"external router base URL, e.g. http://192.168.6.60:20000" json:"router_url,omitempty"`
+	RouterEnabled        *bool  `help:"enable decision model router" json:"router_enabled,omitempty"`
+	RouterBackend        string `help:"decision backend: systemone, chat, or http" json:"router_backend,omitempty"`
+	RouterAiProviderId   string `help:"decision ai_provider id/name for systemone/chat" json:"router_ai_provider_id,omitempty"`
+	RouterAiModelId      string `help:"decision ai_model id/name for systemone/chat" json:"router_ai_model_id,omitempty"`
+	RouterOnUnmatched    *bool  `help:"use this routing when request model matches nothing" json:"router_on_unmatched,omitempty"`
+	RouterUrl            string `help:"external router base URL for http backend" json:"router_url,omitempty"`
 	RouterRoutePath      string `help:"external router route path, default /v1/route" json:"router_route_path,omitempty"`
-	RouterTimeoutSeconds int    `help:"external router timeout seconds, default 3" json:"router_timeout_seconds,omitzero"`
+	RouterTimeoutSeconds int    `help:"decision router timeout seconds, default 3" json:"router_timeout_seconds,omitzero"`
 	RouterFallbackPolicy string `help:"router failure policy: priority or fail_closed" json:"router_fallback_policy,omitempty"`
 	Models               string `help:"routing models JSON array: [{ai_provider_id,ai_model_id,priority|weight,model_pattern?}]" json:"-"`
 	Enabled              *bool  `help:"turn on enabled flag" json:"enabled,omitempty"`
@@ -432,12 +441,17 @@ type AiRoutingUpdateOptions struct {
 
 	ID                   string `help:"ID or name" json:"-"`
 	Priority             int    `json:"priority,omitzero"`
+	ModelKey             string `json:"model_key,omitempty"`
 	ModelPattern         string `json:"model_pattern,omitempty"`
 	AiProxyNodeId        string `json:"ai_proxy_node_id,omitempty"`
-	RouterEnabled        *bool  `help:"enable or disable external model router" json:"router_enabled,omitempty"`
-	RouterUrl            string `help:"external router base URL" json:"router_url,omitempty"`
+	RouterEnabled        *bool  `help:"enable or disable decision model router" json:"router_enabled,omitempty"`
+	RouterBackend        string `help:"decision backend: systemone, chat, or http" json:"router_backend,omitempty"`
+	RouterAiProviderId   string `help:"decision ai_provider id/name for systemone/chat" json:"router_ai_provider_id,omitempty"`
+	RouterAiModelId      string `help:"decision ai_model id/name for systemone/chat" json:"router_ai_model_id,omitempty"`
+	RouterOnUnmatched    *bool  `help:"use this routing when request model matches nothing" json:"router_on_unmatched,omitempty"`
+	RouterUrl            string `help:"external router base URL for http backend" json:"router_url,omitempty"`
 	RouterRoutePath      string `help:"external router route path" json:"router_route_path,omitempty"`
-	RouterTimeoutSeconds int    `help:"external router timeout seconds" json:"router_timeout_seconds,omitzero"`
+	RouterTimeoutSeconds int    `help:"decision router timeout seconds" json:"router_timeout_seconds,omitzero"`
 	RouterFallbackPolicy string `help:"router failure policy: priority or fail_closed" json:"router_fallback_policy,omitempty"`
 	Enabled              *bool  `json:"enabled,omitempty"`
 }

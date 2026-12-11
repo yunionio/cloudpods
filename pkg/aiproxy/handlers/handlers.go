@@ -49,6 +49,11 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 
 	app.AddHandler2("POST", openaiCompatAPIPrefix+"/chat/completions", chatCompletionsHandler, nil, "aiproxy_openai_v1_chat_completions", nil).
 		SetProcessTimeout(openaiLongProcessTimeout)
+	// Public decisions/systemone-compatible API for external agents (virtual-key auth).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/decisions", decisionsHandler, nil, "aiproxy_openai_v1_decisions", nil).
+		SetProcessTimeout(openaiShortProcessTimeout)
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/systemone", decisionsHandler, nil, "aiproxy_openai_v1_systemone", nil).
+		SetProcessTimeout(openaiShortProcessTimeout)
 	app.AddHandler2("POST", anthropicCompatAPIPrefix+"/messages", messagesHandler, nil, "aiproxy_anthropic_v1_messages", nil).
 		SetProcessTimeout(openaiLongProcessTimeout)
 	app.AddHandler2("HEAD", anthropicBasePrefix, anthropicBaseProbeHandler, nil, "aiproxy_anthropic_base_probe", nil)

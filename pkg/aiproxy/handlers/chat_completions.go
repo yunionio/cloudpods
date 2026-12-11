@@ -255,6 +255,7 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 		if bytes.Contains(chunk.Data, []byte(`"usage"`)) {
 			noteStreamUsage(rec, chunk.Data, &sawUsage)
 		}
+		appendAPILogStreamOutput(rec, chunk.Data)
 		chatlog.FillToolCallsFromJSON(rec, chunk.Data)
 		if isUpstreamErrorChunk(chunk.Data) {
 			dbg.Error("upstream stream error chunk: %s", truncateLogBytes(chunk.Data, proxyDebugLogMax))
