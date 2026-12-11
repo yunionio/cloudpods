@@ -85,6 +85,6 @@ evalscope:
 		--build-arg EVALSCOPE_VERSION=$(EVALSCOPE_VERSION) \
 		--build-arg PREFETCH_DATASETS=$(PREFETCH_DATASETS) \
 		$(if $(PIP_INDEX_URL),--build-arg PIP_INDEX_URL=$(PIP_INDEX_URL),) \
-		-t $(REGISTRY)/evalscope:$(EVALSCOPE_VERSION) \
+		-t registry.cn-beijing.aliyuncs.com/cloudpods/evalscope:$(EVALSCOPE_VERSION) \
 		-f ./Dockerfile.evalscope .
 
