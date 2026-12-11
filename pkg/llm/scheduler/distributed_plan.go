@@ -183,7 +183,7 @@ func PlanReplica(opts PlanOptions) (*ReplicaPlan, error) {
 	hosts := filterPreferHosts(opts.Hosts, opts.PreferHosts)
 	hosts = filterUsableHosts(hosts, opts.DeviceTemplate)
 	if len(hosts) == 0 {
-		return nil, fmt.Errorf("no candidate hosts with free GPUs")
+		return nil, noCandidateHostsError(opts)
 	}
 	sortHosts(hosts, opts.PlacementStrategy)
 
@@ -384,6 +384,147 @@ func planForcedNodes(opts PlanOptions, user MultinodeUserParallelism, hosts []Ho
 // filterUsableHosts keeps online hosts that can hold the requested device:
 // the free devices must match the template model and, when the template
 // requests VRAM (HAMi), every free device must have at least that much memory.
+// noCandidateHostsError explains why PlanReplica found no usable host.
+// The request (GPU count, model, sharing mode, VRAM) comes first, then either
+// an empty inventory or a short list of why each host was excluded.
+func noCandidateHostsError(opts PlanOptions) error {
+	return fmt.Errorf("no candidate hosts with free GPUs: %s", explainNoCandidateHosts(opts))
+}
+
+func explainNoCandidateHosts(opts PlanOptions) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "need %d GPU", opts.TotalGPUs)
+	tmpl := opts.DeviceTemplate
+	model := strings.TrimSpace(tmpl.Model)
+	if model != "" {
+		fmt.Fprintf(&b, " model %q", model)
+	}
+	mode := strings.TrimSpace(tmpl.SharingMode)
+	if mode != "" {
+		fmt.Fprintf(&b, " sharing_mode %q", mode)
+	}
+	if tmpl.MemoryMb > 0 {
+		fmt.Fprintf(&b, " memory_mb %d", tmpl.MemoryMb)
+	}
+	if len(opts.Hosts) == 0 {
+		b.WriteString("; no isolated device with a free slot was returned for this model and sharing mode")
+		if exclusiveSharingMode(mode) {
+			b.WriteString(" (exclusive devices must be unused)")
+		}
+		return b.String()
+	}
+
+	allowed := preferHostSet(opts.PreferHosts)
+	counts := map[string]int{}
+	examples := make([]string, 0, 5)
+	for _, h := range opts.Hosts {
+		reason := hostRejectReason(h, tmpl, allowed)
+		if reason == "" {
+			continue
+		}
+		counts[rejectCategory(reason)]++
+		if len(examples) < 5 {
+			examples = append(examples, fmt.Sprintf("%s: %s", hostInventoryLabel(h), reason))
+		}
+	}
+	fmt.Fprintf(&b, "; excluded %d hosts (%s)", len(opts.Hosts), formatRejectCounts(counts))
+	if len(examples) > 0 {
+		b.WriteString(": ")
+		b.WriteString(strings.Join(examples, "; "))
+	}
+	return b.String()
+}
+
+func exclusiveSharingMode(mode string) bool {
+	return mode == "" || strings.EqualFold(mode, "EXCLUSIVE")
+}
+
+func preferHostSet(prefer []string) map[string]struct{} {
+	if len(prefer) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(prefer))
+	for _, id := range prefer {
+		if id == "" {
+			continue
+		}
+		allowed[id] = struct{}{}
+	}
+	if len(allowed) == 0 {
+		return map[string]struct{}{}
+	}
+	return allowed
+}
+
+func hostRejectReason(h HostGPUInventory, tmpl api.Device, allowed map[string]struct{}) string {
+	if allowed != nil {
+		if _, ok := allowed[h.HostId]; !ok {
+			return "not in prefer_hosts"
+		}
+	}
+	if !h.Online {
+		return "offline"
+	}
+	if h.FreeGPUs <= 0 {
+		return "free=0"
+	}
+	model := strings.TrimSpace(tmpl.Model)
+	if model != "" && h.GpuModel != "" && !strings.EqualFold(h.GpuModel, model) {
+		return fmt.Sprintf("model %q != %q", h.GpuModel, model)
+	}
+	if tmpl.MemoryMb > 0 && h.MinVRAMMb > 0 && h.MinVRAMMb < tmpl.MemoryMb {
+		return fmt.Sprintf("vram %dMiB < %dMiB", h.MinVRAMMb, tmpl.MemoryMb)
+	}
+	return ""
+}
+
+func rejectCategory(reason string) string {
+	switch {
+	case reason == "not in prefer_hosts":
+		return "prefer_hosts"
+	case reason == "offline":
+		return "offline"
+	case reason == "free=0":
+		return "free=0"
+	case strings.HasPrefix(reason, "model "):
+		return "model"
+	case strings.HasPrefix(reason, "vram "):
+		return "vram"
+	default:
+		return reason
+	}
+}
+
+func formatRejectCounts(counts map[string]int) string {
+	order := []string{"prefer_hosts", "offline", "free=0", "model", "vram"}
+	parts := make([]string, 0, len(counts))
+	seen := map[string]struct{}{}
+	for _, key := range order {
+		if n := counts[key]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d", key, n))
+			seen[key] = struct{}{}
+		}
+	}
+	for key, n := range counts {
+		if _, ok := seen[key]; ok || n <= 0 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s=%d", key, n))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func hostInventoryLabel(h HostGPUInventory) string {
+	name := h.HostName
+	if name == "" {
+		name = h.HostId
+	}
+	if h.HostIp != "" {
+		return fmt.Sprintf("%s (%s)", name, h.HostIp)
+	}
+	return name
+}
+
 func filterUsableHosts(hosts []HostGPUInventory, tmpl api.Device) []HostGPUInventory {
 	model := strings.TrimSpace(tmpl.Model)
 	reqVram := tmpl.MemoryMb

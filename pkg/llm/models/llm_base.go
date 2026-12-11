@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"yunion.io/x/jsonutils"
+	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/sqlchemy"
 
@@ -173,6 +175,63 @@ func (llm *SLLM) alignDeploymentLLMDevicesWithSku(ctx context.Context, userCred 
 	return nil
 }
 
+// shouldOverlaySkuDevicesOnPlannedMember is true for deployment members whose
+// Devices is a create-time per-rank placement snapshot. Distributed members and
+// PD engines keep that snapshot, so a SKU edit would otherwise be invisible on
+// restart; alignDeploymentLLMDevicesWithSku deliberately skips them.
+func shouldOverlaySkuDevicesOnPlannedMember(llm *SLLM) bool {
+	return llm != nil && llm.LLMDeploymentId != "" &&
+		(llm.IsDistributedMember() || llm.IsPDEngine())
+}
+
+// deviceMatchesSkuTemplate guards the overlay against a SKU model/type/vendor
+// change that would silently retarget planned devices; such changes need a
+// deployment replan, not an isolated-device re-attach.
+func deviceMatchesSkuTemplate(planned, tmpl api.Device) bool {
+	if tmpl.DevType != "" && !strings.EqualFold(planned.DevType, tmpl.DevType) {
+		return false
+	}
+	if tmpl.Model != "" && planned.Model != tmpl.Model {
+		return false
+	}
+	if tmpl.Vendor != "" && planned.Vendor != "" && !strings.EqualFold(planned.Vendor, tmpl.Vendor) {
+		return false
+	}
+	return true
+}
+
+// effectiveDevicesForIsolatedDeviceSync returns the desired devices for the
+// restart sync. Distributed/PD members keep their planned count and pinned ids,
+// but adopt the current SKU template's HAMi memory and sharing mode so a SKU
+// edit reaches them on restart. The second return value reports whether the
+// overlay was applied.
+func (llm *SLLM) effectiveDevicesForIsolatedDeviceSync(sku *SLLMSku) (*api.Devices, bool) {
+	devices := GetEffectiveDevices(llm, sku)
+	if !shouldOverlaySkuDevicesOnPlannedMember(llm) || sku == nil || devices == nil || devices.IsZero() {
+		return devices, false
+	}
+	tmpl, ok := skuDeviceTemplate(sku)
+	if !ok {
+		return devices, false
+	}
+	out := make(api.Devices, len(*devices))
+	copy(out, *devices)
+	for i := range out {
+		if !deviceMatchesSkuTemplate(out[i], tmpl) {
+			log.Warningf("llm %s: planned device %s/%s (dist_rank %d pd_role %s) does not match SKU template %s/%s; keeping planned devices, deployment replan required",
+				llm.Id, out[i].Model, out[i].DevType, llm.DistRank, llm.PDRole, tmpl.Model, tmpl.DevType)
+			return devices, false
+		}
+	}
+	for i := range out {
+		out[i].MemoryMb = tmpl.MemoryMb
+		if tmpl.SharingMode != "" {
+			out[i].SharingMode = tmpl.SharingMode
+		}
+	}
+	return &out, true
+}
+
 // SyncDetachIsolatedDevicesIfEmpty detaches all guest isolated devices when
 // effective devices (llm override or sku) are empty. Kept for callers that only
 // need the empty-SKU path; full sync (including sharing_mode changes) uses
@@ -186,27 +245,95 @@ type isolatedDeviceBindKey struct {
 	SharingMode string
 }
 
+// alignHAMIMemoryRequest mirrors region's SIsolatedDevice.hamiMemoryRequest so
+// the comparison uses the value that will be stored in DeviceMemorySize.
+func alignHAMIMemoryRequest(vendor string, memoryRequest int) int {
+	if computeapi.IsMthreadsHami(vendor, computeapi.DEVICE_SHARING_MODE_HAMI) {
+		return computeapi.AlignMthreadsSgpuMemoryMiB(memoryRequest)
+	}
+	return memoryRequest
+}
+
+func desiredHAMIMemoryMb(d *computeapi.IsolatedDeviceConfig) int {
+	if d.SharingMode != computeapi.DEVICE_SHARING_MODE_HAMI {
+		return 0
+	}
+	return alignHAMIMemoryRequest(d.Vendor, d.MemoryRequest)
+}
+
 // isolatedDevicesNeedSync reports whether bound guest devices differ from
-// desired SKU configs in count, model, or sharing_mode.
-func isolatedDevicesNeedSync(desired []*computeapi.IsolatedDeviceConfig, bound []computeapi.SIsolatedDevice) bool {
+// desired SKU configs in count, model, sharing_mode, or, for HAMi, the
+// per-device VRAM allocation. Whole-card scheduling floors and SmUtilLimit are
+// not compared: only HAMi stores a per-container VRAM limit. memoryUnknown is
+// true when a bound HAMi device has no allocation entry (e.g. an older region),
+// in which case memory is not compared for that group to avoid churn.
+func isolatedDevicesNeedSync(
+	desired []*computeapi.IsolatedDeviceConfig,
+	bound []computeapi.SIsolatedDevice,
+	allocs []computeapi.IsolatedDeviceAllocation,
+) (needSync bool, memoryUnknown bool) {
 	if len(desired) != len(bound) {
-		return true
+		return true, false
 	}
 	want := map[isolatedDeviceBindKey]int{}
+	wantMem := map[isolatedDeviceBindKey][]int{}
 	for _, d := range desired {
 		if d == nil {
 			continue
 		}
-		want[isolatedDeviceBindKey{Model: d.Model, SharingMode: d.SharingMode}]++
-	}
-	for i := range bound {
-		k := isolatedDeviceBindKey{Model: bound[i].Model, SharingMode: bound[i].SharingMode}
-		if want[k] == 0 {
-			return true
+		k := isolatedDeviceBindKey{Model: d.Model, SharingMode: d.SharingMode}
+		want[k]++
+		if d.SharingMode == computeapi.DEVICE_SHARING_MODE_HAMI {
+			wantMem[k] = append(wantMem[k], desiredHAMIMemoryMb(d))
 		}
-		want[k]--
 	}
-	return false
+	allocById := make(map[string]computeapi.IsolatedDeviceAllocation, len(allocs))
+	for i := range allocs {
+		allocById[allocs[i].IsolatedDeviceId] = allocs[i]
+	}
+	got := map[isolatedDeviceBindKey]int{}
+	gotMem := map[isolatedDeviceBindKey][]int{}
+	unknown := map[isolatedDeviceBindKey]bool{}
+	for i := range bound {
+		b := &bound[i]
+		k := isolatedDeviceBindKey{Model: b.Model, SharingMode: b.SharingMode}
+		got[k]++
+		if b.SharingMode != computeapi.DEVICE_SHARING_MODE_HAMI {
+			continue
+		}
+		alloc, ok := allocById[b.Id]
+		if !ok {
+			unknown[k] = true
+			memoryUnknown = true
+			continue
+		}
+		gotMem[k] = append(gotMem[k], alloc.DeviceMemorySize)
+	}
+	if len(want) != len(got) {
+		return true, memoryUnknown
+	}
+	for k, n := range want {
+		if got[k] != n {
+			return true, memoryUnknown
+		}
+	}
+	for k, wm := range wantMem {
+		if unknown[k] {
+			continue
+		}
+		gm := gotMem[k]
+		if len(wm) != len(gm) {
+			return true, memoryUnknown
+		}
+		sort.Ints(wm)
+		sort.Ints(gm)
+		for i := range wm {
+			if wm[i] != gm[i] {
+				return true, memoryUnknown
+			}
+		}
+	}
+	return false, memoryUnknown
 }
 
 type isolatedDeviceAttachGroup struct {
@@ -253,7 +380,8 @@ func (llm *SLLM) SyncIsolatedDevicesWithSku(ctx context.Context, userCred mcclie
 	if err := llm.alignDeploymentLLMDevicesWithSku(ctx, userCred, sku); err != nil {
 		return errors.Wrap(err, "alignDeploymentLLMDevicesWithSku")
 	}
-	desired, err := buildIsolatedDeviceConfigs(GetEffectiveDevices(llm, sku), sku.isolatedDeviceVramPlan())
+	devices, _ := llm.effectiveDevicesForIsolatedDeviceSync(sku)
+	desired, err := buildIsolatedDeviceConfigs(devices, sku.isolatedDeviceVramPlan())
 	if err != nil {
 		return errors.Wrap(err, "BuildIsolatedDeviceConfigs")
 	}
@@ -261,7 +389,11 @@ func (llm *SLLM) SyncIsolatedDevicesWithSku(ctx context.Context, userCred mcclie
 	if err != nil {
 		return errors.Wrap(err, "GetServer")
 	}
-	if !isolatedDevicesNeedSync(desired, server.IsolatedDevices) {
+	needSync, memoryUnknown := isolatedDevicesNeedSync(desired, server.IsolatedDevices, server.IsolatedDeviceAllocations)
+	if memoryUnknown {
+		log.Warningf("server %s: region did not report HAMi device memory allocations; SKU VRAM changes cannot be verified", llm.CmpId)
+	}
+	if !needSync {
 		return nil
 	}
 	if len(server.IsolatedDevices) > 0 {
@@ -304,15 +436,17 @@ func (llm *SLLM) SyncIsolatedDevicesWithSku(ctx context.Context, userCred mcclie
 		}
 	}
 	server, err = llm.waitAfterIsolatedDeviceAction(ctx, userCred, func(srv *computeapi.ServerDetails) bool {
-		return !isolatedDevicesNeedSync(desired, srv.IsolatedDevices)
+		needSync, _ := isolatedDevicesNeedSync(desired, srv.IsolatedDevices, srv.IsolatedDeviceAllocations)
+		return !needSync
 	})
 	if err != nil {
 		return errors.Wrap(err, "waitAfterIsolatedDeviceAction for desired devices")
 	}
-	if isolatedDevicesNeedSync(desired, server.IsolatedDevices) {
+	if needSync, _ := isolatedDevicesNeedSync(desired, server.IsolatedDevices, server.IsolatedDeviceAllocations); needSync {
 		return errors.Wrapf(errors.ErrInvalidStatus,
 			"isolated devices mismatch after sync: desired=%s bound=%s",
-			formatIsolatedDeviceBindKeys(desired), formatBoundIsolatedDeviceBindKeys(server.IsolatedDevices))
+			formatIsolatedDeviceBindKeys(desired),
+			formatBoundIsolatedDeviceBindKeys(server.IsolatedDevices, server.IsolatedDeviceAllocations))
 	}
 	return nil
 }
@@ -323,14 +457,30 @@ func formatIsolatedDeviceBindKeys(desired []*computeapi.IsolatedDeviceConfig) st
 		if d == nil {
 			continue
 		}
+		if d.SharingMode == computeapi.DEVICE_SHARING_MODE_HAMI {
+			parts = append(parts, fmt.Sprintf("%s/%s/%dMiB", d.Model, d.SharingMode, desiredHAMIMemoryMb(d)))
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("%s/%s", d.Model, d.SharingMode))
 	}
 	return fmt.Sprintf("%v", parts)
 }
 
-func formatBoundIsolatedDeviceBindKeys(bound []computeapi.SIsolatedDevice) string {
+func formatBoundIsolatedDeviceBindKeys(bound []computeapi.SIsolatedDevice, allocs []computeapi.IsolatedDeviceAllocation) string {
+	allocById := make(map[string]computeapi.IsolatedDeviceAllocation, len(allocs))
+	for i := range allocs {
+		allocById[allocs[i].IsolatedDeviceId] = allocs[i]
+	}
 	parts := make([]string, 0, len(bound))
 	for i := range bound {
+		if bound[i].SharingMode == computeapi.DEVICE_SHARING_MODE_HAMI {
+			if alloc, ok := allocById[bound[i].Id]; ok {
+				parts = append(parts, fmt.Sprintf("%s/%s/%dMiB", bound[i].Model, bound[i].SharingMode, alloc.DeviceMemorySize))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s/%s/?", bound[i].Model, bound[i].SharingMode))
+			}
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("%s/%s", bound[i].Model, bound[i].SharingMode))
 	}
 	return fmt.Sprintf("%v", parts)
