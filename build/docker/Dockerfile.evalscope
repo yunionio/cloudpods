@@ -17,13 +17,13 @@
 # Single-arch local smoke build (optional, from repo root):
 #
 #   docker build -f build/docker/Dockerfile.evalscope \
-#     -t registry.cn-beijing.aliyuncs.com/yunionio/evalscope:1.15.1-$(uname -m) \
+#     -t registry.cn-beijing.aliyuncs.com/cloudpods/evalscope:1.15.1-$(uname -m) \
 #     build/docker
 #
 # Register it afterwards as an llm image of type "eval":
 #
 #   climc llm-image-create --name evalscope-1.15.1 \
-#     --type eval --image registry.cn-beijing.aliyuncs.com/yunionio/evalscope \
+#     --type eval --image registry.cn-beijing.aliyuncs.com/cloudpods/evalscope \
 #     --tag 1.15.1
 #
 # The service default is the multi-arch tag above. resolveEvalImage also still
