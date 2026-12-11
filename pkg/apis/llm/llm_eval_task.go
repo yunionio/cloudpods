@@ -47,7 +47,7 @@ const (
 	// upstream image. resolveEvalImage still accepts legacy single-arch
 	// tags (*-amd64 / *-arm64) when a cluster has not switched to the
 	// multi-arch manifest yet.
-	LLMEvalDefaultImage = "registry.cn-beijing.aliyuncs.com/yunionio/evalscope:1.15.1"
+	LLMEvalDefaultImage = "registry.cn-beijing.aliyuncs.com/cloudpods/evalscope:1.15.1"
 	// LLMEvalRemoteWorkDir is the in-container output root.
 	LLMEvalRemoteWorkDir = "/workdir/eval"
 	// LLMEvalRemoteApiKeyFile holds the target API key. It is copied in as
