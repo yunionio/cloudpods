@@ -442,12 +442,13 @@ climc llm-eval-task-stop <id>
 
 onecloud 是私有云，**默认无外网**，而 EvalScope 题库走 ModelScope 下载。这是集成的真正拦路虎，必须显式设计：
 
-1. **评测镜像**：EvalScope **没有官方镜像**（Docker Hub `modelscope/evalscope` 返回 `object not found`），只能自建：`build/docker/Dockerfile.evalscope` 内 `pip install "evalscope==<ver>" sympy`（`requires-python>=3.11`，故基础镜像用 `python:3.12-slim`），**锁死版本**。用 `docker buildx` 打 **多架构 manifest**（`linux/amd64,linux/arm64`），tag 约定 `<repo>:<ver>`（无 arch 后缀）。经 `llm_image`（`llm_type=eval`）注册；`LLMEvalDefaultImage` 默认 `registry.cn-beijing.aliyuncs.com/yunionio/evalscope:1.15.1`。解析时若仍只有旧的 `*-amd64` / `*-arm64` 单架构标签，会自动回退匹配。
+1. **评测镜像**：EvalScope **没有官方镜像**（Docker Hub `modelscope/evalscope` 返回 `object not found`），只能自建：`build/docker/Dockerfile.evalscope` 内 `pip install "evalscope==<ver>" sympy`（`requires-python>=3.11`，故基础镜像用 `python:3.12-slim`），**锁死版本**。用 `docker buildx` 打 **多架构 manifest**（`linux/amd64,linux/arm64`），tag 约定 `<repo>:<ver>`（无 arch 后缀）。`LLMEvalDefaultImage` 默认 `registry.cn-beijing.aliyuncs.com/yunionio/evalscope:1.15.1`。llm 服务启动与创建评测任务时会 **自动 ensure** 对应的 `llm_image`（`llm_type=eval`，与 GuideLLM 压测镜像同套路），不必再手工 `climc llm-image-create`；若库里已有旧的 `*-amd64` / `*-arm64` 单架构标签，解析时会优先回退匹配。镜像本体仍须事先 push 到可达 registry（或节点本地 import）。
 
    ```bash
    make -C build/docker evalscope PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
-   climc llm-image-create --name evalscope-1.15.1 --type eval \
-     --image registry.cn-beijing.aliyuncs.com/yunionio/evalscope --tag 1.15.1
+   # 可选：手工注册（一般不需要；服务会 auto-create llm_image 行）
+   # climc llm-image-create --name evalscope-1.15.1 --type eval \
+   #   --image registry.cn-beijing.aliyuncs.com/yunionio/evalscope --tag 1.15.1
    ```
 
 2. **题库离线包**：新增 `llm_eval_package`（对标现有 `SLLMBenchmarkPackage`），把数据集预先下到镜像或挂载卷（ModelScope cache 目录），并在任务里设 `MODELSCOPE_CACHE` / `--dataset-hub` 指向本地。
