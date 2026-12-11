@@ -302,6 +302,48 @@ func firstResourceID(rows []jsonutils.JSONObject) string {
 	return strings.TrimSpace(id)
 }
 
+func listAiProvidersByDeployment(session *mcclient.ClientSession, llmDeploymentId string) ([]jsonutils.JSONObject, error) {
+	llmDeploymentId = strings.TrimSpace(llmDeploymentId)
+	if llmDeploymentId == "" {
+		return nil, nil
+	}
+	filter := jsonutils.NewDict()
+	filter.Set("llm_deployment_id", jsonutils.NewString(llmDeploymentId))
+	filter.Set("scope", jsonutils.NewString("system"))
+	filter.Set("limit", jsonutils.NewInt(100))
+	return listAiproxyResources(session, &apmodules.AiProviders, filter)
+}
+
+// pickReusableAiProviderID returns the provider that already uses this replica
+// name on the same deployment. A new llm id must update that row. A provider
+// owned by another deployment is left alone.
+func pickReusableAiProviderID(rows []jsonutils.JSONObject, name, llmDeploymentId string) string {
+	name = strings.TrimSpace(name)
+	llmDeploymentId = strings.TrimSpace(llmDeploymentId)
+	if name == "" {
+		return ""
+	}
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		gotName, _ := row.GetString("name")
+		if strings.TrimSpace(gotName) != name {
+			continue
+		}
+		gotDep, _ := row.GetString("llm_deployment_id")
+		gotDep = strings.TrimSpace(gotDep)
+		if llmDeploymentId != "" && gotDep != "" && gotDep != llmDeploymentId {
+			continue
+		}
+		id, _ := row.GetString("id")
+		if id = strings.TrimSpace(id); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 // ensureAiKeyForProvider guarantees an enabled ai_key with secret for chat upstream resolve.
 // If the provider already has an enabled key, existing user keys are left untouched.
 func ensureAiKeyForProvider(session *mcclient.ClientSession, providerId, keyName, projectId, domainId string) error {
@@ -385,6 +427,17 @@ func upsertAiProvider(
 	if err != nil {
 		return "", errors.Wrap(err, "list ai_providers")
 	}
+	existingId := firstResourceID(rows)
+	// Stop deletes the llm row and the next start creates a new id, while the
+	// provider name (llm-<instance name>) stays. Reuse that provider instead of
+	// creating another row with the same name.
+	if existingId == "" {
+		named, listErr := listAiProvidersByDeployment(session, llmDeploymentId)
+		if listErr != nil {
+			return "", errors.Wrap(listErr, "list ai_providers by deployment")
+		}
+		existingId = pickReusableAiProviderID(named, name, llmDeploymentId)
+	}
 	cfg := jsonutils.Marshal(&apapi.SAiProviderConfig{
 		BaseURL: baseURL,
 	})
@@ -402,7 +455,6 @@ func upsertAiProvider(
 		params.Set("domain_id", jsonutils.NewString(did))
 	}
 
-	existingId := firstResourceID(rows)
 	if existingId == "" {
 		resp, err := apmodules.AiProviders.Create(session, params)
 		if err != nil {
