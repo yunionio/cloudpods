@@ -16,7 +16,10 @@ package models
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +31,7 @@ import (
 	"yunion.io/x/pkg/utils"
 	"yunion.io/x/sqlchemy"
 
+	apis "yunion.io/x/onecloud/pkg/apis"
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db"
@@ -37,6 +41,7 @@ import (
 	bench "yunion.io/x/onecloud/pkg/llm/benchmark"
 	"yunion.io/x/onecloud/pkg/llm/options"
 	"yunion.io/x/onecloud/pkg/mcclient"
+	"yunion.io/x/onecloud/pkg/mcclient/auth"
 	"yunion.io/x/onecloud/pkg/util/logclient"
 )
 
@@ -832,9 +837,7 @@ func resolveEvalImage(ctx context.Context, userCred mcclient.TokenCredential, im
 		defaultImage = api.LLMEvalDefaultImage
 	}
 	name, label := parseImageRef(defaultImage)
-	tried := make([]string, 0, 4)
 	for _, candidate := range evalImageLabelCandidates(label) {
-		tried = append(tried, name+":"+candidate)
 		image := &SLLMImage{}
 		err := GetLLMImageManager().Query().
 			Equals("image_name", name).
@@ -851,9 +854,90 @@ func resolveEvalImage(ctx context.Context, userCred mcclient.TokenCredential, im
 		}
 		return image, nil
 	}
-	return nil, errors.Wrapf(httperrors.ErrNotFound,
-		"default eval llm_image %s not found (tried %s), create an llm_image of type eval first",
-		defaultImage, strings.Join(tried, ", "))
+	// No legacy / configured row yet — auto-create like GuideLLM does for
+	// benchmarks, so a fresh install can run evals without climc seed.
+	return EnsureDefaultEvalImage(ctx)
+}
+
+// EnsureDefaultEvalImage returns the llm_image record matching the configured
+// default EvalScope image (options.Options.LLMEvalDefaultImage, falling back to
+// api.LLMEvalDefaultImage). When no such record exists it is auto-created as a
+// public manual eval image, so capability evaluation works out of the box —
+// including offline deployments where the option points at a locally reachable
+// registry. Legacy single-arch tags (*-amd64/*-arm64) are still preferred by
+// resolveEvalImage when present; this only inserts the canonical multi-arch ref.
+func EnsureDefaultEvalImage(ctx context.Context) (*SLLMImage, error) {
+	defaultImage := strings.TrimSpace(options.Options.LLMEvalDefaultImage)
+	if defaultImage == "" {
+		defaultImage = api.LLMEvalDefaultImage
+	}
+	name, label := parseImageRef(defaultImage)
+	image := &SLLMImage{}
+	err := GetLLMImageManager().Query().
+		Equals("image_name", name).
+		Equals("image_label", label).
+		Equals("llm_type", string(api.LLM_IMAGE_TYPE_EVAL)).
+		First(image)
+	if err == nil {
+		image.SetModelManager(GetLLMImageManager(), image)
+		return image, nil
+	}
+	if errors.Cause(err) != sql.ErrNoRows {
+		return nil, errors.Wrap(err, "query default eval image")
+	}
+
+	isPublic := true
+	input := api.LLMImageCreateInput{
+		SharableVirtualResourceCreateInput: apis.SharableVirtualResourceCreateInput{
+			SharableResourceBaseCreateInput: apis.SharableResourceBaseCreateInput{
+				IsPublic:    &isPublic,
+				PublicScope: "system",
+			},
+		},
+		ImageName:   name,
+		ImageLabel:  label,
+		LLMType:     string(api.LLM_IMAGE_TYPE_EVAL),
+		ImageSource: api.LLM_IMAGE_SOURCE_MANUAL,
+	}
+	input.Name = defaultEvalImageName(name, label)
+	adminCred := auth.AdminCredential()
+	obj, err := db.DoCreate(GetLLMImageManager(), ctx, adminCred, nil, jsonutils.Marshal(input), adminCred)
+	if err != nil {
+		existing := &SLLMImage{}
+		existErr := GetLLMImageManager().Query().
+			Equals("image_name", name).
+			Equals("image_label", label).
+			Equals("llm_type", string(api.LLM_IMAGE_TYPE_EVAL)).
+			First(existing)
+		if existErr == nil {
+			existing.SetModelManager(GetLLMImageManager(), existing)
+			log.Infof("default eval llm_image %s created concurrently, reuse %s", defaultImage, existing.GetId())
+			return existing, nil
+		}
+		return nil, errors.Wrap(err, "auto create default eval llm_image")
+	}
+	image = obj.(*SLLMImage)
+	log.Infof("auto created default eval llm_image %s (%s)", defaultImage, image.GetId())
+	return image, nil
+}
+
+// defaultEvalImageName derives the llm_image name for the auto-created default
+// eval image: "default-eval-" + sanitized label + a short hash of the full ref.
+func defaultEvalImageName(imageName, label string) string {
+	base := strings.Trim(sanitizeBenchmarkImageLabel(label), "-")
+	if base == "" {
+		base = strings.Trim(sanitizeBenchmarkImageLabel(imageName), "-")
+	}
+	if len(base) > 100 {
+		base = base[:100]
+	}
+	parts := []string{"default-eval"}
+	if base != "" {
+		parts = append(parts, base)
+	}
+	hash := crc32.ChecksumIEEE([]byte(imageName + ":" + label))
+	parts = append(parts, fmt.Sprintf("%08x", hash))
+	return strings.Join(parts, "-")
 }
 
 // evalImageLabelCandidates lists the default tag first, then the opposite
