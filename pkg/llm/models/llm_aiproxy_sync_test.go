@@ -3,6 +3,8 @@ package models
 import (
 	"testing"
 
+	"yunion.io/x/jsonutils"
+
 	apapi "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 )
@@ -37,6 +39,35 @@ func TestAiproxyModelConfigForCategories(t *testing.T) {
 				t.Fatalf("category=%q want %q", cfg.Category, tc.want)
 			}
 		})
+	}
+}
+
+func TestPickReusableAiProviderID(t *testing.T) {
+	same := jsonutils.NewDict()
+	same.Set("id", jsonutils.NewString("provider-old"))
+	same.Set("name", jsonutils.NewString("llm-qj-qwen-0"))
+	same.Set("llm_deployment_id", jsonutils.NewString("dep-1"))
+	same.Set("llm_id", jsonutils.NewString("llm-old"))
+
+	otherReplica := jsonutils.NewDict()
+	otherReplica.Set("id", jsonutils.NewString("provider-other"))
+	otherReplica.Set("name", jsonutils.NewString("llm-qj-qwen-1"))
+	otherReplica.Set("llm_deployment_id", jsonutils.NewString("dep-1"))
+
+	otherDep := jsonutils.NewDict()
+	otherDep.Set("id", jsonutils.NewString("provider-foreign"))
+	otherDep.Set("name", jsonutils.NewString("llm-qj-qwen-0"))
+	otherDep.Set("llm_deployment_id", jsonutils.NewString("dep-2"))
+
+	rows := []jsonutils.JSONObject{otherReplica, otherDep, same}
+	if got := pickReusableAiProviderID(rows, "llm-qj-qwen-0", "dep-1"); got != "provider-old" {
+		t.Fatalf("got %q, want provider-old", got)
+	}
+	if got := pickReusableAiProviderID(rows, "llm-qj-qwen-0", "dep-2"); got != "provider-foreign" {
+		t.Fatalf("got %q, want provider-foreign", got)
+	}
+	if got := pickReusableAiProviderID(rows, "llm-missing", "dep-1"); got != "" {
+		t.Fatalf("got %q, want empty", got)
 	}
 }
 

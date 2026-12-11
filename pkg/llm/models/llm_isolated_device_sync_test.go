@@ -104,32 +104,233 @@ func TestDevicesSpecEqual(t *testing.T) {
 }
 
 func TestIsolatedDevicesNeedSync(t *testing.T) {
-	desired := []*computeapi.IsolatedDeviceConfig{
-		{Model: "A100", SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI, MemoryRequest: 8192},
+	hamiA100 := func(mem int) *computeapi.IsolatedDeviceConfig {
+		return &computeapi.IsolatedDeviceConfig{
+			Model:         "A100",
+			SharingMode:   computeapi.DEVICE_SHARING_MODE_HAMI,
+			MemoryRequest: mem,
+		}
 	}
-	boundSame := []computeapi.SIsolatedDevice{
-		{Model: "A100", SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI},
+	boundA100 := func(id string) computeapi.SIsolatedDevice {
+		dev := computeapi.SIsolatedDevice{Model: "A100", SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI}
+		dev.Id = id
+		return dev
 	}
-	if isolatedDevicesNeedSync(desired, boundSame) {
-		t.Fatal("same model/sharing_mode should not need sync")
+	alloc := func(id string, mem int) computeapi.IsolatedDeviceAllocation {
+		return computeapi.IsolatedDeviceAllocation{IsolatedDeviceId: id, DeviceMemorySize: mem}
 	}
 
-	boundUnlimited := []computeapi.SIsolatedDevice{
-		{Model: "A100", SharingMode: computeapi.DEVICE_SHARING_MODE_UNLIMITED},
+	t.Run("same memory", func(t *testing.T) {
+		needSync, unknown := isolatedDevicesNeedSync(
+			[]*computeapi.IsolatedDeviceConfig{hamiA100(8192)},
+			[]computeapi.SIsolatedDevice{boundA100("dev-1")},
+			[]computeapi.IsolatedDeviceAllocation{alloc("dev-1", 8192)},
+		)
+		if needSync || unknown {
+			t.Fatalf("needSync=%v unknown=%v, want false/false", needSync, unknown)
+		}
+	})
+
+	t.Run("memory increased", func(t *testing.T) {
+		needSync, unknown := isolatedDevicesNeedSync(
+			[]*computeapi.IsolatedDeviceConfig{hamiA100(16384)},
+			[]computeapi.SIsolatedDevice{boundA100("dev-1")},
+			[]computeapi.IsolatedDeviceAllocation{alloc("dev-1", 8192)},
+		)
+		if !needSync || unknown {
+			t.Fatalf("needSync=%v unknown=%v, want true/false", needSync, unknown)
+		}
+	})
+
+	t.Run("known zero allocation", func(t *testing.T) {
+		needSync, unknown := isolatedDevicesNeedSync(
+			[]*computeapi.IsolatedDeviceConfig{hamiA100(8192)},
+			[]computeapi.SIsolatedDevice{boundA100("dev-1")},
+			[]computeapi.IsolatedDeviceAllocation{alloc("dev-1", 0)},
+		)
+		if !needSync || unknown {
+			t.Fatalf("needSync=%v unknown=%v, want true/false", needSync, unknown)
+		}
+	})
+
+	t.Run("allocations missing", func(t *testing.T) {
+		needSync, unknown := isolatedDevicesNeedSync(
+			[]*computeapi.IsolatedDeviceConfig{hamiA100(16384)},
+			[]computeapi.SIsolatedDevice{boundA100("dev-1")},
+			nil,
+		)
+		if needSync || !unknown {
+			t.Fatalf("needSync=%v unknown=%v, want false/true", needSync, unknown)
+		}
+	})
+
+	t.Run("allocation for other device", func(t *testing.T) {
+		needSync, unknown := isolatedDevicesNeedSync(
+			[]*computeapi.IsolatedDeviceConfig{hamiA100(16384)},
+			[]computeapi.SIsolatedDevice{boundA100("dev-1")},
+			[]computeapi.IsolatedDeviceAllocation{alloc("dev-2", 16384)},
+		)
+		if needSync || !unknown {
+			t.Fatalf("needSync=%v unknown=%v, want false/true", needSync, unknown)
+		}
+	})
+
+	t.Run("non-HAMI floor ignored", func(t *testing.T) {
+		desired := []*computeapi.IsolatedDeviceConfig{{
+			Model:         "A100",
+			SharingMode:   computeapi.DEVICE_SHARING_MODE_UNLIMITED,
+			MemoryRequest: 16026,
+		}}
+		bound := []computeapi.SIsolatedDevice{{
+			Model:       "A100",
+			SharingMode: computeapi.DEVICE_SHARING_MODE_UNLIMITED,
+		}}
+		bound[0].Id = "dev-1"
+		needSync, unknown := isolatedDevicesNeedSync(desired, bound, nil)
+		if needSync || unknown {
+			t.Fatalf("needSync=%v unknown=%v, want false/false", needSync, unknown)
+		}
+	})
+
+	t.Run("sharing mode changed", func(t *testing.T) {
+		boundUnlimited := []computeapi.SIsolatedDevice{{
+			Model:       "A100",
+			SharingMode: computeapi.DEVICE_SHARING_MODE_UNLIMITED,
+		}}
+		boundUnlimited[0].Id = "dev-1"
+		needSync, unknown := isolatedDevicesNeedSync(
+			[]*computeapi.IsolatedDeviceConfig{hamiA100(8192)},
+			boundUnlimited,
+			[]computeapi.IsolatedDeviceAllocation{alloc("dev-1", 0)},
+		)
+		if !needSync || unknown {
+			t.Fatalf("needSync=%v unknown=%v, want true/false", needSync, unknown)
+		}
+	})
+
+	t.Run("per-device memory multiset", func(t *testing.T) {
+		desired := []*computeapi.IsolatedDeviceConfig{hamiA100(8192), hamiA100(16384)}
+		bound := []computeapi.SIsolatedDevice{boundA100("dev-1"), boundA100("dev-2")}
+		split := []computeapi.IsolatedDeviceAllocation{alloc("dev-1", 12288), alloc("dev-2", 12288)}
+		if needSync, _ := isolatedDevicesNeedSync(desired, bound, split); !needSync {
+			t.Fatal("equal total but different per-device memory should need sync")
+		}
+		reordered := []computeapi.IsolatedDeviceAllocation{alloc("dev-1", 16384), alloc("dev-2", 8192)}
+		if needSync, _ := isolatedDevicesNeedSync(desired, bound, reordered); needSync {
+			t.Fatal("same per-device memory in different order should not need sync")
+		}
+	})
+
+	t.Run("mthreads bucket", func(t *testing.T) {
+		desired := []*computeapi.IsolatedDeviceConfig{{
+			Model:         "MTT S5000",
+			DevType:       computeapi.GPU_TYPE,
+			Vendor:        computeapi.GPU_VENDOR_MTHREADS,
+			SharingMode:   computeapi.DEVICE_SHARING_MODE_HAMI,
+			MemoryRequest: 40960,
+		}}
+		bound := []computeapi.SIsolatedDevice{{
+			Model:       "MTT S5000",
+			SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
+		}}
+		bound[0].Id = "dev-1"
+		bucketed := []computeapi.IsolatedDeviceAllocation{alloc("dev-1", 49152)}
+		if needSync, _ := isolatedDevicesNeedSync(desired, bound, bucketed); needSync {
+			t.Fatal("request that rounds to the bound sGPU bucket should not need sync")
+		}
+		smaller := []computeapi.IsolatedDeviceAllocation{alloc("dev-1", 32768)}
+		if needSync, _ := isolatedDevicesNeedSync(desired, bound, smaller); !needSync {
+			t.Fatal("different sGPU bucket should need sync")
+		}
+	})
+
+	if needSync, unknown := isolatedDevicesNeedSync(nil, nil, nil); needSync || unknown {
+		t.Fatalf("empty desired/bound: needSync=%v unknown=%v", needSync, unknown)
 	}
-	if !isolatedDevicesNeedSync(desired, boundUnlimited) {
-		t.Fatal("UNLIMITED -> HAMI should need sync")
+}
+
+func TestEffectiveDevicesForIsolatedDeviceSyncOverlay(t *testing.T) {
+	planned := api.Devices{
+		{Id: "gpu-1", Model: "A100", DevType: computeapi.GPU_TYPE, SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI, MemoryMb: 8192},
+		{Id: "gpu-2", Model: "A100", DevType: computeapi.GPU_TYPE, SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI, MemoryMb: 8192},
+	}
+	skuDevices := api.Devices{{
+		Model:       "A100",
+		DevType:     computeapi.GPU_TYPE,
+		SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
+		MemoryMb:    16384,
+	}}
+	newSKU := func() *SLLMSku {
+		return &SLLMSku{SLLMSkuBase: SLLMSkuBase{Devices: &skuDevices}}
 	}
 
-	if !isolatedDevicesNeedSync(desired, nil) {
-		t.Fatal("empty bound should need sync when desired non-empty")
-	}
-	if !isolatedDevicesNeedSync(nil, boundUnlimited) {
-		t.Fatal("empty desired should need sync when bound non-empty")
-	}
-	if isolatedDevicesNeedSync(nil, nil) {
-		t.Fatal("both empty should not need sync")
-	}
+	t.Run("distributed member overlay", func(t *testing.T) {
+		member := &SLLM{LLMDeploymentId: "dep-1", DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 1}
+		member.Devices = &planned
+		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())
+		if !overlaid {
+			t.Fatal("distributed member should overlay the SKU template")
+		}
+		if got == nil || len(*got) != 2 {
+			t.Fatalf("devices = %#v, want 2", got)
+		}
+		for i := range *got {
+			if (*got)[i].MemoryMb != 16384 || (*got)[i].Id != planned[i].Id {
+				t.Fatalf("dev%d = %#v, want memory 16384 and id %s", i, (*got)[i], planned[i].Id)
+			}
+		}
+		if planned[0].MemoryMb != 8192 {
+			t.Fatal("overlay must not mutate the stored snapshot")
+		}
+	})
+
+	t.Run("pd engine overlay", func(t *testing.T) {
+		member := &SLLM{LLMDeploymentId: "dep-1", PDRole: api.LLM_PD_ROLE_PREFILL}
+		member.Devices = &planned
+		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())
+		if !overlaid || got == nil || (*got)[0].MemoryMb != 16384 {
+			t.Fatalf("pd engine overlay: overlaid=%v got=%#v", overlaid, got)
+		}
+	})
+
+	t.Run("single-node replica not overlaid", func(t *testing.T) {
+		member := &SLLM{LLMDeploymentId: "dep-1"}
+		member.Devices = &planned
+		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())
+		if overlaid || got != &planned {
+			t.Fatalf("single-node replica should use the alignment path: overlaid=%v", overlaid)
+		}
+	})
+
+	t.Run("pd router not overlaid", func(t *testing.T) {
+		router := &SLLM{LLMDeploymentId: "dep-1", PDRole: api.LLM_PD_ROLE_ROUTER}
+		empty := api.Devices{}
+		router.Devices = &empty
+		got, overlaid := router.effectiveDevicesForIsolatedDeviceSync(newSKU())
+		if overlaid || got == nil || len(*got) != 0 {
+			t.Fatalf("pd router: overlaid=%v got=%#v", overlaid, got)
+		}
+	})
+
+	t.Run("model mismatch keeps snapshot", func(t *testing.T) {
+		member := &SLLM{LLMDeploymentId: "dep-1", DistRole: api.LLM_DIST_ROLE_LEADER}
+		old := api.Devices{{Id: "gpu-1", Model: "H100", DevType: computeapi.GPU_TYPE, SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI, MemoryMb: 8192}}
+		member.Devices = &old
+		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())
+		if overlaid || got != &old {
+			t.Fatalf("model change should require a replan: overlaid=%v", overlaid)
+		}
+	})
+
+	t.Run("sharing mode updated", func(t *testing.T) {
+		member := &SLLM{LLMDeploymentId: "dep-1", DistRole: api.LLM_DIST_ROLE_LEADER}
+		old := api.Devices{{Id: "gpu-1", Model: "A100", DevType: computeapi.GPU_TYPE, SharingMode: computeapi.DEVICE_SHARING_MODE_UNLIMITED}}
+		member.Devices = &old
+		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())
+		if !overlaid || got == nil || (*got)[0].SharingMode != computeapi.DEVICE_SHARING_MODE_HAMI || (*got)[0].MemoryMb != 16384 {
+			t.Fatalf("sharing mode overlay: overlaid=%v got=%#v", overlaid, got)
+		}
+	})
 }
 
 func TestBuildSchedulableIsolatedDevices(t *testing.T) {
