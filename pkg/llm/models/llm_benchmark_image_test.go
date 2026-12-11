@@ -67,15 +67,15 @@ func TestDefaultBenchmarkImageName(t *testing.T) {
 }
 
 func TestDefaultEvalImageName(t *testing.T) {
-	a := defaultEvalImageName("registry.cn-beijing.aliyuncs.com/yunionio/evalscope", "1.15.1")
-	b := defaultEvalImageName("registry.cn-beijing.aliyuncs.com/yunionio/evalscope", "1.15.1")
+	a := defaultEvalImageName("registry.cn-beijing.aliyuncs.com/cloudpods/evalscope", "1.15.1")
+	b := defaultEvalImageName("registry.cn-beijing.aliyuncs.com/cloudpods/evalscope", "1.15.1")
 	if a != b {
 		t.Errorf("name not deterministic: %q != %q", a, b)
 	}
 	if !strings.HasPrefix(a, "default-eval-") {
 		t.Errorf("name %q missing prefix", a)
 	}
-	if a == defaultEvalImageName("registry.cn-beijing.aliyuncs.com/yunionio/evalscope", "1.16.0") {
+	if a == defaultEvalImageName("registry.cn-beijing.aliyuncs.com/cloudpods/evalscope", "1.16.0") {
 		t.Errorf("different refs produced same name %q", a)
 	}
 	long := defaultEvalImageName("registry/"+strings.Repeat("a", 200), strings.Repeat("b", 200))
