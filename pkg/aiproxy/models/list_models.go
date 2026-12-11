@@ -126,10 +126,14 @@ func ListModelsForVirtualKey(ctx context.Context, userCred mcclient.TokenCredent
 	}
 
 	// Pass 2: ai_routing_model entries as flat or hierarchical client-facing ids.
+	// Decision-enabled routings only expose model_key (e.g. "auto"); candidates stay internal.
 	for i := range entries {
 		e := &entries[i]
 		routing := routingById[e.AiRoutingId]
 		if routing == nil {
+			continue
+		}
+		if routing.RouterEnabled {
 			continue
 		}
 		prov := providers[e.AiProviderId]
@@ -190,6 +194,18 @@ func ClientFacingModelIDsForRouting(
 	seen := make(map[string]struct{})
 	if id := strings.TrimSpace(routing.ModelKey); id != "" {
 		seen[id] = struct{}{}
+	}
+	// Decision router: client only sees the routing model_key (e.g. auto).
+	if routing.RouterEnabled {
+		if len(seen) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(seen))
+		for id := range seen {
+			out = append(out, id)
+		}
+		sort.Strings(out)
+		return out
 	}
 	routeKey := strings.TrimSpace(routing.ModelKey)
 	for i := range bindings {

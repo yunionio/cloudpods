@@ -39,7 +39,17 @@ import (
 const (
 	fileHourLayout   = "20060102-15"
 	fileMinuteLayout = "20060102-1504"
+	// BodyMaxBytes caps request/response payloads stored for Langfuse / chatlog.
+	BodyMaxBytes = 64 << 10
 )
+
+// TruncateBody limits stored I/O payloads.
+func TruncateBody(s string) string {
+	if len(s) <= BodyMaxBytes {
+		return s
+	}
+	return s[:BodyMaxBytes] + "...(truncated)"
+}
 
 var errObjectNotFound = errors.New("object not found")
 
@@ -97,6 +107,14 @@ type Record struct {
 	RoutingReason        string                 `json:"routing_reason,omitempty"`
 	RoutingLatencyMs     int64                  `json:"routing_latency_ms,omitempty"`
 	RoutingError         string                 `json:"routing_error,omitempty"`
+	// Decision* is the router-backend request/response (systemone/chat/http).
+	DecisionModel    string `json:"decision_model,omitempty"`
+	DecisionRequest  string `json:"decision_request,omitempty"`
+	DecisionResponse string `json:"decision_response,omitempty"`
+
+	// RequestInput / ResponseOutput are Langfuse generation I/O for the client chat call.
+	RequestInput   string `json:"request_input,omitempty"`
+	ResponseOutput string `json:"response_output,omitempty"`
 
 	ToolCallEnabled      bool            `json:"tool_call_enabled"`
 	ToolCallCount        int             `json:"tool_call_count,omitempty"`
@@ -160,8 +178,14 @@ func Configure(opts Options) {
 	defaultWriter = NewWriter(opts)
 }
 
+// AfterWrite optionally receives each written record (best-effort observers).
+var AfterWrite func(*Record)
+
 func Write(rec *Record) {
 	defaultWriter.Write(rec)
+	if AfterWrite != nil && rec != nil {
+		AfterWrite(rec)
+	}
 }
 
 func Flush() error {
