@@ -56,7 +56,7 @@ type LLMOptions struct {
 	// benchmark knobs: an evaluation run is hours long, needs more memory for
 	// the dataset cache, and its artifacts live under their own prefix.
 	LLMEvalWorkDir        string `help:"llm capability evaluation working directory" default:"/opt/cloud/workspace/llm/evaluations"`
-	LLMEvalDefaultImage   string `help:"default EvalScope evaluation runner image (multi-arch tag; legacy *-amd64/*-arm64 also matched)" default:"registry.cn-beijing.aliyuncs.com/yunionio/evalscope:1.15.1"`
+	LLMEvalDefaultImage   string `help:"default EvalScope evaluation runner image (multi-arch tag; legacy *-amd64/*-arm64 also matched); matching eval llm_image is auto-created if missing" default:"registry.cn-beijing.aliyuncs.com/yunionio/evalscope:1.15.1"`
 	LLMEvalRunnerCPU      int    `help:"llm evaluation runner cpu" default:"2"`
 	LLMEvalRunnerMemoryMB int    `help:"llm evaluation runner memory MB" default:"4096"`
 	LLMEvalDefaultBatch   int    `help:"default concurrent requests against the target endpoint" default:"8"`
