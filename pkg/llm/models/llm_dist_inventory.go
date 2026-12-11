@@ -305,6 +305,9 @@ func PlanPDPreferredHost(
 	if err != nil {
 		return nil, err
 	}
+	if deploy != nil {
+		hosts = filterInventoryPreferHosts(hosts, GetDeploymentPreferHosts(deploy, sku))
+	}
 	free := make([]scheduler.PDHostFree, 0, len(hosts))
 	byID := map[string]scheduler.HostGPUInventory{}
 	for _, host := range hosts {
@@ -415,9 +418,6 @@ func reservedGPUHosts(
 	hosts, err := ListFreeGPUInventoryForDevice(ctx, userCred, tmpl)
 	if err != nil {
 		return api.Device{}, nil, err
-	}
-	if deploy != nil {
-		hosts = filterInventoryPreferHosts(hosts, GetDeploymentPreferHosts(deploy, sku))
 	}
 	for i := range hosts {
 		if n, ok := reserved[hosts[i].HostId]; ok {
