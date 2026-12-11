@@ -81,11 +81,14 @@ func StartService() {
 	)
 
 	if !opts.IsSlaveNode {
-		// Auto-create (or reuse) the llm_image record for the configured
-		// default benchmark image, so benchmarks run without manual image
-		// registration (the record is also ensured lazily at benchmark create).
+		// Auto-create (or reuse) the llm_image records for the configured
+		// default benchmark / eval images, so either pipeline runs without
+		// manual climc registration (also ensured lazily at create time).
 		if _, err := models.EnsureDefaultBenchmarkImage(context.Background()); err != nil {
 			log.Errorf("ensure default benchmark llm_image: %v", err)
+		}
+		if _, err := models.EnsureDefaultEvalImage(context.Background()); err != nil {
+			log.Errorf("ensure default eval llm_image: %v", err)
 		}
 		cron := cronman.InitCronJobManager(true, opts.CronJobWorkerCount, opts.TimeZone)
 		cron.AddJobEveryFewDays("SyncLLMImageContainerImageMeta", 1, 3, 0, 0,
