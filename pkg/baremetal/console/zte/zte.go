@@ -18,9 +18,7 @@ import (
 	"context"
 
 	"yunion.io/x/onecloud/pkg/baremetal/console/api"
-	"yunion.io/x/onecloud/pkg/baremetal/console/bmchttp"
 	"yunion.io/x/onecloud/pkg/cloudcommon/types"
-	"yunion.io/x/onecloud/pkg/httperrors"
 )
 
 type sDriver struct{}
@@ -38,13 +36,13 @@ func (d *sDriver) Match(manufacture string) bool {
 }
 
 func (d *sDriver) GetConsoleJNLP(ctx context.Context, input *api.ConsoleJNLPInput) (string, error) {
-	return bmchttp.RunPlan(ctx, d.GetName(), input, ztePlan(), bmchttp.KindJNLP)
+	return openJNLP(ctx, input)
 }
 
 func (d *sDriver) GetHTML5Console(ctx context.Context, input *api.ConsoleJNLPInput) (string, error) {
-	return "", httperrors.NewNotImplementedError("HTML5 viewer at /viewer.html requires the BMC session cookie")
+	return openHTML5(ctx, input)
 }
 
 func (d *sDriver) DetectBMCConsoles(ctx context.Context, input *api.ConsoleJNLPInput) (api.BMCConsoleSupport, error) {
-	return api.DefaultDetectBMCConsoles(ctx, d, input)
+	return detectBMCConsoles(ctx, input)
 }

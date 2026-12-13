@@ -52,7 +52,7 @@ func TestIloHTML5LoginRejected(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	SetHTML5Public("127.0.0.1", "", "", 0, 0)
+	setHTML5PublicForTest(t)
 	u, err := url.Parse(srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestIloHTML5Proxy(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	SetHTML5Public("127.0.0.1", "", "", 0, 0)
+	setHTML5PublicForTest(t)
 	bmc, err := url.Parse(srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +299,7 @@ func TestIloHTML5ProxyIdleClose(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	SetHTML5Public("127.0.0.1", "", "", 0, 0)
+	setHTML5PublicForTest(t)
 	bmc, err := url.Parse(srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -428,9 +428,14 @@ func TestHTML5ProxyPortRangeExhausted(t *testing.T) {
 
 func TestHTML5ProxyInvalidPortRange(t *testing.T) {
 	pub := html5Public{Host: "127.0.0.1", PortStart: 40000, PortEnd: 39999}
-	if _, _, err := pub.portRange(); err == nil {
+	if _, _, err := pub.PortRange(); err == nil {
 		t.Fatal("expected invalid range error")
 	}
+}
+
+func setHTML5PublicForTest(t *testing.T) {
+	t.Helper()
+	SetHTML5Public("127.0.0.1", "", "", 21000, 21099)
 }
 
 func freePort(t *testing.T) int {
