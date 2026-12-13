@@ -20,7 +20,6 @@ import (
 	"yunion.io/x/onecloud/pkg/baremetal/console/api"
 	"yunion.io/x/onecloud/pkg/baremetal/console/bmchttp"
 	"yunion.io/x/onecloud/pkg/cloudcommon/types"
-	"yunion.io/x/onecloud/pkg/httperrors"
 )
 
 type sDriver struct{}
@@ -42,9 +41,9 @@ func (d *sDriver) GetConsoleJNLP(ctx context.Context, input *api.ConsoleJNLPInpu
 }
 
 func (d *sDriver) GetHTML5Console(ctx context.Context, input *api.ConsoleJNLPInput) (string, error) {
-	return "", httperrors.NewNotImplementedError("iBMC ExportKvmStartupFile only returns a JNLP file")
+	return OpenHTML5Console(ctx, d.GetName(), input)
 }
 
 func (d *sDriver) DetectBMCConsoles(ctx context.Context, input *api.ConsoleJNLPInput) (api.BMCConsoleSupport, error) {
-	return api.DefaultDetectBMCConsoles(ctx, d, input)
+	return ProbeBMCConsoles(ctx, d.GetName(), input)
 }

@@ -16,16 +16,9 @@ package hp
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -41,6 +34,7 @@ import (
 	"yunion.io/x/pkg/errors"
 
 	"yunion.io/x/onecloud/pkg/baremetal/console/api"
+	"yunion.io/x/onecloud/pkg/baremetal/console/h5proxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
 )
 
@@ -54,56 +48,23 @@ const (
 	iloTicketTTL = 2 * time.Minute
 	bmcLoginPath = "/json/login_session"
 
-	DefaultHTML5ProxyPortStart = 37000
-	DefaultHTML5ProxyPortEnd   = 37999
+	DefaultHTML5ProxyPortStart = h5proxy.DefaultPortStart
+	DefaultHTML5ProxyPortEnd   = h5proxy.DefaultPortEnd
 )
 
-// html5Public is the address and certificate the browser uses to open the proxy.
-type html5Public struct {
-	Host      string
-	CertFile  string
-	KeyFile   string
-	PortStart int
-	PortEnd   int
-}
+type html5Public = h5proxy.Public
 
 var (
-	html5PublicCfg atomicPublic
-
 	html5ProxyMu sync.Mutex
 	html5Proxies = map[string]*html5Proxy{}
 )
 
-type atomicPublic struct {
-	mu sync.Mutex
-	v  html5Public
-}
-
-func init() {
-	html5PublicCfg.v = html5Public{}
-}
-
-// SetHTML5Public records the address advertised to browsers, the TLS
-// certificate used by iLO HTML5 console proxies, and the inclusive local
-// HTTPS port range for those proxies. An empty certificate pair makes each
-// proxy generate a short-lived certificate. A zero port range uses
-// DefaultHTML5ProxyPortStart/End.
 func SetHTML5Public(host, certFile, keyFile string, portStart, portEnd int) {
-	html5PublicCfg.mu.Lock()
-	html5PublicCfg.v = html5Public{
-		Host:      host,
-		CertFile:  certFile,
-		KeyFile:   keyFile,
-		PortStart: portStart,
-		PortEnd:   portEnd,
-	}
-	html5PublicCfg.mu.Unlock()
+	h5proxy.SetPublic(host, certFile, keyFile, portStart, portEnd)
 }
 
 func currentHTML5Public() html5Public {
-	html5PublicCfg.mu.Lock()
-	defer html5PublicCfg.mu.Unlock()
-	return html5PublicCfg.v
+	return h5proxy.Current()
 }
 
 // CloseHTML5Proxies stops every running iLO HTML5 proxy and logs out of the BMC.
@@ -231,19 +192,19 @@ func unregisterProxy(p *html5Proxy) {
 }
 
 func newHTML5Proxy(bmcHost, sessionKey string, pub html5Public, idle time.Duration) (*html5Proxy, error) {
-	gate, err := randomToken()
+	gate, err := h5proxy.RandomToken()
 	if err != nil {
 		return nil, errors.Wrap(err, "ilo html5 gate")
 	}
-	ticket, err := randomToken()
+	ticket, err := h5proxy.RandomToken()
 	if err != nil {
 		return nil, errors.Wrap(err, "ilo html5 ticket")
 	}
-	tlsConfig, err := serverTLS(pub, pub.Host)
+	tlsConfig, err := h5proxy.ServerTLS(pub, pub.Host)
 	if err != nil {
 		return nil, err
 	}
-	ln, port, err := listenHTML5(pub, tlsConfig)
+	ln, port, err := h5proxy.ListenTLS(pub, tlsConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +347,7 @@ func (p *html5Proxy) isClosed() bool {
 }
 
 func (p *html5Proxy) refreshTicket() {
-	ticket, err := randomToken()
+	ticket, err := h5proxy.RandomToken()
 	if err != nil {
 		return
 	}
@@ -485,7 +446,7 @@ func (p *html5Proxy) rewrite(pr *httputil.ProxyRequest) {
 }
 
 func (p *html5Proxy) modifyResponse(resp *http.Response) error {
-	rewriteSetCookies(resp.Header)
+	h5proxy.RewriteSetCookies(resp.Header)
 	resp.Header.Add("Set-Cookie", p.sessionCookie().String())
 	resp.Header.Add("Set-Cookie", p.langCookie().String())
 	resp.Header.Add("Set-Cookie", p.gateCookie().String())
@@ -730,143 +691,12 @@ func bmcOrigin(host string) string {
 }
 
 func bmcURLHost(host string) string {
-	if _, _, err := net.SplitHostPort(host); err == nil {
-		return host
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return "[" + ip.String() + "]"
-	}
-	return host
-}
-
-func (pub html5Public) portRange() (int, int, error) {
-	start, end := pub.PortStart, pub.PortEnd
-	if start == 0 && end == 0 {
-		start, end = DefaultHTML5ProxyPortStart, DefaultHTML5ProxyPortEnd
-	}
-	if start <= 0 || end <= 0 || start > end || end > 65535 {
-		return 0, 0, httperrors.NewInputParameterError("invalid html5 proxy port range %d-%d", start, end)
-	}
-	return start, end, nil
-}
-
-func listenHost(publicHost string) string {
-	if net.ParseIP(publicHost) == nil {
-		return "0.0.0.0"
-	}
-	return publicHost
-}
-
-func listenHTML5(pub html5Public, tlsConfig *tls.Config) (net.Listener, int, error) {
-	start, end, err := pub.portRange()
-	if err != nil {
-		return nil, 0, err
-	}
-	host := listenHost(pub.Host)
-	var last error
-	for port := start; port <= end; port++ {
-		ln, err := tls.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)), tlsConfig)
-		if err == nil {
-			return ln, port, nil
-		}
-		last = err
-	}
-	if last == nil {
-		last = errors.Error("no ports available")
-	}
-	return nil, 0, errors.Wrapf(last, "html5 proxy ports %d-%d exhausted", start, end)
-}
-
-func serverTLS(pub html5Public, host string) (*tls.Config, error) {
-	var cert tls.Certificate
-	var err error
-	if pub.CertFile != "" || pub.KeyFile != "" {
-		if pub.CertFile == "" || pub.KeyFile == "" {
-			return nil, httperrors.NewInternalServerError("ilo html5 certificate and key must both be set")
-		}
-		cert, err = tls.LoadX509KeyPair(pub.CertFile, pub.KeyFile)
-		if err != nil {
-			return nil, errors.Wrap(err, "load ilo html5 certificate")
-		}
-	} else {
-		cert, err = selfSignedCert(host)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS12,
-		NextProtos:   []string{"http/1.1"},
-	}, nil
-}
-
-func selfSignedCert(host string) (tls.Certificate, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return tls.Certificate{}, errors.Wrap(err, "ilo html5 key")
-	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return tls.Certificate{}, errors.Wrap(err, "ilo html5 serial")
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: host},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(7 * 24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{"localhost"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
-	} else if host != "" {
-		tmpl.DNSNames = append(tmpl.DNSNames, host)
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		return tls.Certificate{}, errors.Wrap(err, "ilo html5 certificate")
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
-}
-
-func randomToken() (string, error) {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(buf), nil
+	return h5proxy.BMCURLHost(host)
 }
 
 func isWebsocket(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket") &&
 		strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade")
-}
-
-func rewriteSetCookies(h http.Header) {
-	vals := h.Values("Set-Cookie")
-	if len(vals) == 0 {
-		return
-	}
-	h.Del("Set-Cookie")
-	for _, v := range vals {
-		h.Add("Set-Cookie", stripCookieDomain(v))
-	}
-}
-
-func stripCookieDomain(cookie string) string {
-	parts := strings.Split(cookie, ";")
-	kept := make([]string, 0, len(parts))
-	for i, part := range parts {
-		p := strings.TrimSpace(part)
-		if i > 0 && strings.HasPrefix(strings.ToLower(p), "domain=") {
-			continue
-		}
-		kept = append(kept, strings.TrimSpace(part))
-	}
-	return strings.Join(kept, "; ")
 }
 
 func rewriteLocation(resp *http.Response, bmcHost, frontHost string) {
