@@ -336,11 +336,15 @@ func listTotpRecoveryQuestions(ctx context.Context, w http.ResponseWriter, req *
 	appsrv.SendJSON(w, resp)
 }
 
-// 提交OTP 重置密码问题。
+// 提交OTP 重置密码问题。须已通过 TOTP；避免密码-only cookie 改答案后劫持 reset。
 func resetTotpRecoveryQuestions(ctx context.Context, w http.ResponseWriter, req *http.Request) {
-	t, _, err := fetchAuthInfo(ctx, req)
+	t, authToken, err := fetchAuthInfo(ctx, req)
 	if err != nil {
 		httperrors.InvalidCredentialError(ctx, w, "fetchAuthInfo fail: %s", err)
+		return
+	}
+	if !authToken.IsTotpVerified() {
+		httperrors.InvalidCredentialError(ctx, w, "TOTP authentication failed")
 		return
 	}
 
