@@ -113,6 +113,10 @@ Cloudpods还提供了 **AI 云**，一个面向大语言模型（LLM）推理与
 
 欢迎和感谢任何形式的贡献，不局限于贡献代码，流程细节请查看 [CONTRIBUTING](./CONTRIBUTING_zh.md)。
 
+## 贡献者
+
+* [kta1kri](https://github.com/kta1kri)
+
 ## License
 
 Apache license 2.0，详情请看 [LICENSE](./LICENSE)。
