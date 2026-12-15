@@ -114,6 +114,10 @@ See [Release Notes](https://www.cloudpods.org/en/docs/release-notes/) and [Chang
 
 You are welcome to do any kind of contribution to the project. Please refer to [CONTRIBUTING](./CONTRIBUTING.md) for guidelines.
 
+## Contributors
+
+* [kta1kri](https://github.com/kta1kri)
+
 ## License
 
 Apache License 2.0. See [LICENSE](./LICENSE).
