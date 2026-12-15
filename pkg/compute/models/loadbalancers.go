@@ -1698,6 +1698,9 @@ func (lb *SLoadbalancer) PerformAssociateEip(ctx context.Context, userCred mccli
 			return nil, httperrors.NewGeneralError(err)
 		}
 	}
+	if err := db.IsObjectRbacAllowed(ctx, eipObj, userCred, policy.PolicyActionGet); err != nil {
+		return nil, errors.Wrap(err, "eip is not accessible")
+	}
 
 	eip := eipObj.(*SElasticip)
 	eipRegion, err := eip.GetRegion()

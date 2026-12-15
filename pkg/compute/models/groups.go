@@ -741,6 +741,9 @@ func (grp *SGroup) PerformAssociateEip(ctx context.Context, userCred mcclient.To
 			return nil, httperrors.NewGeneralError(err)
 		}
 	}
+	if err := db.IsObjectRbacAllowed(ctx, eipObj, userCred, policy.PolicyActionGet); err != nil {
+		return nil, errors.Wrap(err, "eip is not accessible")
+	}
 
 	eip := eipObj.(*SElasticip)
 
