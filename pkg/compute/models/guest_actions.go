@@ -1063,6 +1063,9 @@ func (self *SGuest) PerformAttachdisk(ctx context.Context, userCred mcclient.Tok
 	if err != nil {
 		return nil, err
 	}
+	if err := db.IsObjectRbacAllowed(ctx, diskObj, userCred, policy.PolicyActionGet); err != nil {
+		return nil, err
+	}
 
 	if err := self.ValidateAttachDisk(ctx, diskObj.(*SDisk)); err != nil {
 		return nil, err
@@ -4455,6 +4458,9 @@ func (self *SGuest) PerformAssociateEip(ctx context.Context, userCred mcclient.T
 		} else {
 			return nil, httperrors.NewGeneralError(err)
 		}
+	}
+	if err := db.IsObjectRbacAllowed(ctx, eipObj, userCred, policy.PolicyActionGet); err != nil {
+		return nil, errors.Wrap(err, "eip is not accessible")
 	}
 
 	eip := eipObj.(*SElasticip)
