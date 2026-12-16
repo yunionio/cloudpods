@@ -641,3 +641,83 @@ func TestPickAiRoutingModelTripsCircuitOnQuota(t *testing.T) {
 		t.Fatalf("second call should use circuit, hits=%d rlog=%#v", hits, rlog2)
 	}
 }
+
+func TestNormalizeAiRoutingRouterUpdatePartialEnableKeepsStoredConfig(t *testing.T) {
+	routing := &SAiRouting{
+		RouterEnabled: false,
+		RouterBackend: api.AiRoutingRouterBackendHTTP,
+		RouterUrl:     "http://127.0.0.1:20000",
+	}
+	enabled := true
+	input := &api.AiRoutingUpdateInput{RouterEnabled: &enabled}
+	if err := normalizeAiRoutingRouterUpdate(context.Background(), nil, routing, input); err != nil {
+		t.Fatalf("enabling router must keep the stored backend/url: %v", err)
+	}
+	if input.RouterUrl != nil || input.RouterBackend != nil ||
+		input.RouterAiProviderId != nil || input.RouterAiModelId != nil {
+		t.Fatalf("omitted router fields must stay nil so stored values are preserved: %+v", input)
+	}
+	// Explicitly recompute the stored effective routing to make sure the update enables it.
+	if err := validateAiRoutingRouterConfig(*input.RouterEnabled, routing.RouterBackend, routing.RouterUrl, "", ""); err != nil {
+		t.Fatalf("stored config should still validate: %v", err)
+	}
+}
+
+func TestNormalizeAiRoutingRouterUpdateClearsUrl(t *testing.T) {
+	routing := &SAiRouting{
+		RouterEnabled: true,
+		RouterBackend: api.AiRoutingRouterBackendHTTP,
+		RouterUrl:     "http://127.0.0.1:20000",
+	}
+	empty := ""
+	input := &api.AiRoutingUpdateInput{RouterUrl: &empty}
+	if err := normalizeAiRoutingRouterUpdate(context.Background(), nil, routing, input); err == nil {
+		t.Fatal("clearing router_url on an enabled http routing must be rejected")
+	}
+}
+
+func TestNormalizeAiRoutingRouterUpdatePreferenceOnly(t *testing.T) {
+	routing := &SAiRouting{
+		RouterEnabled: true,
+		RouterBackend: api.AiRoutingRouterBackendHTTP,
+		RouterUrl:     "http://127.0.0.1:20000",
+	}
+	pref := " Cost "
+	input := &api.AiRoutingUpdateInput{RouterPreference: &pref}
+	if err := normalizeAiRoutingRouterUpdate(context.Background(), nil, routing, input); err != nil {
+		t.Fatalf("preference-only update: %v", err)
+	}
+	if input.RouterPreference == nil || *input.RouterPreference != api.AiRoutingRouterPreferenceCost {
+		t.Fatalf("preference should be normalized, got %v", input.RouterPreference)
+	}
+	if input.RouterUrl != nil || input.RouterBackend != nil {
+		t.Fatalf("omitted fields must stay nil: %+v", input)
+	}
+}
+
+func TestNormalizeAiRoutingRouterUpdateBackendRequiresBoundModel(t *testing.T) {
+	routing := &SAiRouting{
+		RouterEnabled: true,
+		RouterBackend: api.AiRoutingRouterBackendHTTP,
+		RouterUrl:     "http://127.0.0.1:20000",
+	}
+	backend := api.AiRoutingRouterBackendSystemOne
+	input := &api.AiRoutingUpdateInput{RouterBackend: &backend}
+	err := normalizeAiRoutingRouterUpdate(context.Background(), nil, routing, input)
+	if err == nil {
+		t.Fatal("switching to systemone without router_ai_provider_id/router_ai_model_id must fail")
+	}
+}
+
+func TestNormalizeAiRoutingRouterCreateWithoutRouterConfig(t *testing.T) {
+	input := &api.AiRoutingCreateInput{}
+	if err := normalizeAiRoutingRouterCreate(context.Background(), nil, input); err != nil {
+		t.Fatalf("plain create: %v", err)
+	}
+	if input.RouterBackend != "" {
+		t.Fatalf("a routing without any router config must not stamp a default backend, got %q", input.RouterBackend)
+	}
+	if input.RouterPreference != api.AiRoutingRouterPreferenceBalanced {
+		t.Fatalf("preference should default to balanced, got %q", input.RouterPreference)
+	}
+}
