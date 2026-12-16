@@ -218,7 +218,7 @@ func (c *SLVMImageCacheManager) getTotalSize(ctx context.Context) (int64, map[st
 	images := make(map[string]IImageCache, 0)
 	c.cachedImages.Range(func(imgId, imgObj any) bool {
 		img := imgObj.(IImageCache)
-		total += img.GetDesc().SizeMb
+		total += img.GetDiskUsageMb()
 		images[imgId.(string)] = img
 		return true
 	})

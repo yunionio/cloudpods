@@ -47,6 +47,7 @@ const (
 	llmHistMaxAvgSeconds = 3600.0
 
 	llmEngineMeasurement   = "llm_engine"
+	llmCacheMeasurement    = "llm_cache"
 	llmResourceMeasurement = "llm_resource"
 	llmScrapeMeasurement   = "llm_scrape"
 
@@ -72,6 +73,11 @@ var llmRateCounterKeys = []string{
 	"image_count_total",
 	"prefix_cache_hits_total",
 	"prefix_cache_queries_total",
+	"external_prefix_cache_hits_total",
+	"external_prefix_cache_queries_total",
+	"cache_lookup_requested_tokens_total",
+	"cache_lookup_hit_tokens_total",
+	"cache_l1_evicted_chunks_total",
 }
 
 func llmRateWindow() time.Duration {
@@ -145,6 +151,8 @@ var llmEngineMetricAliases = map[string]map[string]string{
 		"vllm:prefix_cache_hit_rate":                 "prefix_cache_hit_rate",
 		"vllm:prefix_cache_hits":                     "prefix_cache_hits_total",
 		"vllm:prefix_cache_queries":                  "prefix_cache_queries_total",
+		"vllm:external_prefix_cache_hits":            "external_prefix_cache_hits_total",
+		"vllm:external_prefix_cache_queries":         "external_prefix_cache_queries_total",
 		"vllm:prompt_tokens":                         "prompt_tokens_total",
 		"vllm:generation_tokens":                     "generation_tokens_total",
 		"vllm:request_success":                       "request_success_total",
@@ -183,6 +191,30 @@ var llmEngineMetricAliases = map[string]map[string]string{
 		"sglang:inter_token_latency_seconds":           "itl_seconds",
 		"sglang:queue_time_seconds":                    "queue_seconds",
 	},
+	// LMCache MP server exposition (see gpustack assets/cache-providers.yaml).
+	// Counter family names are matched with and without the _total suffix by
+	// the parser, so aliases omit it.
+	string(llmapi.LLM_CONTAINER_LMCACHE): {
+		"lmcache_mp_lookup_requested_tokens":              "cache_lookup_requested_tokens_total",
+		"lmcache_mp_lookup_hit_tokens":                    "cache_lookup_hit_tokens_total",
+		"lmcache_mp_l1_evicted_chunks":                    "cache_l1_evicted_chunks_total",
+		"lmcache_mp_l1_memory_usage_bytes":                "cache_l1_usage_bytes",
+		"lmcache_mp_l1_usage_ratio":                       "cache_l1_usage_ratio",
+		"lmcache_mp_l2_usage_bytes":                       "cache_l2_usage_bytes",
+		"lmcache_mp_l0_l1_store_throughput_GB_per_second": "cache_l0_l1_store_throughput_gb_per_second",
+		"lmcache_mp_l0_l1_load_throughput_GB_per_second":  "cache_l0_l1_load_throughput_gb_per_second",
+		"lmcache_mp_l2_store_throughput_GB_per_second":    "cache_l2_store_throughput_gb_per_second",
+		"lmcache_mp_l2_load_throughput_GB_per_second":     "cache_l2_load_throughput_gb_per_second",
+	},
+}
+
+// llmCacheHistogramKeys are the throughput histograms of lmcache; only their
+// per-window average is written to telegraf.
+var llmCacheHistogramKeys = []string{
+	"cache_l0_l1_store_throughput_gb_per_second",
+	"cache_l0_l1_load_throughput_gb_per_second",
+	"cache_l2_store_throughput_gb_per_second",
+	"cache_l2_load_throughput_gb_per_second",
 }
 
 // llmEngineHistogramKeys are normalized keys whose value is derived from a
@@ -203,6 +235,7 @@ var llmEngineHistogramKeys = []string{
 var llmEngineRatioGaugeFields = map[string]struct{}{
 	"kv_cache_usage":        {},
 	"prefix_cache_hit_rate": {},
+	"cache_l1_usage_ratio":  {},
 }
 
 type llmEngineScrapeResult struct {
@@ -278,7 +311,7 @@ func parseLLMMetricsText(backend string, body io.Reader) (map[string]float64, ma
 				out[field] = sum
 			}
 			// Engine gauges are ratios in [0, 1]; store as percent (0-100).
-			if field == "prefix_cache_hit_rate" || field == "kv_cache_usage" {
+			if field == "prefix_cache_hit_rate" || field == "kv_cache_usage" || field == "cache_l1_usage_ratio" {
 				out[field] = out[field] * 100
 			}
 		case io_prometheus_client.MetricType_COUNTER:
@@ -409,8 +442,40 @@ func deriveLLMEngineGauges(prev, cur map[string]float64, elapsedSeconds float64,
 				}
 			}
 		}
+		// Engine-side external KV cache (shared LMCache) hit accounting.
+		if dHits, okHits := counterDelta(rateBase, rateElapsed, "external_prefix_cache_hits_total"); okHits {
+			if dQueries, okQueries := counterDelta(rateBase, rateElapsed, "external_prefix_cache_queries_total"); okQueries {
+				if dQueries > 0 {
+					out["external_prefix_cache_hit_rate"] = (dHits / dQueries) * 100
+				} else {
+					out["external_prefix_cache_hit_rate"] = 0
+				}
+			}
+		}
+		// LMCache MP server lookup throughput and hit rate (percent 0-100).
+		if _, ok := cur["cache_lookup_requested_tokens_total"]; ok {
+			if dReq, okReq := counterDelta(rateBase, rateElapsed, "cache_lookup_requested_tokens_total"); okReq {
+				out["cache_lookup_requested_tokens_per_second"] = dReq / rateElapsed
+				if dHit, okHit := counterDelta(rateBase, rateElapsed, "cache_lookup_hit_tokens_total"); okHit {
+					out["cache_lookup_hit_tokens_per_second"] = dHit / rateElapsed
+					if dReq > 0 {
+						out["cache_hit_rate"] = (dHit / dReq) * 100
+					} else {
+						out["cache_hit_rate"] = 0
+					}
+				}
+			}
+		}
+		if _, ok := cur["cache_l1_evicted_chunks_total"]; ok {
+			if d, ok := counterDelta(rateBase, rateElapsed, "cache_l1_evicted_chunks_total"); ok {
+				out["cache_l1_evicted_chunks_per_second"] = d / rateElapsed
+			}
+		}
 	}
-	for _, key := range llmEngineHistogramKeys {
+	histogramKeys := make([]string, 0, len(llmEngineHistogramKeys)+len(llmCacheHistogramKeys))
+	histogramKeys = append(histogramKeys, llmEngineHistogramKeys...)
+	histogramKeys = append(histogramKeys, llmCacheHistogramKeys...)
+	for _, key := range histogramKeys {
 		dSum, okSum := delta(key + "_sum")
 		dCount, okCount := delta(key + "_count")
 		if okSum && okCount && dCount > 0 {
@@ -826,6 +891,15 @@ func llmTelegrafTags(guestId string, target *llmapi.LLMMetricsTarget, hostId str
 	if target.DeploymentName != "" {
 		tags["llm_deployment_name"] = target.DeploymentName
 	}
+	if target.CacheServiceId != "" {
+		tags["llm_cache_service_id"] = target.CacheServiceId
+	}
+	if target.CacheServiceName != "" {
+		tags["llm_cache_service_name"] = target.CacheServiceName
+	}
+	if target.CacheRole != "" {
+		tags["llm_cache_role"] = target.CacheRole
+	}
 	if target.Backend != "" {
 		tags["llm_backend"] = target.Backend
 	}
@@ -897,7 +971,11 @@ func (s *SGuestMonitorCollector) toLLMTelegrafData(guestId string, report *Guest
 		}
 		if engine.Err == nil && len(engine.Fields) > 0 {
 			status = llmapi.LLMMetricsScrapeStatusSuccess
-			ret = append(ret, fmt.Sprintf("%s,%s %s", llmEngineMeasurement, tagStr, report.mapToStatStr(fields)))
+			measurement := llmEngineMeasurement
+			if strings.EqualFold(strings.TrimSpace(target.Backend), string(llmapi.LLM_CONTAINER_LMCACHE)) {
+				measurement = llmCacheMeasurement
+			}
+			ret = append(ret, fmt.Sprintf("%s,%s %s", measurement, tagStr, report.mapToStatStr(fields)))
 		}
 		ret = append(ret, fmt.Sprintf("%s,%s %s", llmScrapeMeasurement, tagStr,
 			report.mapToStatStr(map[string]interface{}{

@@ -51,13 +51,67 @@ type FitError struct {
 
 // Error returns detailed information of why the guest failed to fit on each host
 func (fe *FitError) Error() string {
-	ss := []string{}
-	for stage, fcs := range fe.FailedCandidateMap {
-		ss = append(ss, fmt.Sprintf("%v(-%v)", stage, len(fcs.Candidates)))
+	stages := make([]string, 0, len(fe.FailedCandidateMap))
+	for stage := range fe.FailedCandidateMap {
+		stages = append(stages, stage)
+	}
+	sort.Strings(stages)
+	ss := make([]string, 0, len(stages))
+	for _, stage := range stages {
+		ss = append(ss, fmt.Sprintf("%v(-%v)", stage, len(fe.FailedCandidateMap[stage].Candidates)))
 	}
 	reasonMsg := fmt.Sprintf("%s filter by %v, session_id=%q", NoResourceAvailableMsg,
 		strings.Join(ss, ", "), fe.Unit.SessionID())
+	if details := fitFailureDetailSamples(fe.FailedCandidateMap, 3); len(details) > 0 {
+		reasonMsg = fmt.Sprintf("%s; reasons: %s", reasonMsg, strings.Join(details, " | "))
+	}
 	return reasonMsg
+}
+
+// fitFailureDetailSamples returns a few unique predicate-level reasons so an
+// upper layer (LLM deployment / operation log) can show why no candidate
+// matched instead of only the predicate name.
+func fitFailureDetailSamples(failed map[string]*FailedCandidates, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	stages := make([]string, 0, len(failed))
+	for stage := range failed {
+		stages = append(stages, stage)
+	}
+	sort.Strings(stages)
+	seen := make(map[string]struct{})
+	out := make([]string, 0, limit)
+	for _, stage := range stages {
+		for i := range failed[stage].Candidates {
+			for _, reason := range failed[stage].Candidates[i].Reasons {
+				msg := strings.TrimSpace(reason.GetReason())
+				if msg == "" {
+					continue
+				}
+				if _, ok := seen[msg]; ok {
+					continue
+				}
+				seen[msg] = struct{}{}
+				out = append(out, truncateSchedulerReason(msg, 240))
+				if len(out) >= limit {
+					return out
+				}
+			}
+		}
+	}
+	return out
+}
+
+func truncateSchedulerReason(reason string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return reason
+	}
+	runes := []rune(reason)
+	if len(runes) <= maxRunes {
+		return reason
+	}
+	return string(runes[:maxRunes]) + "..."
 }
 
 type NoResourceError struct {

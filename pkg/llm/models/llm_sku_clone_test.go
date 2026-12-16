@@ -24,7 +24,7 @@ func sampleCloneSku() *SLLMSku {
 		LLMImageId: "img-1",
 		LLMType:    string(api.LLM_CONTAINER_VLLM),
 		LLMSpec: &api.LLMSpec{
-			Vllm: &api.LLMSpecVllm{PreferredModel: "Qwen3-8B"},
+			Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{PreferredModel: "Qwen3-8B"}},
 		},
 		SMountedModelsResource: SMountedModelsResource{
 			MountedModels: []string{"model-1", "model-2"},

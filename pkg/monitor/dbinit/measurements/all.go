@@ -112,6 +112,7 @@ var All = []SMeasurement{
 
 	llmResource,
 	llmEngine,
+	llmCache,
 	llmScrape,
 
 	rabbitmqOverview,
