@@ -391,6 +391,12 @@ func normalizeAiRoutingRouterCreate(ctx context.Context, userCred mcclient.Token
 			modelKeyHint = mObj.(*SAiModel).ModelKey
 		}
 	}
+	// Do not stamp a default backend on routings that do not configure a router
+	// at all; otherwise every plain routing would persist router_backend="chat".
+	if !input.RouterEnabled && strings.TrimSpace(input.RouterBackend) == "" &&
+		input.RouterUrl == "" && input.RouterAiProviderId == "" && input.RouterAiModelId == "" {
+		return nil
+	}
 	backend, err := normalizeAiRoutingRouterBackend(input.RouterBackend, input.RouterUrl, modelKeyHint)
 	if err != nil {
 		return err
@@ -400,80 +406,61 @@ func normalizeAiRoutingRouterCreate(ctx context.Context, userCred mcclient.Token
 }
 
 func normalizeAiRoutingRouterUpdate(ctx context.Context, userCred mcclient.TokenCredential, routing *SAiRouting, input *api.AiRoutingUpdateInput) error {
-	// ValidateUpdateData's "query" is the URL query string, not the JSON body.
-	// Router fields arrive on input (unmarshaled from body). Frontend always sends
-	// router_enabled when editing router config, so treat that as a full replace.
+	// ValidateUpdateData's "query" is the URL query string, not the JSON body, so
+	// router fields arrive only on input (unmarshaled from the body). Their pointer
+	// type distinguishes "omitted" (nil, keep the stored value) from an explicit
+	// empty value (clear it).
 	effectiveEnabled := routing.RouterEnabled
 	if input.RouterEnabled != nil {
 		effectiveEnabled = *input.RouterEnabled
 	}
-	fullRouterUpdate := input.RouterEnabled != nil
 
 	effectiveUrl := strings.TrimSpace(routing.RouterUrl)
 	effectiveProviderId := strings.TrimSpace(routing.RouterAiProviderId)
 	effectiveModelId := strings.TrimSpace(routing.RouterAiModelId)
 	effectiveBackend := strings.TrimSpace(routing.RouterBackend)
 
-	if fullRouterUpdate {
-		input.RouterUrl = strings.TrimSpace(input.RouterUrl)
-		input.RouterAiProviderId = strings.TrimSpace(input.RouterAiProviderId)
-		input.RouterAiModelId = strings.TrimSpace(input.RouterAiModelId)
-		input.RouterBackend = strings.TrimSpace(input.RouterBackend)
-		input.RouterRoutePath = normalizeAiRoutingRouterRoutePath(input.RouterRoutePath)
-		input.RouterTimeoutSeconds = normalizeAiRoutingRouterTimeoutSeconds(input.RouterTimeoutSeconds)
-		if input.RouterFallbackPolicy != "" {
-			policy, err := normalizeAiRoutingRouterFallbackPolicy(input.RouterFallbackPolicy)
-			if err != nil {
-				return err
-			}
-			input.RouterFallbackPolicy = policy
-		}
-		pref, err := normalizeAiRoutingRouterPreference(input.RouterPreference)
+	if input.RouterUrl != nil {
+		v := strings.TrimSpace(*input.RouterUrl)
+		input.RouterUrl = &v
+		effectiveUrl = v
+	}
+	if input.RouterAiProviderId != nil {
+		v := strings.TrimSpace(*input.RouterAiProviderId)
+		input.RouterAiProviderId = &v
+		effectiveProviderId = v
+	}
+	if input.RouterAiModelId != nil {
+		v := strings.TrimSpace(*input.RouterAiModelId)
+		input.RouterAiModelId = &v
+		effectiveModelId = v
+	}
+	if input.RouterBackend != nil {
+		v := strings.TrimSpace(*input.RouterBackend)
+		input.RouterBackend = &v
+		effectiveBackend = v
+	}
+	if input.RouterRoutePath != nil {
+		v := normalizeAiRoutingRouterRoutePath(*input.RouterRoutePath)
+		input.RouterRoutePath = &v
+	}
+	if input.RouterTimeoutSeconds != nil {
+		v := normalizeAiRoutingRouterTimeoutSeconds(*input.RouterTimeoutSeconds)
+		input.RouterTimeoutSeconds = &v
+	}
+	if input.RouterFallbackPolicy != nil {
+		v, err := normalizeAiRoutingRouterFallbackPolicy(*input.RouterFallbackPolicy)
 		if err != nil {
 			return err
 		}
-		input.RouterPreference = pref
-		effectiveUrl = input.RouterUrl
-		effectiveProviderId = input.RouterAiProviderId
-		effectiveModelId = input.RouterAiModelId
-		effectiveBackend = input.RouterBackend
-	} else {
-		if input.RouterUrl != "" {
-			input.RouterUrl = strings.TrimSpace(input.RouterUrl)
-			effectiveUrl = input.RouterUrl
+		input.RouterFallbackPolicy = &v
+	}
+	if input.RouterPreference != nil {
+		v, err := normalizeAiRoutingRouterPreference(*input.RouterPreference)
+		if err != nil {
+			return err
 		}
-		if input.RouterAiProviderId != "" {
-			input.RouterAiProviderId = strings.TrimSpace(input.RouterAiProviderId)
-			effectiveProviderId = input.RouterAiProviderId
-		}
-		if input.RouterAiModelId != "" {
-			input.RouterAiModelId = strings.TrimSpace(input.RouterAiModelId)
-			effectiveModelId = input.RouterAiModelId
-		}
-		if input.RouterBackend != "" {
-			input.RouterBackend = strings.TrimSpace(input.RouterBackend)
-			effectiveBackend = input.RouterBackend
-		}
-		if input.RouterRoutePath != "" {
-			input.RouterRoutePath = normalizeAiRoutingRouterRoutePath(input.RouterRoutePath)
-		}
-		if input.RouterTimeoutSeconds > 0 {
-			input.RouterTimeoutSeconds = normalizeAiRoutingRouterTimeoutSeconds(input.RouterTimeoutSeconds)
-		}
-		if input.RouterFallbackPolicy != "" {
-			policy, err := normalizeAiRoutingRouterFallbackPolicy(input.RouterFallbackPolicy)
-			if err != nil {
-				return err
-			}
-			input.RouterFallbackPolicy = policy
-		}
-		if input.RouterPreference != "" {
-			pref, err := normalizeAiRoutingRouterPreference(input.RouterPreference)
-			if err != nil {
-				return err
-			}
-			input.RouterPreference = pref
-		}
+		input.RouterPreference = &v
 	}
 
 	if effectiveProviderId != "" || effectiveModelId != "" {
@@ -481,9 +468,9 @@ func normalizeAiRoutingRouterUpdate(ctx context.Context, userCred mcclient.Token
 		if err != nil {
 			return errors.Wrap(err, "resolve router decision model")
 		}
-		if fullRouterUpdate || input.RouterAiProviderId != "" || input.RouterAiModelId != "" {
-			input.RouterAiProviderId = providerId
-			input.RouterAiModelId = modelId
+		if input.RouterAiProviderId != nil || input.RouterAiModelId != nil {
+			input.RouterAiProviderId = &providerId
+			input.RouterAiModelId = &modelId
 		}
 		effectiveProviderId = providerId
 		effectiveModelId = modelId
@@ -499,8 +486,8 @@ func normalizeAiRoutingRouterUpdate(ctx context.Context, userCred mcclient.Token
 	if err != nil {
 		return err
 	}
-	if fullRouterUpdate || input.RouterBackend != "" || strings.TrimSpace(routing.RouterBackend) == "" {
-		input.RouterBackend = backend
+	if input.RouterBackend != nil || strings.TrimSpace(routing.RouterBackend) == "" {
+		input.RouterBackend = &backend
 	}
 	return validateAiRoutingRouterConfig(effectiveEnabled, backend, effectiveUrl, effectiveProviderId, effectiveModelId)
 }
