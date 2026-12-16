@@ -75,13 +75,31 @@ func TestDecodeLLMMetricsTargetDefaults(t *testing.T) {
 	}
 }
 
+func TestDecodeLLMMetricsTargetLMCacheDefaults(t *testing.T) {
+	raw := `{"llm_id":"cache-1","llm_name":"cache","backend":"lmcache","cache_service_id":"svc-1","cache_role":"server"}`
+	got, err := DecodeLLMMetricsTarget(raw)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.MetricsPort != LLM_CACHE_METRICS_PORT {
+		t.Fatalf("metrics port = %d, want %d", got.MetricsPort, LLM_CACHE_METRICS_PORT)
+	}
+	if got.MetricsPath != DefaultLLMMetricsPath {
+		t.Fatalf("metrics path = %q, want %q", got.MetricsPath, DefaultLLMMetricsPath)
+	}
+	if got.CacheServiceId != "svc-1" || got.CacheRole != "server" {
+		t.Fatalf("cache metadata = %+v", got)
+	}
+}
+
 func TestSupportsLLMMetricsScrape(t *testing.T) {
 	cases := map[string]bool{
-		string(LLM_CONTAINER_VLLM):   true,
-		string(LLM_CONTAINER_SGLANG): true,
-		string(LLM_CONTAINER_OLLAMA): false,
-		string(LLM_CONTAINER_DIFY):   false,
-		"":                           false,
+		string(LLM_CONTAINER_VLLM):    true,
+		string(LLM_CONTAINER_SGLANG):  true,
+		string(LLM_CONTAINER_LMCACHE): true,
+		string(LLM_CONTAINER_OLLAMA):  false,
+		string(LLM_CONTAINER_DIFY):    false,
+		"":                            false,
 	}
 	for backend, want := range cases {
 		if got := SupportsLLMMetricsScrape(backend); got != want {

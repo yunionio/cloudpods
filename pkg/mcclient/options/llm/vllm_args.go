@@ -37,10 +37,10 @@ func newVLLMSpecFromArgs(preferredModel string, items []string) (*api.LLMSpecVll
 	if preferredModel == "" && len(customizedArgs) == 0 {
 		return nil, nil
 	}
-	return &api.LLMSpecVllm{
+	return &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 		PreferredModel: preferredModel,
 		CustomizedArgs: customizedArgs,
-	}, nil
+	}}, nil
 }
 
 func parseSGLangCustomizedArgs(items []string) ([]*api.SGLangCustomizedArg, error) {
@@ -73,10 +73,10 @@ func newSGLangSpecFromArgs(preferredModel string, items []string) (*api.LLMSpecS
 	if preferredModel == "" && len(customizedArgs) == 0 {
 		return nil, nil
 	}
-	return &api.LLMSpecSGLang{
+	return &api.LLMSpecSGLang{LLMEngineSpec: api.LLMEngineSpec{
 		PreferredModel: preferredModel,
 		CustomizedArgs: customizedArgs,
-	}, nil
+	}}, nil
 }
 
 func firstNonEmpty(items ...string) string {

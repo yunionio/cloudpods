@@ -35,11 +35,11 @@ func TestSummarizeDistReplicaGroupsIncompleteNotReady(t *testing.T) {
 }
 
 func TestShouldRegisterAiproxySkipsFollower(t *testing.T) {
-	follower := &SLLM{DistRole: api.LLM_DIST_ROLE_FOLLOWER}
+	follower := WithMembership(&SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER})
 	if follower.ShouldRegisterAiproxy() {
 		t.Fatal("follower must not register aiproxy")
 	}
-	leader := &SLLM{DistRole: api.LLM_DIST_ROLE_LEADER}
+	leader := WithMembership(&SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER})
 	if !leader.ShouldRegisterAiproxy() {
 		t.Fatal("leader must register aiproxy")
 	}
@@ -96,52 +96,50 @@ func TestDistGroupIsReadyRequiresCompleteRunningGroup(t *testing.T) {
 	}
 }
 
+func inputWithDist(d api.DistMembership) *api.LLMCreateInput {
+	spec := &api.LLMSpec{}
+	e := spec.EnsureEngine(string(api.LLM_CONTAINER_VLLM))
+	e.Dist = d
+	return &api.LLMCreateInput{LLMSpec: spec}
+}
+
 func TestValidateDistributedMemberCreateInput(t *testing.T) {
-	valid := []api.LLMCreateInput{
-		{},
-		{DistRole: api.LLM_DIST_ROLE_LEADER, DistRank: 0, DistNnodes: 2, DistGroup: 0},
-		{DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 1, DistNnodes: 2, DistLeaderId: "l1", DistGroup: 0},
+	valid := []*api.LLMCreateInput{
+		inputWithDist(api.DistMembership{}),
+		inputWithDist(api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2}),
+		inputWithDist(api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 2, LeaderId: "l1"}),
 	}
 	for i := range valid {
-		if err := validateDistributedMemberCreateInput(&valid[i]); err != nil {
+		if err := validateDistributedMemberCreateInput(valid[i]); err != nil {
 			t.Fatalf("valid input %d rejected: %v", i, err)
 		}
 	}
 
-	invalid := []api.LLMCreateInput{
-		{DistRank: 1},
-		{DistRole: api.LLM_DIST_ROLE_LEADER, DistRank: 1, DistNnodes: 2},
-		{DistRole: api.LLM_DIST_ROLE_LEADER, DistNnodes: 1},
-		{DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 0, DistNnodes: 2, DistLeaderId: "l1"},
-		{DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 2, DistNnodes: 2, DistLeaderId: "l1"},
-		{DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 1, DistNnodes: 2},
-		{DistRole: "bogus"},
+	invalid := []*api.LLMCreateInput{
+		inputWithDist(api.DistMembership{Nnodes: 1, Rank: 1}),
+		inputWithDist(api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: -1, Nnodes: 2}),
+		inputWithDist(api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 2, Nnodes: 2, LeaderId: "l1"}),
+		inputWithDist(api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2, LeaderId: "l1"}),
+		inputWithDist(api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 2}),
+		inputWithDist(api.DistMembership{Nnodes: 2, Rank: 0}),
 	}
 	for i := range invalid {
-		if err := validateDistributedMemberCreateInput(&invalid[i]); err == nil {
+		if err := validateDistributedMemberCreateInput(invalid[i]); err == nil {
 			t.Fatalf("invalid input %d was accepted: %+v", i, invalid[i])
 		}
 	}
 }
 
 func TestValidateDistributedMemberWritePermission(t *testing.T) {
-	if err := validateDistributedMemberWritePermission(nil, &api.LLMCreateInput{}); err != nil {
+	if err := validateDistributedMemberWritePermission(nil, "", inputWithDist(api.DistMembership{})); err != nil {
 		t.Fatalf("plain instance rejected: %v", err)
 	}
-	internal := &api.LLMCreateInput{
-		DistRole:        api.LLM_DIST_ROLE_LEADER,
-		DistNnodes:      2,
-		LLMDeploymentId: "dep",
-	}
-	if err := validateDistributedMemberWritePermission(nil, internal); err != nil {
+	internal := inputWithDist(api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2})
+	if err := validateDistributedMemberWritePermission(nil, "dep", internal); err != nil {
 		t.Fatalf("deployment-scoped member rejected: %v", err)
 	}
-	standalone := &api.LLMCreateInput{
-		DistRole:   api.LLM_DIST_ROLE_FOLLOWER,
-		DistRank:   1,
-		DistNnodes: 2,
-	}
-	if err := validateDistributedMemberWritePermission(nil, standalone); err == nil {
+	standalone := inputWithDist(api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 2, LeaderId: "l1"})
+	if err := validateDistributedMemberWritePermission(nil, "", standalone); err == nil {
 		t.Fatal("standalone dist member must require admin")
 	}
 }

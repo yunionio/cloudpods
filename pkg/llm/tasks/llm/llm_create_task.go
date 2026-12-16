@@ -24,10 +24,14 @@ func init() {
 }
 
 func (task *LLMCreateTask) taskFailed(ctx context.Context, llm *models.SLLM, err error) {
-	llm.SetStatus(ctx, task.UserCred, api.LLM_STATUS_CREATE_FAIL, err.Error())
-	db.OpsLog.LogEvent(llm, db.ACT_CREATE, err, task.UserCred)
-	logclient.AddActionLogWithStartable(task, llm, logclient.ACT_CREATE, err, task.UserCred, false)
-	task.SetStageFailed(ctx, jsonutils.NewString(err.Error()))
+	reason := models.NormalizeLLMFailureReason(err.Error())
+	if reason == "" {
+		reason = err.Error()
+	}
+	llm.SetStatus(ctx, task.UserCred, api.LLM_STATUS_CREATE_FAIL, reason)
+	db.OpsLog.LogEvent(llm, db.ACT_CREATE, reason, task.UserCred)
+	logclient.AddActionLogWithStartable(task, llm, logclient.ACT_CREATE, reason, task.UserCred, false)
+	task.SetStageFailed(ctx, jsonutils.NewString(reason))
 }
 
 func (task *LLMCreateTask) taskComplete(ctx context.Context, llm *models.SLLM, status string) {
@@ -135,7 +139,7 @@ func (task *LLMCreateTask) OnLLMRefreshStatusComplete(ctx context.Context, llm *
 			// Internal distributed ports (master / DP RPC) are plumbing between
 			// replicas, not user-facing service ports: keep them out of the
 			// access list so llm-url still points at the API port.
-			if llm.IsDistributedMember() && models.IsDistInternalPort(llm.DistGroup, int(portMapping.Port)) {
+			if llm.IsDistributedMember() && models.IsDistInternalPort(llm.GetDistGroup(), int(portMapping.Port)) {
 				continue
 			}
 			access := models.SAccessInfo{}

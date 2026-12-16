@@ -851,6 +851,31 @@ func (s *sPodGuestInstance) HasContainerNvidiaGpu() bool {
 	return false
 }
 
+// containerSpecRequestsNvidiaDevices reports whether the platform container
+// spec explicitly asks the NVIDIA runtime for devices. Image-baked envs are not
+// part of spec.Envs, so containers merely inheriting
+// NVIDIA_VISIBLE_DEVICES=all from an NVIDIA base image still get "void".
+func containerSpecRequestsNvidiaDevices(spec *hostapi.ContainerSpec) bool {
+	if spec == nil {
+		return false
+	}
+	for _, env := range spec.Envs {
+		if env == nil || !strings.EqualFold(strings.TrimSpace(env.Key), "NVIDIA_VISIBLE_DEVICES") {
+			continue
+		}
+		value := strings.TrimSpace(env.Value)
+		if value == "" {
+			continue
+		}
+		switch strings.ToLower(value) {
+		case "void", "none", "null":
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func (s *sPodGuestInstance) GetContainerById(ctrId string) *hostapi.ContainerDesc {
 	ctrs := s.GetContainers()
 	for i := range ctrs {
@@ -2299,7 +2324,13 @@ func (s *sPodGuestInstance) createContainer(ctx context.Context, userCred mcclie
 			return "", err
 		}
 	} else {
-		if hostinfo.Instance().HasContainerNvidiaGpu() {
+		// GPU hosts disable accelerator access for containers that did not ask
+		// for a device claim, unless the platform container spec explicitly
+		// requests NVIDIA devices (e.g. the shared-KV cache server needs all
+		// GPUs to map CUDA IPC handles but must not hold a VRAM claim). Only
+		// spec.Envs is inspected: an image-baked NVIDIA_VISIBLE_DEVICES must
+		// not silently grant GPUs to CPU-only pods.
+		if hostinfo.Instance().HasContainerNvidiaGpu() && !containerSpecRequestsNvidiaDevices(spec) {
 			ctrCfg.Envs = append(ctrCfg.Envs, &runtimeapi.KeyValue{Key: "NVIDIA_VISIBLE_DEVICES", Value: "void"})
 		}
 	}

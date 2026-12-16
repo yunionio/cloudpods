@@ -168,6 +168,12 @@ func (s *sglang) ValidateLLMCreateSpec(ctx context.Context, userCred mcclient.To
 		return nil, err
 	}
 	spec.CustomizedArgs = mergedArgs
+	if !input.SGLang.Dist.IsZero() {
+		spec.Dist = input.SGLang.Dist
+	}
+	if !input.SGLang.PD.IsZero() {
+		spec.PD = input.SGLang.PD
+	}
 
 	return &api.LLMSpec{SGLang: spec}, nil
 }
@@ -196,6 +202,12 @@ func (s *sglang) ValidateLLMUpdateSpec(ctx context.Context, userCred mcclient.To
 			return nil, err
 		}
 		base.CustomizedArgs = customizedArgs
+	}
+	if !input.SGLang.Dist.IsZero() {
+		base.Dist = input.SGLang.Dist
+	}
+	if !input.SGLang.PD.IsZero() {
+		base.PD = input.SGLang.PD
 	}
 
 	return &api.LLMSpec{SGLang: base}, nil
