@@ -39,22 +39,24 @@ func GetLLMPodCreateInput(
 	// arbitrary NCCL ports and must use a VPC (guest) network instead.
 	if llm.IsDistLeader() && isHostLocalLLMCreateInput(input) &&
 		deploymentParallelModeForLLM(llm) == api.LLM_DEPLOYMENT_PARALLEL_MODE_DP {
-		appendDistributedPortMappings(data, api.LLMDistMasterPort(llm.DistGroup), api.LLMDistDPRPCPort(llm.DistGroup))
+		appendDistributedPortMappings(data, api.LLMDistMasterPort(llm.GetDistGroup()), api.LLMDistDPRPCPort(llm.GetDistGroup()))
 	}
 	// Prefill/decode NIXL side channel must be reachable across hosts on hostlocal.
 	if llm.IsPDEngine() && isHostLocalLLMCreateInput(input) {
 		appendDistributedPortMappings(data, api.LLM_PD_NIXL_SIDE_CHANNEL_PORT)
 	}
 
+	lcd := llm.GetLLMContainerDriver()
+	profile, hasProfile := podProfileFor(lcd, llm, sku)
+
 	// generate post overlay info
-	{
+	if !hasProfile || !profile.SkipModelMount {
 		err = llm.UpdateMountedModelFullNames(ctx, userCred, nil, true, input.LLMImageId, input.LLMSkuId)
 		if err != nil {
 			return nil, errors.Wrap(err, "UpdateMountedModelFullNames")
 		}
 	}
 
-	lcd := llm.GetLLMContainerDriver()
 	containers, err := GetDriverPodContainers(ctx, lcd, llm, llmImage, sku, nil, nil, "")
 	if err != nil {
 		return nil, errors.Wrap(err, "GetDriverPodContainers")
@@ -63,9 +65,11 @@ func GetLLMPodCreateInput(
 	// Tell the host agent how to scrape this pod's engine metrics. The target
 	// travels as guest metadata and is only written for pods that run an
 	// inference backend with a mounted model.
-	if metricsTarget := BuildLLMMetricsTarget(llm, sku); metricsTarget != nil {
-		if err := AttachLLMMetricsTarget(data, metricsTarget); err != nil {
-			return nil, errors.Wrap(err, "AttachLLMMetricsTarget")
+	if !hasProfile || !profile.SkipMetrics {
+		if metricsTarget := BuildLLMMetricsTarget(llm, sku); metricsTarget != nil {
+			if err := AttachLLMMetricsTarget(data, metricsTarget); err != nil {
+				return nil, errors.Wrap(err, "AttachLLMMetricsTarget")
+			}
 		}
 	}
 
@@ -75,8 +79,51 @@ func GetLLMPodCreateInput(
 		DisableCgroupCpuLimit:    sku == nil || !skuCgroupLimitEnabled(sku.EnableCgroupCpu),
 		DisableCgroupMemoryLimit: sku == nil || !skuCgroupLimitEnabled(sku.EnableCgroupMemory),
 	}
+	if hasProfile {
+		applyPodProfile(data, profile)
+	}
 
 	return data, nil
+}
+
+func podProfileFor(drv ILLMContainerDriver, llm *SLLM, sku *SLLMSku) (PodProfile, bool) {
+	profiler, ok := drv.(ILLMPodProfile)
+	if !ok || profiler == nil {
+		return PodProfile{}, false
+	}
+	return profiler.PodProfile(llm, sku), true
+}
+
+func applyPodProfile(data *computeapi.ServerCreateInput, profile PodProfile) {
+	if data == nil {
+		return
+	}
+	if profile.VcpuCount > 0 {
+		data.VcpuCount = profile.VcpuCount
+	}
+	if profile.VmemSizeMB > 0 {
+		data.VmemSize = profile.VmemSizeMB
+	}
+	if data.Pod != nil {
+		data.Pod.HostIPC = profile.HostIPC
+	}
+	if profile.SkipGPU {
+		data.IsolatedDevices = nil
+	}
+	if len(profile.Ports) == 0 || len(data.Networks) == 0 || data.Networks[0] == nil {
+		return
+	}
+	mappings := make(computeapi.GuestPortMappings, 0, len(profile.Ports))
+	for _, port := range profile.Ports {
+		if port <= 0 {
+			continue
+		}
+		mappings = append(mappings, &computeapi.GuestPortMapping{
+			Port:     port,
+			Protocol: computeapi.GuestPortMappingProtocolTCP,
+		})
+	}
+	data.Networks[0].PortMappings = mappings
 }
 
 func GetLLMContainers(ctx context.Context, llm *SLLM) ([]*computeapi.SContainer, error) {

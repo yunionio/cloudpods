@@ -181,8 +181,10 @@ const (
 
 	ACT_INSTANCE_GROUP_DISSOCIATE = "instancegroup_dissociate"
 
-	ACT_PREPARE = "prepare"
-	ACT_PROBE   = "probe"
+	ACT_PREPARE              = "prepare"
+	ACT_PROBE                = "probe"
+	ACT_PROBE_CACHE_VERSION  = "probe_cache_version"
+	ACT_ENSURE_LMCACHE_IMAGE = "ensure_lmcache_image"
 
 	ACT_INSTANCE_GROUP_BIND   = "instance_group_bind"
 	ACT_INSTANCE_GROUP_UNBIND = "instance_group_unbind"

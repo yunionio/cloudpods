@@ -90,6 +90,9 @@ func StartService() {
 		if _, err := models.EnsureDefaultEvalImage(context.Background()); err != nil {
 			log.Errorf("ensure default eval llm_image: %v", err)
 		}
+		if _, err := models.EnsureDefaultLMCacheImage(context.Background()); err != nil {
+			log.Errorf("ensure default lmcache llm_image: %v", err)
+		}
 		cron := cronman.InitCronJobManager(true, opts.CronJobWorkerCount, opts.TimeZone)
 		cron.AddJobEveryFewDays("SyncLLMImageContainerImageMeta", 1, 3, 0, 0,
 			models.GetLLMImageManager().SyncContainerImageMeta, true)

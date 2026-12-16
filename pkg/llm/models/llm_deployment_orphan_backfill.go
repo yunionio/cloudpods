@@ -89,7 +89,7 @@ func isOrphanLLMEligibleForBackfill(llm *SLLM) bool {
 	if llm == nil {
 		return false
 	}
-	if llm.LLMDeploymentId != "" || llm.LLMSkuId == "" {
+	if llm.OwnerId != "" || llm.LLMDeploymentId != "" || llm.LLMSkuId == "" {
 		return false
 	}
 	if llm.Deleted || llm.PendingDeleted {
@@ -216,6 +216,8 @@ func (man *SLLMDeploymentManager) adoptOrphanLLM(ctx context.Context, userCred m
 	}
 
 	if _, err := db.Update(llm, func() error {
+		llm.OwnerKind = api.LLMOwnerKindDeployment
+		llm.OwnerId = dep.Id
 		llm.LLMDeploymentId = dep.Id
 		return nil
 	}); err != nil {

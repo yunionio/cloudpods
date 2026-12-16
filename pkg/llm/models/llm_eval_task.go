@@ -342,7 +342,7 @@ func prepareLLMEvalCreateInput(
 
 	if llm != nil {
 		input.LLMId = llm.Id
-		input.LLMDeploymentId = llm.LLMDeploymentId
+		input.LLMDeploymentId = llm.DeploymentId()
 		if dep != nil {
 			input.LLMDeploymentId = dep.Id
 		}

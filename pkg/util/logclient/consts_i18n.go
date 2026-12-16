@@ -560,6 +560,14 @@ func init() {
 		EN("Probe").
 		CN("检测配置"),
 	)
+	t.Set(ACT_PROBE_CACHE_VERSION, i18n.NewTableEntry().
+		EN("Probe Cache Version").
+		CN("探测缓存版本"),
+	)
+	t.Set(ACT_ENSURE_LMCACHE_IMAGE, i18n.NewTableEntry().
+		EN("Ensure LMCache Image").
+		CN("登记 LMCache 镜像"),
+	)
 
 	t.Set(ACT_INSTANCE_GROUP_BIND, i18n.NewTableEntry().
 		EN("Instance Group Bind").
