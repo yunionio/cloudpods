@@ -17,16 +17,17 @@ package storageman
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"yunion.io/x/cloudmux/pkg/cloudprovider"
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/pkg/util/regutils"
 
 	api "yunion.io/x/onecloud/pkg/apis/compute"
-	imageapi "yunion.io/x/onecloud/pkg/apis/image"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db/lockman"
 	"yunion.io/x/onecloud/pkg/hostman/hostutils"
 	"yunion.io/x/onecloud/pkg/hostman/options"
@@ -96,18 +97,40 @@ func (c *SLocalImageCacheManager) loadCache(ctx context.Context) {
 	c.lock.LockRawObject(ctx, "LOCAL", "image-cache")
 	defer c.lock.ReleaseRawObject(ctx, "LOCAL", "image-cache")
 	files, _ := os.ReadDir(c.cachePath)
+	imageIds := make(map[string]struct{})
 	for _, f := range files {
-		if regutils.MatchUUIDExact(f.Name()) {
-			c.LoadImageCache(f.Name())
+		if imageId := imageCacheIdFromName(f.Name()); len(imageId) > 0 {
+			imageIds[imageId] = struct{}{}
 		}
 	}
+	for imageId := range imageIds {
+		c.LoadImageCache(imageId)
+	}
+}
+
+// imageCacheIdFromName extracts the image id from a cache entry name. An entry
+// may be the image data file, its .inf metadata file or the -dir directory
+// unpacked from a TGZ image.
+func imageCacheIdFromName(name string) string {
+	imageId := strings.TrimSuffix(name, _INF_SUFFIX_)
+	imageId = strings.TrimSuffix(imageId, _ACCESS_DIR_SUFFIX_)
+	if !regutils.MatchUUIDExact(imageId) {
+		return ""
+	}
+	return imageId
 }
 
 func (c *SLocalImageCacheManager) LoadImageCache(imageId string) {
 	imageCache := NewLocalImageCache(imageId, c)
-	if imageCache.Load() == nil {
-		c.cachedImages.Store(imageId, imageCache)
+	if err := imageCache.Load(); err != nil {
+		if errors.Cause(err) == cloudprovider.ErrNotFound {
+			log.Debugf("image cache %s is not complete on disk: %v", imageId, err)
+		} else {
+			log.Errorf("fail to load image cache %s: %v", imageId, err)
+		}
+		return
 	}
+	c.cachedImages.Store(imageId, imageCache)
 }
 
 func (c *SLocalImageCacheManager) GetImage(imageId string) IImageCache {
@@ -218,11 +241,8 @@ func (c *SLocalImageCacheManager) PrefetchImageCache(ctx context.Context, data i
 	if len(ret.Name) == 0 {
 		ret.Name = input.ImageId
 	}
-	if imgCache.GetDesc().Format == imageapi.IMAGE_DISK_FORMAT_TGZ {
-		accessDir, err := imgCache.GetAccessDirectory()
-		if err != nil {
-			return nil, errors.Wrapf(err, "untar to %s", accessDir)
-		}
+	if err := imgCache.EnsureAccessible(); err != nil {
+		return nil, errors.Wrapf(err, "EnsureAccessible of image cache %s", imgCache.GetPath())
 	}
 
 	return jsonutils.Marshal(ret), nil
@@ -233,11 +253,11 @@ func (c *SLocalImageCacheManager) getTotalSize(ctx context.Context) (int64, map[
 	images := make(map[string]IImageCache)
 	c.cachedImages.Range(func(imgId, imgObj any) bool {
 		img := imgObj.(IImageCache)
-		imgDesc := img.GetDesc()
-		if imgDesc != nil {
-			total += img.GetDesc().SizeMb
-			images[imgId.(string)] = img
+		if img.GetDesc() == nil {
+			return true
 		}
+		total += img.GetDiskUsageMb()
+		images[imgId.(string)] = img
 		return true
 	})
 	return total, images

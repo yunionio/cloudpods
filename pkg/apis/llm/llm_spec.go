@@ -30,6 +30,7 @@ type LLMSpec struct {
 	ComfyUI     *LLMSpecComfyUI     `json:"comfyui,omitempty"`
 	OpenClaw    *LLMSpecOpenClaw    `json:"openclaw,omitempty"`
 	HermesAgent *LLMSpecHermesAgent `json:"hermes_agent,omitempty"`
+	LMCache     *LLMSpecLMCache     `json:"lmcache,omitempty"`
 }
 
 func (s *LLMSpec) String() string {
@@ -40,7 +41,7 @@ func (s *LLMSpec) IsZero() bool {
 	if s == nil {
 		return true
 	}
-	return s.Ollama == nil && s.Vllm == nil && s.SGLang == nil && s.Dify == nil && s.ComfyUI == nil && s.OpenClaw == nil && s.HermesAgent == nil
+	return s.Ollama == nil && s.Vllm == nil && s.SGLang == nil && s.Dify == nil && s.ComfyUI == nil && s.OpenClaw == nil && s.HermesAgent == nil && s.LMCache == nil
 }
 
 // LLMSpecOllama holds type-specific fields for ollama SKUs.
@@ -58,16 +59,9 @@ func (s *LLMSpecOllama) IsZero() bool {
 	return false
 }
 
-// LLMSpecVllm holds type-specific fields for vllm SKUs (includes PreferredModel).
+// LLMSpecVllm holds vLLM fields. Shared engine fields come from LLMEngineSpec.
 type LLMSpecVllm struct {
-	PreferredModel string `json:"preferred_model"`
-	// On update, a provided customized_args list replaces the previous list.
-	CustomizedArgs []*VllmCustomizedArg `json:"customized_args,omitempty"`
-}
-
-type VllmCustomizedArg struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
+	LLMEngineSpec
 }
 
 func (s *LLMSpecVllm) String() string {
@@ -78,19 +72,12 @@ func (s *LLMSpecVllm) IsZero() bool {
 	if s == nil {
 		return true
 	}
-	return s.PreferredModel == "" && len(s.CustomizedArgs) == 0
+	return s.LLMEngineSpec.IsZero()
 }
 
-// LLMSpecSGLang holds type-specific fields for SGLang SKUs.
+// LLMSpecSGLang holds SGLang fields. Shared engine fields come from LLMEngineSpec.
 type LLMSpecSGLang struct {
-	PreferredModel string `json:"preferred_model"`
-	// On update, a provided customized_args list replaces the previous list.
-	CustomizedArgs []*SGLangCustomizedArg `json:"customized_args,omitempty"`
-}
-
-type SGLangCustomizedArg struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
+	LLMEngineSpec
 }
 
 func (s *LLMSpecSGLang) String() string {
@@ -101,7 +88,28 @@ func (s *LLMSpecSGLang) IsZero() bool {
 	if s == nil {
 		return true
 	}
-	return s.PreferredModel == "" && len(s.CustomizedArgs) == 0
+	return s.LLMEngineSpec.IsZero()
+}
+
+// LLMSpecLMCache is the role of a cache pod (server/coordinator).
+type LLMSpecLMCache struct {
+	Role string `json:"role,omitempty"`
+}
+
+func (s *LLMSpecLMCache) String() string {
+	return jsonutils.Marshal(s).String()
+}
+
+func (s *LLMSpecLMCache) IsZero() bool {
+	return s == nil || s.Role == ""
+}
+
+// EnsureLMCache returns the cache role section, creating it when missing.
+func (s *LLMSpec) EnsureLMCache() *LLMSpecLMCache {
+	if s.LMCache == nil {
+		s.LMCache = &LLMSpecLMCache{}
+	}
+	return s.LMCache
 }
 
 // LLMSpecDify holds type-specific fields for Dify SKUs (multiple image ids + customized envs).

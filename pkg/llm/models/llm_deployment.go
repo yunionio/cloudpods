@@ -21,6 +21,7 @@ import (
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 	"yunion.io/x/onecloud/pkg/mcclient/modules/compute"
 	computeoptions "yunion.io/x/onecloud/pkg/mcclient/options/compute"
+	"yunion.io/x/onecloud/pkg/util/logclient"
 	"yunion.io/x/onecloud/pkg/util/stringutils2"
 )
 
@@ -35,39 +36,37 @@ func GetLLMDeploymentManager() *SLLMDeploymentManager {
 		return llmDeploymentManager
 	}
 	llmDeploymentManager = &SLLMDeploymentManager{
-		SVirtualResourceBaseManager: db.NewVirtualResourceBaseManager(
-			SLLMDeployment{},
-			"llm_deployments_tbl",
-			"llm_deployment",
-			"llm_deployments",
-		),
+		SLLMServiceBaseManager: SLLMServiceBaseManager{
+			SVirtualResourceBaseManager: db.NewVirtualResourceBaseManager(
+				SLLMDeployment{},
+				"llm_deployments_tbl",
+				"llm_deployment",
+				"llm_deployments",
+			),
+		},
 	}
 	llmDeploymentManager.SetVirtualObject(llmDeploymentManager)
 	return llmDeploymentManager
 }
 
 type SLLMDeploymentManager struct {
-	db.SVirtualResourceBaseManager
+	SLLMServiceBaseManager
 	db.SEnabledResourceBaseManager
 }
 
 type SLLMDeployment struct {
-	db.SVirtualResourceBase
+	SLLMServiceBase
 	db.SEnabledResourceBase
-
-	// Default SKU for creating instances (SKU carries model source, backend, categories).
-	// Nullable: may be empty during the brief window when a deployment auto-creates a SKU via SkuSpec.
-	LLMSkuId string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional"`
-
-	// SKU automatically created for this deployment and owned by its lifecycle.
-	// Empty when the deployment reuses an existing SKU.
-	ManagedLLMSkuId string `width:"128" charset:"ascii" nullable:"true" list:"user"`
 
 	// Expected replica count
 	Replicas int `nullable:"false" default:"1" list:"user" create:"optional" update:"user"`
 
 	// Ready replica count (computed, periodically synced)
 	ReadyReplicas int `nullable:"false" default:"0" list:"user"`
+
+	// FailureReason aggregates the current failure status reasons of all
+	// failed replicas (and deployment task/scheduler errors).
+	FailureReason string `charset:"utf8" length:"long" nullable:"true" list:"user" json:"failure_reason,omitempty"`
 
 	// Placement strategy: spread or binpack. Ignored when PlacementMode is manual.
 	PlacementStrategy string `width:"32" charset:"ascii" nullable:"true" default:"spread" list:"user" create:"optional" update:"user"`
@@ -119,8 +118,8 @@ type SLLMDeployment struct {
 	// Auto-restart on error (pointer so framework can distinguish unset / explicit false)
 	RestartOnError *bool `default:"true" list:"user" create:"optional" update:"user"`
 
-	// Extended KV cache config, JSON
-	ExtendedKVCache string `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional" update:"user"`
+	// Extended KV cache config (shared cache service attachment).
+	ExtendedKVCache *api.ExtendedKVCacheConfig `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional" update:"user"`
 
 	// Speculative decoding config, JSON
 	SpeculativeConfig string `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional" update:"user"`
@@ -128,12 +127,8 @@ type SLLMDeployment struct {
 	// Access policy: public, authed, allowed_users
 	AccessPolicy string `width:"32" charset:"ascii" nullable:"true" default:"authed" list:"user" create:"optional" update:"user"`
 
-	// Instance template — captured at create time so scale-up can re-create
-	// new SLLM replicas with the same network / start / mount settings as the originals.
-	// Scale request bodies don't carry these fields.
-	Nets        *api.LLMDeploymentNets `charset:"utf8" length:"medium" nullable:"true" list:"user"`
-	HostPaths   *api.HostPaths         `charset:"utf8" length:"medium" nullable:"true" list:"user"`
-	PreferHosts []string               `charset:"utf8" length:"medium" nullable:"true" list:"user" create:"optional" update:"user"`
+	// Host path mounts captured at create time for scale-up.
+	HostPaths *api.HostPaths `charset:"utf8" length:"medium" nullable:"true" list:"user"`
 
 	// Aiproxy integration (llm sync writes aiproxy catalog via mcclient).
 	AutoRegisterAiproxy bool                 `nullable:"false" default:"false" list:"user" create:"optional" update:"user"`
@@ -143,10 +138,102 @@ type SLLMDeployment struct {
 	// Gateway registration/sync progress (independent from replica-health status).
 	AiproxySyncStatus string `width:"32" charset:"ascii" nullable:"false" default:"disabled" list:"user"`
 
+	// CacheServiceId is the shared KV cache service this deployment attaches to.
+	// It indexes extended_kv_cache.cache_service_id for reverse lookups.
+	CacheServiceId string `width:"128" charset:"ascii" nullable:"true" list:"user" index:"true"`
+
 	// Prefill/decode disaggregation config (JSON). Nil/disabled = ordinary deployment.
 	PDConfig *api.PDDisaggregationConfig `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional" update:"user"`
 	// Router /workers membership reconcile status for PD deployments.
 	PDMembershipStatus string `width:"32" charset:"ascii" nullable:"true" default:"disabled" list:"user"`
+}
+
+// OwnerKind implements ILLMService.
+func (model *SLLMDeployment) OwnerKind() string {
+	return api.LLMOwnerKindDeployment
+}
+
+// ManagedSkuId implements ILLMService.
+func (model *SLLMDeployment) ManagedSkuId() string {
+	return model.ManagedLLMSkuId
+}
+
+// SyncChildren implements ILLMService.
+func (model *SLLMDeployment) SyncChildren(ctx context.Context, userCred mcclient.TokenCredential) error {
+	return model.StartSyncReplicasTask(ctx, userCred, nil)
+}
+
+// OnChildStatusChanged implements ILLMService.
+func (model *SLLMDeployment) OnChildStatusChanged(ctx context.Context, userCred mcclient.TokenCredential, llm *SLLM, oldStatus string) error {
+	if llm == nil {
+		return nil
+	}
+	if oldStatus == llm.Status {
+		if !isDeploymentReplicaFailureStatus(llm.Status) {
+			return nil
+		}
+	} else if !shouldSyncDeploymentOnLLMStatusChange(oldStatus, llm.Status) {
+		return nil
+	}
+	if err := model.SyncReadyReplicas(ctx, userCred); err != nil {
+		return err
+	}
+	// Restart/stop must not delete aiproxy routing or providers; catalog is
+	// removed only on deployment delete or manual unregister.
+	if model.AutoRegisterAiproxy && llm.Status == api.LLM_STATUS_RUNNING && llm.ShouldRegisterAiproxy() {
+		return model.StartAiproxySyncTask(ctx, userCred, llm.Id, "")
+	}
+	return nil
+}
+
+// SetStatus overrides the generic status setter to keep the aggregated failure
+// reason in sync with the deployment status. When the status is unchanged but
+// the failure details changed (for example a child's root cause was updated),
+// it refreshes FailureReason and appends an operation log entry.
+func (model *SLLMDeployment) SetStatus(ctx context.Context, userCred mcclient.TokenCredential, status string, reason string) error {
+	oldStatus := model.Status
+	oldFailureReason := model.FailureReason
+	effectiveReason := reason
+	if IsLLMFailureStatus(status) {
+		effectiveReason = NormalizeLLMFailureReason(reason)
+		if effectiveReason == "" {
+			effectiveReason = reason
+		}
+	}
+	if oldStatus == status {
+		if !deploymentKeepsFailureReason(status) || oldFailureReason == effectiveReason {
+			return nil
+		}
+		if err := model.persistFailureReason(effectiveReason); err != nil {
+			return err
+		}
+		notes := fmt.Sprintf("%s: %s", status, effectiveReason)
+		success := !IsLLMFailureStatus(status)
+		db.OpsLog.LogEvent(model, db.ACT_UPDATE_STATUS, notes, userCred)
+		logclient.AddSimpleActionLog(model, logclient.ACT_UPDATE_STATUS, notes, userCred, success)
+		return nil
+	}
+	if err := model.SLLMServiceBase.SetStatus(ctx, userCred, status, effectiveReason); err != nil {
+		return err
+	}
+	newFailureReason := ""
+	if deploymentKeepsFailureReason(status) {
+		newFailureReason = effectiveReason
+	}
+	return model.persistFailureReason(newFailureReason)
+}
+
+func (model *SLLMDeployment) persistFailureReason(reason string) error {
+	if model.FailureReason == reason {
+		return nil
+	}
+	if _, err := db.Update(model, func() error {
+		model.FailureReason = reason
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "update failure reason")
+	}
+	return nil
 }
 
 func (man *SLLMDeploymentManager) ValidateCreateData(
@@ -369,20 +456,26 @@ func (man *SLLMDeploymentManager) ValidateCreateData(
 	input.ParallelMode = api.NormalizeLLMDeploymentParallelMode(input.ParallelMode)
 
 	llmTypeForPD := ""
+	backendVersionForCache := ""
 	skuGPUsForPD := 0
 	if len(input.LLMSkuId) > 0 {
 		if skuObj, err := GetLLMSkuManager().FetchById(input.LLMSkuId); err == nil {
 			sku := skuObj.(*SLLMSku)
 			llmTypeForPD = sku.LLMType
+			backendVersionForCache = sku.BackendVersion
 			skuGPUsForPD = skuDeviceCount(sku)
 		}
 	} else if input.SkuSpec != nil {
 		llmTypeForPD = input.SkuSpec.LLMType
+		backendVersionForCache = input.SkuSpec.BackendVersion
 		if input.SkuSpec.Devices != nil {
 			skuGPUsForPD = len(*input.SkuSpec.Devices)
 		}
 	}
 	if err := validatePDCreateInput(input, llmTypeForPD, skuGPUsForPD); err != nil {
+		return input, err
+	}
+	if err := validateExtendedKVCacheForDeployment(ctx, userCred, llmTypeForPD, backendVersionForCache, input.ExtendedKVCache); err != nil {
 		return input, err
 	}
 	if input.PDConfig == nil || !input.PDConfig.IsEnabled() {
@@ -401,12 +494,20 @@ func (model *SLLMDeployment) ValidateUpdateData(
 	query jsonutils.JSONObject,
 	input api.LLMDeploymentUpdateInput,
 ) (api.LLMDeploymentUpdateInput, error) {
+	return validateInferenceDeploymentUpdate(ctx, userCred, model, input)
+}
+
+func validateInferenceDeploymentUpdate(
+	ctx context.Context,
+	userCred mcclient.TokenCredential,
+	model *SLLMDeployment,
+	input api.LLMDeploymentUpdateInput,
+) (api.LLMDeploymentUpdateInput, error) {
 	var err error
-	input.VirtualResourceBaseUpdateInput, err = model.SVirtualResourceBase.ValidateUpdateData(ctx, userCred, query, input.VirtualResourceBaseUpdateInput)
+	input.VirtualResourceBaseUpdateInput, err = model.SVirtualResourceBase.ValidateUpdateData(ctx, userCred, nil, input.VirtualResourceBaseUpdateInput)
 	if err != nil {
 		return input, errors.Wrap(err, "validate VirtualResourceBaseUpdateInput")
 	}
-
 	if input.PlacementStrategy != nil && len(*input.PlacementStrategy) > 0 {
 		if !api.LLM_MODEL_PLACEMENT_STRATEGIES.Has(*input.PlacementStrategy) {
 			return input, errors.Wrapf(httperrors.ErrInputParameter,
@@ -469,6 +570,22 @@ func (model *SLLMDeployment) ValidateUpdateData(
 	}
 	if err := validatePDUpdateInput(model, &input, skuGPUsForPD); err != nil {
 		return input, err
+	}
+	if input.ExtendedKVCache != nil {
+		llmType := ""
+		backendVersion := ""
+		if model.LLMSkuId != "" {
+			skuObj, err := GetLLMSkuManager().FetchById(model.LLMSkuId)
+			if err != nil {
+				return input, errors.Wrapf(err, "fetch LLMSku %s", model.LLMSkuId)
+			}
+			sku := skuObj.(*SLLMSku)
+			llmType = sku.LLMType
+			backendVersion = sku.BackendVersion
+		}
+		if err := validateExtendedKVCacheForDeployment(ctx, userCred, llmType, backendVersion, input.ExtendedKVCache); err != nil {
+			return input, err
+		}
 	}
 	if input.GpuMemoryUtilization != nil || input.AutoGpuMemoryUtilization != nil {
 		llmType := ""
@@ -672,6 +789,8 @@ func (man *SLLMDeploymentManager) FetchCustomizeColumns(
 	res := make([]api.LLMDeploymentDetails, len(objs))
 	for i := range res {
 		res[i].VirtualResourceDetails = virtRows[i]
+		res[i].ServiceKind = api.LLMOwnerKindDeployment
+		res[i].PreferHosts = models[i].PreferHosts
 		res[i].Replicas = models[i].Replicas
 		res[i].ReadyReplicas = models[i].ReadyReplicas
 		res[i].PlacementStrategy = models[i].PlacementStrategy
@@ -692,9 +811,11 @@ func (man *SLLMDeploymentManager) FetchCustomizeColumns(
 		res[i].AiproxyModelPrefix = models[i].AiproxyModelPrefix
 		res[i].AiproxyRoutingId = models[i].AiproxyRoutingId
 		res[i].AiproxySyncStatus = models[i].AiproxySyncStatus
+		res[i].FailureReason = models[i].FailureReason
 		res[i].PreferHosts = models[i].PreferHosts
 		res[i].PDConfig = models[i].PDConfig
 		res[i].PDMembershipStatus = models[i].PDMembershipStatus
+		res[i].ExtendedKVCache = models[i].GetExtendedKVCache()
 	}
 
 	// Batch fetch SKU data for source/backend/categories info
@@ -759,6 +880,54 @@ func (man *SLLMDeploymentManager) FetchCustomizeColumns(
 				}
 			}
 		}
+
+		allQ := GetLLMManager().Query().In("llm_deployment_id", modelIds)
+		type totalResult struct {
+			LLMDeploymentId string `json:"llm_deployment_id"`
+			Cnt             int    `json:"cnt"`
+		}
+		var totals []totalResult
+		if err := allQ.GroupBy("llm_deployment_id").AppendField(
+			allQ.Field("llm_deployment_id"),
+			sqlchemy.COUNT("cnt"),
+		).All(&totals); err == nil {
+			totalMap := make(map[string]int, len(totals))
+			for _, t := range totals {
+				totalMap[t.LLMDeploymentId] = t.Cnt
+			}
+			for i, m := range models {
+				res[i].ChildCount = totalMap[m.Id]
+			}
+		}
+	}
+
+	// Failed replica details: include every currently failed replica with its
+	// normalized reason (including unscheduled replicas) so the deployment
+	// list/show is enough to diagnose without walking child resources.
+	if len(modelIds) > 0 {
+		allRows, err := FetchDeploymentMemberRows(modelIds...)
+		if err != nil {
+			log.Errorf("FetchCustomizeColumns fetch failed replica rows: %s", err)
+		} else {
+			failedByDeployment := make(map[string][]distReplicaMemberRow)
+			cmpIds := make([]string, 0)
+			for _, row := range allRows {
+				if !isDeploymentReplicaFailureStatus(row.Status) {
+					continue
+				}
+				failedByDeployment[row.LLMDeploymentId] = append(failedByDeployment[row.LLMDeploymentId], row)
+				if row.CmpId != "" {
+					cmpIds = append(cmpIds, row.CmpId)
+				}
+			}
+			servers := fetchDeploymentServerMap(ctx, cmpIds)
+			for i := range models {
+				rows := failedByDeployment[models[i].Id]
+				if len(rows) > 0 {
+					res[i].FailedReplicas = buildFailedReplicaDetails(rows, servers)
+				}
+			}
+		}
 	}
 
 	// Distributed topology observability: aggregate groups from SLLM rows so
@@ -770,12 +939,7 @@ func (man *SLLMDeploymentManager) FetchCustomizeColumns(
 		}
 	}
 	if len(distModelIds) > 0 {
-		var rows []distReplicaMemberRow
-		err := GetLLMManager().Query(
-			"id", "name", "status",
-			"dist_role", "dist_rank", "dist_nnodes", "dist_leader_id", "dist_group",
-			"cmp_id", "llm_ip", "llm_deployment_id",
-		).In("llm_deployment_id", distModelIds).All(&rows)
+		rows, err := FetchDeploymentMemberRows(distModelIds...)
 		if err != nil {
 			log.Errorf("FetchCustomizeColumns fetch distributed members: %s", err)
 		} else {
@@ -870,8 +1034,8 @@ func fetchDeploymentServerMap(ctx context.Context, ids []string) map[string]comp
 	return out
 }
 
-// ValidateDeleteCondition is intentionally permissive.
-// CustomizeDelete handles cascade deletion of SLLM instances via task.
+// ValidateDeleteCondition is permissive; CustomizeDelete handles cascade
+// deletion of child instances via the shared delete task.
 func (model *SLLMDeployment) ValidateDeleteCondition(ctx context.Context, info jsonutils.JSONObject) error {
 	return nil
 }
@@ -917,10 +1081,7 @@ func (model *SLLMDeployment) SyncReadyReplicas(ctx context.Context, userCred mcc
 		skipAiproxySync = opts[0].SkipAiproxySync
 		forceHealthStatus = opts[0].ForceHealthStatus
 	}
-	var rows []distReplicaMemberRow
-	err := GetLLMManager().Query("id", "name", "status", "dist_role", "dist_rank", "dist_nnodes", "dist_leader_id", "dist_group", "pd_role").
-		Equals("llm_deployment_id", model.Id).
-		All(&rows)
+	rows, err := FetchDeploymentMemberRows(model.Id)
 	if err != nil {
 		return errors.Wrap(err, "fetch replica statuses")
 	}
@@ -939,13 +1100,17 @@ func (model *SLLMDeployment) SyncReadyReplicas(ctx context.Context, userCred mcc
 		}
 	}
 
+	failedReplicas := model.collectDeploymentFailedReplicas(ctx, rows)
+	failureReason := formatDeploymentFailureReason(summary.Running, model.Replicas, failedReplicas)
+
 	// A deployment with recorded group failures keeps its failure status
 	// instead of being flipped back to deploying/partial by later instance
 	// churn; the broken group is preserved for debugging. User actions
 	// (syncstatus / scale / start / stop) reset the counter or pass
-	// ForceHealthStatus to recover.
+	// ForceHealthStatus to recover. Keep refreshing the aggregated reason so
+	// newly arrived scheduler/container details are still visible.
 	if !forceHealthStatus && model.ReconcileFailures > 0 && model.Status == api.LLM_STATUS_CREATE_FAIL {
-		return nil
+		return model.SetStatus(ctx, userCred, model.Status, failureReason)
 	}
 
 	desired := computeDeploymentReplicaStatus(summary, model.Replicas)
@@ -956,7 +1121,7 @@ func (model *SLLMDeployment) SyncReadyReplicas(ctx context.Context, userCred mcc
 		return nil
 	}
 	oldStatus := model.Status
-	if err := model.transitionReplicaHealthStatus(ctx, userCred, desired, summary.Running); err != nil {
+	if err := model.transitionReplicaHealthStatus(ctx, userCred, desired, failureReason); err != nil {
 		return err
 	}
 	if !skipAiproxySync && model.AutoRegisterAiproxy && (desired == api.STATUS_READY || desired == api.LLM_DEPLOYMENT_STATUS_PARTIAL) {
@@ -969,14 +1134,11 @@ func (model *SLLMDeployment) SyncReadyReplicas(ctx context.Context, userCred mcc
 	return nil
 }
 
-func (model *SLLMDeployment) transitionReplicaHealthStatus(ctx context.Context, userCred mcclient.TokenCredential, desired string, running int) error {
+func (model *SLLMDeployment) transitionReplicaHealthStatus(ctx context.Context, userCred mcclient.TokenCredential, desired string, reason string) error {
 	if desired == "" {
 		return nil
 	}
-	if model.Status == desired {
-		return nil
-	}
-	return model.SetStatus(ctx, userCred, desired, fmt.Sprintf("ready_replicas=%d/%d", running, model.Replicas))
+	return model.SetStatus(ctx, userCred, desired, reason)
 }
 
 type deploymentReplicaStatusSummary struct {
@@ -1066,7 +1228,12 @@ func TriggerLLMDeploymentReconcile(ctx context.Context, userCred mcclient.TokenC
 		return
 	}
 	model := modelObj.(*SLLMDeployment)
+	if err := reconcileInferenceDeployment(ctx, userCred, model); err != nil {
+		log.Errorf("TriggerLLMDeploymentReconcile: deployment %s: %s", model.Id, err)
+	}
+}
 
+func reconcileInferenceDeployment(ctx context.Context, userCred mcclient.TokenCredential, model *SLLMDeployment) error {
 	// Refresh ReadyReplicas to reflect the just-changed instance state.
 	if err := model.SyncReadyReplicas(ctx, userCred); err != nil {
 		log.Errorf("TriggerLLMDeploymentReconcile: SyncReadyReplicas for %s: %s", model.Name, err)
@@ -1074,17 +1241,14 @@ func TriggerLLMDeploymentReconcile(ctx context.Context, userCred mcclient.TokenC
 
 	// Don't reconcile if model is being deleted
 	if model.Status == api.LLM_STATUS_DELETING || model.Replicas <= 0 {
-		return
+		return nil
 	}
 
 	// Count current logical replicas (distributed groups count as one) and
 	// detect incomplete groups whose members were partially deleted.
-	var rows []distReplicaMemberRow
-	if err := GetLLMManager().Query("id", "name", "status", "dist_role", "dist_rank", "dist_nnodes", "dist_leader_id", "dist_group").
-		Equals("llm_deployment_id", llmDeploymentId).
-		All(&rows); err != nil {
-		log.Errorf("TriggerLLMDeploymentReconcile: list instances for model %s: %s", llmDeploymentId, err)
-		return
+	rows, err := FetchDeploymentMemberRows(model.Id)
+	if err != nil {
+		return errors.Wrapf(err, "list instances for model %s", model.Id)
 	}
 	groups := groupDistReplicaMembers(rows)
 	// Broken distributed groups are preserved for debugging instead of being
@@ -1095,15 +1259,21 @@ func TriggerLLMDeploymentReconcile(ctx context.Context, userCred mcclient.TokenC
 	if needReconcile {
 		log.Infof("TriggerLLMDeploymentReconcile: model %s has %d/%d logical replicas, triggering reconcile", model.Name, len(groups), model.Replicas)
 		if err := model.StartSyncReplicasTask(ctx, userCred, nil); err != nil {
-			log.Errorf("TriggerLLMDeploymentReconcile: start sync task for model %s: %s", model.Name, err)
+			return errors.Wrapf(err, "start sync task for model %s", model.Name)
 		}
+	}
+	return nil
+}
+
+// PostCreate starts the deployment create task.
+func (model *SLLMDeployment) PostCreate(ctx context.Context, userCred mcclient.TokenCredential, ownerId mcclient.IIdentityProvider, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	model.SVirtualResourceBase.PostCreate(ctx, userCred, ownerId, query, data)
+	if err := inferenceDeploymentPostCreate(ctx, userCred, model, data); err != nil {
+		log.Errorf("SLLMDeployment.PostCreate %s: %s", model.Id, err)
 	}
 }
 
-// PostCreate starts a task to create SLLM instances according to Replicas.
-func (model *SLLMDeployment) PostCreate(ctx context.Context, userCred mcclient.TokenCredential, ownerId mcclient.IIdentityProvider, query jsonutils.JSONObject, data jsonutils.JSONObject) {
-	model.SVirtualResourceBase.PostCreate(ctx, userCred, ownerId, query, data)
-
+func inferenceDeploymentPostCreate(ctx context.Context, userCred mcclient.TokenCredential, model *SLLMDeployment, data jsonutils.JSONObject) error {
 	// Persist instance template (nets / auto_start / host_paths) so later scale operations
 	// can rebuild instances without these fields in the scale request body.
 	input := api.LLMDeploymentCreateInput{}
@@ -1138,6 +1308,14 @@ func (model *SLLMDeployment) PostCreate(ctx context.Context, userCred mcclient.T
 		} else {
 			model.PDMembershipStatus = api.LLM_PD_MEMBERSHIP_DISABLED
 		}
+		if input.ExtendedKVCache != nil && input.ExtendedKVCache.Enabled {
+			cfg := *input.ExtendedKVCache
+			cfg.Normalize()
+			model.ExtendedKVCache = &cfg
+			model.CacheServiceId = strings.TrimSpace(cfg.CacheServiceId)
+		} else {
+			model.CacheServiceId = ""
+		}
 		return nil
 	}); err != nil {
 		log.Errorf("SLLMDeployment.PostCreate persist instance template: %s", err)
@@ -1147,6 +1325,11 @@ func (model *SLLMDeployment) PostCreate(ctx context.Context, userCred mcclient.T
 		log.Errorf("SLLMDeployment.PostCreate start task failed: %s", err)
 		model.SetStatus(ctx, userCred, api.LLM_STATUS_CREATE_FAIL, err.Error())
 	}
+	// The create task ensures a cache server exists on every planned host
+	// before building the engine containers (the host is known there), so no
+	// cache reconcile is started here: an early reconcile would not know the
+	// planned hosts yet and could delete the servers the task just created.
+	return nil
 }
 
 func (model *SLLMDeployment) StartCreateTask(ctx context.Context, userCred mcclient.TokenCredential, data jsonutils.JSONObject) error {
@@ -1175,10 +1358,45 @@ func (model *SLLMDeployment) StartSyncReplicasTask(ctx context.Context, userCred
 	return task.ScheduleRun(nil)
 }
 
-// PostUpdate triggers reconcile when replicas changes.
+// PostUpdate reconciles the deployment after a user update.
 func (model *SLLMDeployment) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
 	model.SVirtualResourceBase.PostUpdate(ctx, userCred, query, data)
+	if err := inferenceDeploymentPostUpdate(ctx, userCred, model, data); err != nil {
+		log.Errorf("SLLMDeployment.PostUpdate %s: %s", model.Id, err)
+	}
+}
 
+func inferenceDeploymentPostUpdate(ctx context.Context, userCred mcclient.TokenCredential, model *SLLMDeployment, data jsonutils.JSONObject) error {
+	if cfg := model.GetExtendedKVCache(); cfg != nil {
+		if _, err := db.Update(model, func() error {
+			model.CacheServiceId = cfg.CacheServiceId
+			return nil
+		}); err != nil {
+			log.Warningf("SLLMDeployment.PostUpdate sync cache_service_id: %s", err)
+		}
+	} else if model.CacheServiceId != "" {
+		if _, err := db.Update(model, func() error {
+			model.CacheServiceId = ""
+			return nil
+		}); err != nil {
+			log.Warningf("SLLMDeployment.PostUpdate clear cache_service_id: %s", err)
+		}
+	}
+	if data.Contains("extended_kv_cache") {
+		// Attach/detach changes the engine's --kv-transfer-config, which is
+		// baked into the container spec. Reconcile the cache service hosts and
+		// restart the instances so the new spec (or its removal) takes effect.
+		if cfg := model.GetExtendedKVCache(); cfg != nil {
+			if obj, err := GetLLMCacheServiceManager().FetchById(cfg.CacheServiceId); err == nil {
+				if err := obj.(*SLLMCacheService).StartSyncTask(ctx, userCred, nil); err != nil {
+					log.Warningf("SLLMDeployment.PostUpdate sync cache service: %s", err)
+				}
+			}
+		}
+		if err := model.StartRestartTask(ctx, userCred, true); err != nil {
+			log.Warningf("SLLMDeployment.PostUpdate restart for cache change: %s", err)
+		}
+	}
 	// Any placement-affecting change is an explicit retry: clear the paused
 	// reconcile state. Reconcile only (re)creates missing groups; existing
 	// healthy groups keep their layout.
@@ -1194,6 +1412,7 @@ func (model *SLLMDeployment) PostUpdate(ctx context.Context, userCred mcclient.T
 			log.Errorf("SLLMDeployment.PostUpdate start aiproxy sync task failed: %s", err)
 		}
 	}
+	return nil
 }
 
 // CustomizeDelete starts a cascade delete task that:
@@ -1523,15 +1742,25 @@ func (model *SLLMDeployment) PerformSyncstatus(
 	input *api.LLMDeploymentSyncstatusInput,
 ) (jsonutils.JSONObject, error) {
 	_ = query
-	if input == nil {
-		input = &api.LLMDeploymentSyncstatusInput{}
-	}
-	if err := model.ValidateSyncstatusInput(ctx, userCred, input); err != nil {
+	_ = input
+	if err := syncInferenceDeploymentStatus(ctx, userCred, model); err != nil {
 		return nil, err
+	}
+	return nil, nil
+}
+
+func syncInferenceDeploymentStatus(
+	ctx context.Context,
+	userCred mcclient.TokenCredential,
+	model *SLLMDeployment,
+) error {
+	input := &api.LLMDeploymentSyncstatusInput{}
+	if err := model.ValidateSyncstatusInput(ctx, userCred, input); err != nil {
+		return err
 	}
 	n, err := model.countDeploymentInstances()
 	if err != nil {
-		return nil, errors.Wrap(err, "count deployment instances")
+		return errors.Wrap(err, "count deployment instances")
 	}
 	if n == 0 {
 		// Recover stuck create_fail / start_fail with no instances: clear the
@@ -1541,19 +1770,19 @@ func (model *SLLMDeployment) PerformSyncstatus(
 		if err := model.SyncReadyReplicas(ctx, userCred, SyncReadyReplicasOptions{
 			ForceHealthStatus: true,
 		}); err != nil {
-			return nil, errors.Wrap(err, "SyncReadyReplicas")
+			return errors.Wrap(err, "SyncReadyReplicas")
 		}
 		if model.Replicas > 0 {
 			if err := model.StartSyncReplicasTask(ctx, userCred, nil); err != nil {
-				return nil, errors.Wrap(err, "StartSyncReplicasTask")
+				return errors.Wrap(err, "StartSyncReplicasTask")
 			}
 		}
-		return nil, nil
+		return nil
 	}
 	if err := model.StartSyncStatusTask(ctx, userCred); err != nil {
-		return nil, errors.Wrap(err, "StartSyncStatusTask")
+		return errors.Wrap(err, "StartSyncStatusTask")
 	}
-	return nil, nil
+	return nil
 }
 
 func (model *SLLMDeployment) StartSyncStatusTask(ctx context.Context, userCred mcclient.TokenCredential) error {
@@ -1566,23 +1795,22 @@ func (model *SLLMDeployment) StartSyncStatusTask(ctx context.Context, userCred m
 }
 
 func (model *SLLMDeployment) CustomizeDelete(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) error {
+	return startLLMServiceDeleteTask(ctx, userCred, model)
+}
+
+// BeforeDelete implements ILLMService.
+func (model *SLLMDeployment) BeforeDelete(ctx context.Context, userCred mcclient.TokenCredential) error {
 	if err := DeleteDeploymentAiproxyResources(ctx, model.Id); err != nil {
-		log.Warningf("CustomizeDelete: delete aiproxy resources for %s: %v", model.Name, err)
+		log.Warningf("BeforeDelete: delete aiproxy resources for %s: %v", model.Name, err)
 	}
-	// Set replicas to 0 to disable self-healing reconcile during teardown
+	// Set replicas to 0 to disable self-healing reconcile during teardown.
 	if _, err := db.Update(model, func() error {
 		model.Replicas = 0
 		return nil
 	}); err != nil {
 		return errors.Wrap(err, "set replicas to 0")
 	}
-
-	model.SetStatus(ctx, userCred, api.LLM_STATUS_DELETING, "")
-	task, err := taskman.TaskManager.NewTask(ctx, "LLMDeploymentDeleteTask", model, userCred, nil, "", "", nil)
-	if err != nil {
-		return errors.Wrap(err, "NewTask LLMDeploymentDeleteTask")
-	}
-	return task.ScheduleRun(nil)
+	return nil
 }
 
 // skuDeviceCount returns the number of GPUs/devices a SKU requests.
@@ -1718,10 +1946,10 @@ func deploymentNetType(nets []*computeapi.NetworkConfig) string {
 // deployment, normalizing empty values to "pp". It is safe for pod create-time
 // checks where the deployment may not exist.
 func deploymentParallelModeForLLM(llm *SLLM) string {
-	if llm == nil || llm.LLMDeploymentId == "" {
+	if llm == nil || llm.DeploymentId() == "" {
 		return api.LLM_DEPLOYMENT_PARALLEL_MODE_PP
 	}
-	obj, err := GetLLMDeploymentManager().FetchById(llm.LLMDeploymentId)
+	obj, err := GetLLMDeploymentManager().FetchById(llm.DeploymentId())
 	if err != nil {
 		return api.LLM_DEPLOYMENT_PARALLEL_MODE_PP
 	}
@@ -1822,7 +2050,19 @@ func RecordDeploymentGroupFailure(ctx context.Context, userCred mcclient.TokenCr
 	// retry: surface the failure immediately.
 	reason := fmt.Sprintf("distributed replica group failed (attempt %d); members kept for debugging", failures)
 	if cause != nil {
-		reason = fmt.Sprintf("%s: %s", reason, cause.Error())
+		causeText := NormalizeLLMFailureReason(cause.Error())
+		if causeText == "" {
+			causeText = cause.Error()
+		}
+		reason = fmt.Sprintf("%s: %s", reason, causeText)
+	}
+	if rows, err := FetchDeploymentMemberRows(deploy.Id); err == nil {
+		failed := deploy.collectDeploymentFailedReplicas(ctx, rows)
+		if len(failed) > 0 {
+			reason = fmt.Sprintf("%s; %s", reason, formatDeploymentFailureReason(deploy.ReadyReplicas, deploy.Replicas, failed))
+		}
+	} else {
+		log.Warningf("RecordDeploymentGroupFailure: fetch members for %s: %s", deploy.Name, err)
 	}
 	log.Warningf("deployment %s group failure #%d: %v", deploy.Name, failures, cause)
 	if err := deploy.SetStatus(ctx, userCred, api.LLM_STATUS_CREATE_FAIL, reason); err != nil {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"yunion.io/x/jsonutils"
+	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
 
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
@@ -46,27 +47,53 @@ func (task *LLMRestartTask) taskFailedWithStatus(ctx context.Context, llm *model
 
 		status = api.LLM_STATUS_START_FAIL
 	}
-	llm.SetStatus(ctx, task.GetUserCred(), status, err)
-	db.OpsLog.LogEvent(llm, "restart", err, task.GetUserCred())
-	logclient.AddActionLogWithStartable(task, llm, logclient.ACT_VM_RESTART, err, task.GetUserCred(), false)
-	llm.NotifyRequest(ctx, task.GetUserCred(), notifyapi.ActionRestart, nil, false)
-	task.SetStageFailed(ctx, jsonutils.NewString(err))
+	reason := models.NormalizeLLMFailureReason(err)
+	if reason == "" {
+		reason = err
+	}
+	if !models.IsLLMDeleting(llm.Status) {
+		llm.SetStatus(ctx, task.GetUserCred(), status, reason)
+		db.OpsLog.LogEvent(llm, "restart", reason, task.GetUserCred())
+		logclient.AddActionLogWithStartable(task, llm, logclient.ACT_VM_RESTART, reason, task.GetUserCred(), false)
+		llm.NotifyRequest(ctx, task.GetUserCred(), notifyapi.ActionRestart, nil, false)
+	}
+	task.SetStageFailed(ctx, jsonutils.NewString(reason))
 }
 
 func (task *LLMRestartTask) taskComplete(ctx context.Context, llm *models.SLLM) {
-	llm.SetStatus(ctx, task.GetUserCred(), api.LLM_STATUS_RUNNING, "restart complete")
-	llm.NotifyRequest(ctx, task.GetUserCred(), notifyapi.ActionRestart, nil, true)
+	if !models.IsLLMDeleting(llm.Status) {
+		llm.SetStatus(ctx, task.GetUserCred(), api.LLM_STATUS_RUNNING, "restart complete")
+		llm.NotifyRequest(ctx, task.GetUserCred(), notifyapi.ActionRestart, nil, true)
+	}
 	task.SetStageComplete(ctx, nil)
 }
 
 func (task *LLMRestartTask) stopComplete(ctx context.Context, d *models.SLLM) {
-	d.SetStatus(ctx, task.GetUserCred(), apis.LLM_STATUS_READY, "stop complete")
-	d.NotifyRequest(ctx, task.GetUserCred(), notifyapi.ActionRestart, nil, true)
+	if !models.IsLLMDeleting(d.Status) {
+		d.SetStatus(ctx, task.GetUserCred(), apis.LLM_STATUS_READY, "stop complete")
+		d.NotifyRequest(ctx, task.GetUserCred(), notifyapi.ActionRestart, nil, true)
+	}
 	task.SetStageComplete(ctx, nil)
+}
+
+// abortForDelete stops a restart pipeline once the instance enters a deleting
+// state. Delete may be issued while a restart is waiting for the engine to
+// become ready; letting the restart continue would race with server teardown
+// and overwrite the deleting status.
+func (task *LLMRestartTask) abortForDelete(ctx context.Context, llm *models.SLLM) bool {
+	if !models.IsLLMDeleting(llm.Status) {
+		return false
+	}
+	log.Infof("LLMRestartTask: instance %s(%s) is %s, abort restart", llm.Name, llm.Id, llm.Status)
+	task.SetStageComplete(ctx, nil)
+	return true
 }
 
 func (task *LLMRestartTask) OnInit(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 
 	input := api.LLMRestartTaskInput{}
 	task.GetParams().Unmarshal(&input)
@@ -102,6 +129,9 @@ func (task *LLMRestartTask) restartForce() bool {
 
 func (task *LLMRestartTask) OnSyncLLMInitStatusComplete(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 
 	srv, err := llm.GetServer(ctx)
 	if err != nil {
@@ -153,6 +183,9 @@ func (task *LLMRestartTask) OnServerStopCompleteFailed(ctx context.Context, obj 
 
 func (task *LLMRestartTask) OnServerStopComplete(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 	input := apis.LLMRestartTaskInput{}
 	task.GetParams().Unmarshal(&input)
 
@@ -223,6 +256,9 @@ func (task *LLMRestartTask) OnChangeConfigCompleteFailed(ctx context.Context, ob
 
 func (task *LLMRestartTask) OnChangeConfigComplete(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 	input := apis.LLMRestartTaskInput{}
 	task.GetParams().Unmarshal(&input)
 
@@ -246,6 +282,9 @@ func (task *LLMRestartTask) OnRebindVolumeCompleteFailed(ctx context.Context, ob
 
 func (task *LLMRestartTask) OnRebindVolumeComplete(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 	input := apis.LLMRestartTaskInput{}
 	task.GetParams().Unmarshal(&input)
 
@@ -289,6 +328,9 @@ func (task *LLMRestartTask) OnDiskResizeCompleteFailed(ctx context.Context, obj 
 
 func (task *LLMRestartTask) OnDiskResizeComplete(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 	input := apis.LLMRestartTaskInput{}
 	task.GetParams().Unmarshal(&input)
 
@@ -392,6 +434,9 @@ func (task *LLMRestartTask) OnResetDiskCompleteFailed(ctx context.Context, obj d
 
 func (task *LLMRestartTask) OnResetDiskComplete(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 	input := apis.LLMRestartTaskInput{}
 	task.GetParams().Unmarshal(&input)
 
@@ -418,6 +463,9 @@ func (task *LLMRestartTask) OnResetDiskComplete(ctx context.Context, obj db.ISta
 // image/SKU and starts the server. disk is empty for instances without a data
 // disk.
 func (task *LLMRestartTask) updateContainersAndStart(ctx context.Context, llm *models.SLLM, input *apis.LLMRestartTaskInput, disk *computeapi.DiskDetails) {
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 	imageId := llm.LLMImageId
 	if len(input.ImageId) > 0 {
 		imageId = input.ImageId
@@ -503,14 +551,37 @@ func (task *LLMRestartTask) updateContainersAndStart(ctx context.Context, llm *m
 
 func (task *LLMRestartTask) OnStartComplete(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
 	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
 	// Distributed followers do not serve HTTP; container running is enough.
 	if !llm.IsDistFollower() {
-		if _, err := llm.WaitServiceReady(ctx, task.GetUserCred(), 0); err != nil {
-			task.taskFailed(ctx, llm, errors.Wrap(err, "WaitServiceReady").Error())
-			return
-		}
+		// Poll readiness asynchronously: this stage holds the llm object lock,
+		// and waiting for model startup here would block a concurrent delete
+		// (LLMDeleteTask waits for the same lock) for the full ready timeout.
+		task.SetStage("OnServiceReady", nil)
+		worker.BackupTaskRun(task, func() (jsonutils.JSONObject, error) {
+			if _, err := llm.WaitServiceReady(ctx, task.GetUserCred(), 0); err != nil {
+				return nil, errors.Wrap(err, "WaitServiceReady")
+			}
+			return nil, nil
+		})
+		return
 	}
 	task.taskComplete(ctx, llm)
+}
+
+func (task *LLMRestartTask) OnServiceReady(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
+	llm := obj.(*models.SLLM)
+	if task.abortForDelete(ctx, llm) {
+		return
+	}
+	task.taskComplete(ctx, llm)
+}
+
+func (task *LLMRestartTask) OnServiceReadyFailed(ctx context.Context, obj db.IStandaloneModel, err jsonutils.JSONObject) {
+	llm := obj.(*models.SLLM)
+	task.taskFailed(ctx, llm, err.String())
 }
 
 func (task *LLMRestartTask) OnStartCompleteFailed(ctx context.Context, obj db.IStandaloneModel, err jsonutils.JSONObject) {

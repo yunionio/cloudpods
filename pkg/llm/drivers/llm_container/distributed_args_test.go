@@ -20,12 +20,7 @@ func TestBuildVLLMDistributedFlagsMPOnlyFollower(t *testing.T) {
 			Devices: fourA100Devices(),
 		},
 	}
-	llm := &models.SLLM{
-		DistRole:       api.LLM_DIST_ROLE_FOLLOWER,
-		DistRank:       1,
-		DistNnodes:     2,
-		DistMasterAddr: "10.0.0.1",
-	}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 2, MasterAddr: "10.0.0.1"})
 	llm.Devices = fourA100Devices()
 	tp, flags, _, err := buildVLLMDistributedFlags(llm, sku, []string{"--tensor-parallel-size=8"})
 	if err != nil {
@@ -52,11 +47,7 @@ func TestBuildVLLMDistributedFlagsLeaderNoHeadless(t *testing.T) {
 			Devices: fourA100Devices(),
 		},
 	}
-	llm := &models.SLLM{
-		DistRole:   api.LLM_DIST_ROLE_LEADER,
-		DistRank:   0,
-		DistNnodes: 2,
-	}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2})
 	llm.Devices = fourA100Devices()
 	_, flags, _, err := buildVLLMDistributedFlags(llm, sku, nil)
 	if err != nil {
@@ -78,7 +69,7 @@ func TestBuildVLLMDistributedFlagsLeaderNoHeadless(t *testing.T) {
 
 func TestBuildVLLMDistributedFlagsEmitsPCP(t *testing.T) {
 	sku := &models.SLLMSku{SLLMSkuBase: models.SLLMSkuBase{Devices: fourA100Devices()}}
-	llm := &models.SLLM{DistRole: api.LLM_DIST_ROLE_LEADER, DistRank: 0, DistNnodes: 2}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2})
 	llm.Devices = fourA100Devices()
 	_, flags, _, err := buildVLLMDistributedFlags(llm, sku, []string{"--prefill-context-parallel-size=2"})
 	if err != nil {
@@ -93,11 +84,7 @@ func TestBuildVLLMDistributedFlagsEmitsPCP(t *testing.T) {
 func TestBuildVLLMDistributedFlagsNestedStartRank(t *testing.T) {
 	// 4 nodes x 4 GPUs, TP=8 => each DP rank spans 2 nodes, node 2 starts DP rank 1.
 	sku := &models.SLLMSku{SLLMSkuBase: models.SLLMSkuBase{Devices: fourA100Devices()}}
-	llm := &models.SLLM{
-		DistRole:   api.LLM_DIST_ROLE_FOLLOWER,
-		DistRank:   2,
-		DistNnodes: 4,
-	}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 2, Nnodes: 4})
 	llm.Devices = fourA100Devices()
 	_, flags, _, err := buildVLLMDistributedFlags(llm, sku, []string{"--tensor-parallel-size=8"})
 	if err != nil {
@@ -111,7 +98,7 @@ func TestBuildVLLMDistributedFlagsNestedStartRank(t *testing.T) {
 
 func TestBuildVLLMDistributedFlagsInvalidTopologyFails(t *testing.T) {
 	sku := &models.SLLMSku{SLLMSkuBase: models.SLLMSkuBase{Devices: fourA100Devices()}}
-	llm := &models.SLLM{DistRole: api.LLM_DIST_ROLE_LEADER, DistRank: 0, DistNnodes: 2}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2})
 	llm.Devices = fourA100Devices()
 	if _, _, _, err := buildVLLMDistributedFlags(llm, sku, []string{"--data-parallel-size=3"}); err == nil {
 		t.Fatal("expected topology error")
@@ -121,11 +108,7 @@ func TestBuildVLLMDistributedFlagsInvalidTopologyFails(t *testing.T) {
 func TestBuildVLLMDistributedFlagsDPOnlyStartRank(t *testing.T) {
 	// 2 nodes x 4 GPUs, TP=4 => one DP rank per node; node 1 starts at rank 1.
 	sku := &models.SLLMSku{SLLMSkuBase: models.SLLMSkuBase{Devices: fourA100Devices()}}
-	llm := &models.SLLM{
-		DistRole:   api.LLM_DIST_ROLE_FOLLOWER,
-		DistRank:   1,
-		DistNnodes: 2,
-	}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 2})
 	llm.Devices = fourA100Devices()
 	_, flags, _, err := buildVLLMDistributedFlags(llm, sku, []string{"--tensor-parallel-size=4"})
 	if err != nil {
@@ -175,12 +158,7 @@ func TestBuildSGLangDistributedFlags(t *testing.T) {
 			Devices: &api.Devices{{Model: "A100"}, {Model: "A100"}},
 		},
 	}
-	llm := &models.SLLM{
-		DistRole:       api.LLM_DIST_ROLE_FOLLOWER,
-		DistRank:       1,
-		DistNnodes:     2,
-		DistMasterAddr: "10.0.0.2",
-	}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 2, MasterAddr: "10.0.0.2"})
 	llm.Devices = &api.Devices{{Model: "A100"}, {Model: "A100"}}
 	tp, flags, err := buildSGLangDistributedFlags(llm, sku, nil)
 	if err != nil {
@@ -203,7 +181,7 @@ func TestBuildSGLangDistributedFlags(t *testing.T) {
 
 func TestBuildSGLangDistributedFlagsRespectsUserPP(t *testing.T) {
 	sku := &models.SLLMSku{SLLMSkuBase: models.SLLMSkuBase{Devices: &api.Devices{{Model: "A100"}, {Model: "A100"}}}}
-	llm := &models.SLLM{DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 1, DistNnodes: 4}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 4})
 	llm.Devices = &api.Devices{{Model: "A100"}, {Model: "A100"}}
 	_, flags, err := buildSGLangDistributedFlags(llm, sku, []string{"--pp-size=3"})
 	if err != nil {
@@ -216,7 +194,7 @@ func TestBuildSGLangDistributedFlagsRespectsUserPP(t *testing.T) {
 
 	// A pp larger than the node count makes the world size exceed the GPUs in
 	// the group and must be rejected at pod create.
-	small := &models.SLLM{DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 1, DistNnodes: 3}
+	small := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 3})
 	small.Devices = &api.Devices{{Model: "A100"}, {Model: "A100"}}
 	_, _, err = buildSGLangDistributedFlags(small, sku, []string{"--pp-size=4"})
 	if err == nil {
@@ -231,7 +209,7 @@ func TestSplitDistributedBackendParametersKeepsUserTopology(t *testing.T) {
 	// pp-size 2 on a 3-node group: smaller than the node count (so a valid
 	// world size) but different from the default, proving the user value wins.
 	raw := []string{"--pp-size=2", "--gpu-memory-utilization=0.9"}
-	distLLM := &models.SLLM{DistRole: api.LLM_DIST_ROLE_LEADER, DistRank: 0, DistNnodes: 3}
+	distLLM := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 3})
 
 	// Single-node replicas keep every parameter untouched.
 	topo, cmd := splitDistributedBackendParameters(raw, &models.SLLM{}, protectedDistributedSGLangKeys())
@@ -265,7 +243,7 @@ func TestSplitDistributedBackendParametersKeepsUserTopology(t *testing.T) {
 
 func TestSplitDistributedBackendParametersKeepsVLLMPipelineParallel(t *testing.T) {
 	raw := []string{"--pipeline-parallel-size=2"}
-	llm := &models.SLLM{DistRole: api.LLM_DIST_ROLE_LEADER, DistRank: 0, DistNnodes: 2}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2})
 	llm.Devices = fourA100Devices()
 	sku := &models.SLLMSku{SLLMSkuBase: models.SLLMSkuBase{Devices: fourA100Devices()}}
 
@@ -287,7 +265,7 @@ func TestSplitDistributedBackendParametersKeepsVLLMPipelineParallel(t *testing.T
 }
 
 func TestDistPortsOffsetByGroup(t *testing.T) {
-	llm := &models.SLLM{DistRole: api.LLM_DIST_ROLE_LEADER, DistRank: 0, DistNnodes: 2, DistGroup: 3}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2, Group: 3})
 	if got, want := distMasterPort(llm), api.LLM_DIST_MASTER_PORT+3*api.LLM_DIST_PORT_STRIDE; got != want {
 		t.Fatalf("master port = %d, want %d", got, want)
 	}
@@ -305,14 +283,7 @@ func TestDistPortsOffsetByGroup(t *testing.T) {
 // On a hostlocal network the follower reaches the leader through the leader
 // host's mapped ports, persisted on the member; they override the in-pod math.
 func TestDistPortsPreferHostMappedPorts(t *testing.T) {
-	llm := &models.SLLM{
-		DistRole:       api.LLM_DIST_ROLE_FOLLOWER,
-		DistRank:       1,
-		DistNnodes:     2,
-		DistGroup:      0,
-		DistMasterPort: 23456,
-		DistDPRPCPort:  23457,
-	}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 2, Group: 0, MasterPort: 23456, DPRPCPort: 23457})
 	if got := distMasterPort(llm); got != 23456 {
 		t.Fatalf("master port = %d, want host-mapped 23456", got)
 	}
@@ -360,7 +331,7 @@ func TestDistributedStartScriptPrefixFallsBackToDefaultRouteInterface(t *testing
 }
 
 func TestVLLMDPEnvForLeaderAndFollower(t *testing.T) {
-	leader := &models.SLLM{DistRole: api.LLM_DIST_ROLE_LEADER, DistRank: 0, DistNnodes: 2, DistGroup: 0}
+	leader := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Rank: 0, Nnodes: 2, Group: 0})
 	envs := appendVLLMDPEnv(nil, leader)
 	values := map[string]string{}
 	for _, e := range envs {
@@ -376,14 +347,7 @@ func TestVLLMDPEnvForLeaderAndFollower(t *testing.T) {
 		t.Fatalf("leader script must resolve its own IP: %q", vllmDPEnvScriptPrefix(leader))
 	}
 
-	follower := &models.SLLM{
-		DistRole:       api.LLM_DIST_ROLE_FOLLOWER,
-		DistRank:       1,
-		DistNnodes:     2,
-		DistGroup:      0,
-		DistMasterAddr: "10.0.0.9",
-		DistMasterPort: 23456,
-	}
+	follower := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1, Nnodes: 2, Group: 0, MasterAddr: "10.0.0.9", MasterPort: 23456})
 	envs = appendVLLMDPEnv(nil, follower)
 	values = map[string]string{}
 	for _, e := range envs {

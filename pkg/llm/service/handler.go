@@ -440,6 +440,10 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 		db.SharedResourceManager,
 		db.UserCacheManager,
 		db.TenantCacheManager,
+
+		// Internal spec index table: registered for schema sync only, no API
+		// dispatcher is added for it.
+		models.GetLLMSpecIndexManager(),
 	} {
 		db.RegisterModelManager(manager)
 	}
@@ -456,6 +460,7 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 		models.GetAccessInfoManager(),
 		models.GetLLMContainerManager(),
 		models.GetLLMDeploymentManager(),
+		models.GetLLMCacheServiceManager(),
 		models.GetLLMManager(),
 		models.GetLLMBenchmarkManager(),
 		models.GetLLMBenchmarkPackageManager(),

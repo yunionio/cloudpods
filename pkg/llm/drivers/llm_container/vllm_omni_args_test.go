@@ -85,11 +85,11 @@ func TestBuildVLLMServeFlagsKeepsStageOverrides(t *testing.T) {
 		"/data/models/Qwen3-TTS",
 		1,
 		[]string{"--omni"},
-		&api.LLMSpecVllm{
+		&api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 			CustomizedArgs: []*api.VllmCustomizedArg{
 				{Key: "stage-overrides", Value: overrides},
 			},
-		},
+		}},
 		nil,
 		true,
 	)

@@ -332,7 +332,7 @@ func (v *vllm) GetEffectiveSpec(llm *models.SLLM, sku *models.SLLMSku) interface
 func (v *vllm) ValidateLLMCreateData(ctx context.Context, userCred mcclient.TokenCredential, sku *models.SLLMSku, input *api.LLMCreateInput) (*api.LLMCreateInput, error) {
 	llmType := string(api.LLM_CONTAINER_VLLM)
 	// PD router is CPU-only and has no GPU or model mount. Its image may differ from the SKU.
-	if input != nil && input.PDRole == api.LLM_PD_ROLE_ROUTER {
+	if input != nil && input.LLMSpec != nil && input.LLMSpec.Engine() != nil && input.LLMSpec.Engine().PD.Role == api.LLM_PD_ROLE_ROUTER {
 		return input, nil
 	}
 	if err := models.ValidateRequireDevices(llmType, input.Devices, nil, sku); err != nil {
@@ -428,6 +428,12 @@ func (v *vllm) ValidateLLMCreateSpec(ctx context.Context, userCred mcclient.Toke
 		return nil, err
 	}
 	spec.CustomizedArgs = mergedArgs
+	if !input.Vllm.Dist.IsZero() {
+		spec.Dist = input.Vllm.Dist
+	}
+	if !input.Vllm.PD.IsZero() {
+		spec.PD = input.Vllm.PD
+	}
 
 	return &api.LLMSpec{Vllm: spec}, nil
 }
@@ -459,6 +465,12 @@ func (v *vllm) ValidateLLMUpdateSpec(ctx context.Context, userCred mcclient.Toke
 		}
 		base.CustomizedArgs = customizedArgs
 	}
+	if !input.Vllm.Dist.IsZero() {
+		base.Dist = input.Vllm.Dist
+	}
+	if !input.Vllm.PD.IsZero() {
+		base.PD = input.Vllm.PD
+	}
 
 	return &api.LLMSpec{Vllm: base}, nil
 }
@@ -486,7 +498,7 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	}
 	if llm != nil && llm.IsPDEngine() {
 		if cfg := deploymentPDConfig(llm); cfg != nil {
-			switch llm.PDRole {
+			switch llm.GetPDRole() {
 			case api.LLM_PD_ROLE_PREFILL:
 				if len(cfg.Prefill.BackendParameters) > 0 {
 					backendParameters = append([]string(nil), cfg.Prefill.BackendParameters...)
@@ -497,6 +509,9 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 				}
 			}
 		}
+		backendParameters = filterBackendParametersForPD(backendParameters)
+	}
+	if deploymentHasSharedCache(llm) {
 		backendParameters = filterBackendParametersForPD(backendParameters)
 	}
 	// Embedding/reranker models need a pooling runner. Inject the category-derived
@@ -514,7 +529,7 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	}
 	if llm != nil && llm.IsPDEngine() {
 		if cfg := deploymentPDConfig(llm); cfg != nil {
-			spec := cfg.Role(llm.PDRole)
+			spec := cfg.Role(llm.GetPDRole())
 			pp := spec.PP
 			if pp < 2 && spec.Nnodes >= 2 {
 				pp = spec.Nnodes
@@ -569,13 +584,22 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	if err != nil {
 		return nil, errors.Wrap(err, "build pd engine injection")
 	}
-	if hasPD && len(pdInjection.Args) > 0 {
-		// Append --kv-transfer-config after the serve command body.
-		extra := make([]string, 0, len(pdInjection.Args))
-		for _, a := range pdInjection.Args {
-			extra = append(extra, shellQuoteSingle(a))
-		}
-		startScript = startScript + " " + strings.Join(extra, " ")
+	cacheInjection, cacheSvc, hasCache, err := buildSharedCacheInjection(ctx, llm)
+	if err != nil {
+		return nil, errors.Wrap(err, "build shared cache injection")
+	}
+	kvInjection, hasKV, err := mergePDAndCacheInjection(pdInjection, hasPD, cacheInjection, hasCache)
+	if err != nil {
+		return nil, errors.Wrap(err, "compose kv transfer injection")
+	}
+	if hasKV {
+		startScript = appendInjectionArgsToScript(startScript, kvInjection)
+	}
+	// The SKU/image often carries no parseable vLLM version (e.g. a `latest`
+	// tag). Fail fast with a clear message instead of letting an old vLLM die
+	// later on the connector import.
+	if hasCache && strings.TrimSpace(skuBackendVersion(sku)) == "" {
+		startScript = sharedCacheEngineVersionCheckScript() + "\n" + startScript
 	}
 	if llm != nil && llm.IsDistributedMember() {
 		prefix := distributedStartScriptPrefix()
@@ -606,6 +630,9 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	if hasPD {
 		envs = appendPDEngineEnv(envs, pdInjection, llm)
 	}
+	if hasCache {
+		envs = appendCacheEngineEnv(envs, cacheInjection)
+	}
 	spec := computeapi.ContainerSpec{
 		ContainerSpec: commonapi.ContainerSpec{
 			Command:       []string{"/bin/sh", "-c"},
@@ -632,6 +659,13 @@ func (v *vllm) GetContainerSpec(ctx context.Context, llm *models.SLLM, image *mo
 	// /dev/shm sizing + IPC_LOCK per the vLLM GPUDirect RDMA guidance; Hygon
 	// adds SYS_PTRACE on top (merged, not overwritten).
 	applyInferenceContainerShmAndCapabilities(&spec.ContainerSpec)
+	// LMCache's legacy CUDA IPC path keeps its rendezvous files in /dev/shm.
+	// A cache-attached engine must see the host's /dev/shm (the same tmpfs the
+	// cache server uses), otherwise register_kv_cache fails with
+	// cudaErrorMapBufferObjectFailed. Isolated-IPC mode has no such dependency.
+	if hasCache && !cacheServiceIsolatedIPC(cacheSvc) {
+		applySharedHostShm(&spec)
+	}
 	if hygon {
 		spec.Capabilities.Add = append(spec.Capabilities.Add, "SYS_PTRACE")
 		spec.SecurityContext = &commonapi.ContainerSecurityContext{
@@ -712,8 +746,11 @@ func (v *vllm) GetLLMAccessUrlInfo(ctx context.Context, userCred mcclient.TokenC
 	return models.GetLLMAccessUrlInfo(ctx, userCred, llm, input, "http", api.LLM_VLLM_DEFAULT_PORT)
 }
 
-// StartLLM is a no-op for vLLM because the container entrypoint starts the server.
+// StartLLM detects the vLLM version after the engine is up and stores it on the
+// SKU when the SKU has no declared backend_version. The probe is best-effort
+// and never fails the instance.
 func (v *vllm) StartLLM(ctx context.Context, userCred mcclient.TokenCredential, llm *models.SLLM) error {
+	probeAndPersistVLLMBackendVersion(ctx, llm)
 	return nil
 }
 

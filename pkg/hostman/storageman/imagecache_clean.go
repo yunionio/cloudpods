@@ -79,7 +79,7 @@ func cleanImages(ctx context.Context, manager IImageCacheManger, images map[stri
 				continue
 			}
 
-			log.Infof("cached image %s not found on region, to delete size %dMB ...", imageId, image.GetDesc().SizeMb)
+			log.Infof("cached image %s not found on region, to delete size %dMB ...", imageId, image.GetDiskUsageMb())
 			// not found on region, clean directly
 			if options.HostOptions.ImageCacheCleanupDryRun {
 				continue
@@ -88,7 +88,7 @@ func cleanImages(ctx context.Context, manager IImageCacheManger, images map[stri
 			if err != nil {
 				return deleteSizeMb, errors.Wrapf(err, "RemoveImage %s", imageId)
 			}
-			deleteSizeMb += image.GetDesc().SizeMb
+			deleteSizeMb += image.GetDiskUsageMb()
 		}
 	}
 	log.Infof("to delete non-exist image caches %dMB", deleteSizeMb)
@@ -105,7 +105,7 @@ func cleanImages(ctx context.Context, manager IImageCacheManger, images map[stri
 		img := storageCachedImages[imgId]
 		if img.Reference == 0 && (img.Size == 0 || time.Now().Sub(img.UpdatedAt) > time.Duration(options.HostOptions.ImageCacheExpireDays*86400)*time.Second) {
 			if img.Size == 0 {
-				img.Size = images[imgId].GetDesc().SizeMb * 1024 * 1024
+				img.Size = images[imgId].GetDiskUsageMb() * 1024 * 1024
 			}
 
 			if inUseCacheImageIds.Contains(imgId) {
