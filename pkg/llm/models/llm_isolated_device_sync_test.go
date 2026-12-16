@@ -81,7 +81,7 @@ func TestShouldAlignDeploymentDevicesWithSku(t *testing.T) {
 	if !shouldAlignDeploymentDevicesWithSku(deployed) {
 		t.Fatal("deployment-owned single-node should align")
 	}
-	leader := &SLLM{DistRole: api.LLM_DIST_ROLE_LEADER}
+	leader := WithMembership(&SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER})
 	leader.LLMDeploymentId = "dep-1"
 	if shouldAlignDeploymentDevicesWithSku(leader) {
 		t.Fatal("distributed leader should keep planned devices")
@@ -265,7 +265,7 @@ func TestEffectiveDevicesForIsolatedDeviceSyncOverlay(t *testing.T) {
 	}
 
 	t.Run("distributed member overlay", func(t *testing.T) {
-		member := &SLLM{LLMDeploymentId: "dep-1", DistRole: api.LLM_DIST_ROLE_FOLLOWER, DistRank: 1}
+		member := WithMembership(&SLLM{LLMDeploymentId: "dep-1"}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER, Rank: 1})
 		member.Devices = &planned
 		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())
 		if !overlaid {
@@ -285,7 +285,7 @@ func TestEffectiveDevicesForIsolatedDeviceSyncOverlay(t *testing.T) {
 	})
 
 	t.Run("pd engine overlay", func(t *testing.T) {
-		member := &SLLM{LLMDeploymentId: "dep-1", PDRole: api.LLM_PD_ROLE_PREFILL}
+		member := WithMembership(&SLLM{LLMDeploymentId: "dep-1"}, api.DistMembership{}, api.PDPlacement{Role: api.LLM_PD_ROLE_PREFILL})
 		member.Devices = &planned
 		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())
 		if !overlaid || got == nil || (*got)[0].MemoryMb != 16384 {
@@ -303,7 +303,7 @@ func TestEffectiveDevicesForIsolatedDeviceSyncOverlay(t *testing.T) {
 	})
 
 	t.Run("pd router not overlaid", func(t *testing.T) {
-		router := &SLLM{LLMDeploymentId: "dep-1", PDRole: api.LLM_PD_ROLE_ROUTER}
+		router := WithMembership(&SLLM{LLMDeploymentId: "dep-1"}, api.DistMembership{}, api.PDPlacement{Role: api.LLM_PD_ROLE_ROUTER})
 		empty := api.Devices{}
 		router.Devices = &empty
 		got, overlaid := router.effectiveDevicesForIsolatedDeviceSync(newSKU())
@@ -313,7 +313,7 @@ func TestEffectiveDevicesForIsolatedDeviceSyncOverlay(t *testing.T) {
 	})
 
 	t.Run("model mismatch keeps snapshot", func(t *testing.T) {
-		member := &SLLM{LLMDeploymentId: "dep-1", DistRole: api.LLM_DIST_ROLE_LEADER}
+		member := WithMembership(&SLLM{LLMDeploymentId: "dep-1"}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER})
 		old := api.Devices{{Id: "gpu-1", Model: "H100", DevType: computeapi.GPU_TYPE, SharingMode: computeapi.DEVICE_SHARING_MODE_HAMI, MemoryMb: 8192}}
 		member.Devices = &old
 		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())
@@ -323,7 +323,7 @@ func TestEffectiveDevicesForIsolatedDeviceSyncOverlay(t *testing.T) {
 	})
 
 	t.Run("sharing mode updated", func(t *testing.T) {
-		member := &SLLM{LLMDeploymentId: "dep-1", DistRole: api.LLM_DIST_ROLE_LEADER}
+		member := WithMembership(&SLLM{LLMDeploymentId: "dep-1"}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER})
 		old := api.Devices{{Id: "gpu-1", Model: "A100", DevType: computeapi.GPU_TYPE, SharingMode: computeapi.DEVICE_SHARING_MODE_UNLIMITED}}
 		member.Devices = &old
 		got, overlaid := member.effectiveDevicesForIsolatedDeviceSync(newSKU())

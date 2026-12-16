@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"yunion.io/x/jsonutils"
+	"yunion.io/x/log"
 
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db"
@@ -24,11 +25,15 @@ func init() {
 }
 
 func (task *LLMStartTask) taskFailed(ctx context.Context, llm *models.SLLM, err string) {
-	llm.SetStatus(ctx, task.UserCred, api.LLM_STATUS_START_FAIL, err)
-	db.OpsLog.LogEvent(llm, db.ACT_START, err, task.UserCred)
-	logclient.AddActionLogWithStartable(task, llm, logclient.ACT_START, err, task.UserCred, false)
+	reason := models.NormalizeLLMFailureReason(err)
+	if reason == "" {
+		reason = err
+	}
+	llm.SetStatus(ctx, task.UserCred, api.LLM_STATUS_START_FAIL, reason)
+	db.OpsLog.LogEvent(llm, db.ACT_START, reason, task.UserCred)
+	logclient.AddActionLogWithStartable(task, llm, logclient.ACT_START, reason, task.UserCred, false)
 	// llm.NotifyRequest(ctx, task.GetUserCred(), notify.ActionStart, nil, false)
-	task.SetStageFailed(ctx, jsonutils.NewString(err))
+	task.SetStageFailed(ctx, jsonutils.NewString(reason))
 }
 
 func (task *LLMStartTask) taskComplete(ctx context.Context, llm *models.SLLM) {
@@ -61,6 +66,11 @@ func (t *LLMStartTask) OnStartedFailed(ctx context.Context, llm *models.SLLM, er
 }
 
 func (t *LLMStartTask) OnStarted(ctx context.Context, llm *models.SLLM, reason jsonutils.JSONObject) {
+	if models.IsLLMDeleting(llm.Status) {
+		log.Infof("LLMStartTask: instance %s(%s) is %s, skip StartLLM", llm.Name, llm.Id, llm.Status)
+		t.SetStageComplete(ctx, nil)
+		return
+	}
 	err := llm.GetLLMContainerDriver().StartLLM(ctx, t.GetUserCred(), llm)
 	if err != nil {
 		t.taskFailed(ctx, llm, err.Error())

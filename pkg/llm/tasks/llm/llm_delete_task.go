@@ -114,10 +114,10 @@ func (task *LLMDeleteTask) OnLLMContainerDeleteComplete(ctx context.Context, llm
 		return
 	}
 
-	// Capture LLMDeploymentId before deletion for self-healing reconcile
-	llmDeploymentId := llm.LLMDeploymentId
-	if len(llmDeploymentId) > 0 {
-		if depObj, err := models.GetLLMDeploymentManager().FetchById(llmDeploymentId); err == nil {
+	// Capture ownership before deletion for self-healing reconcile.
+	ownerKind, ownerId := llm.EffectiveOwner()
+	if ownerKind == api.LLMOwnerKindDeployment && len(ownerId) > 0 {
+		if depObj, err := models.GetLLMDeploymentManager().FetchById(ownerId); err == nil {
 			dep := depObj.(*models.SLLMDeployment)
 			if dep.AutoRegisterAiproxy {
 				if err := models.UnsyncLlmInstance(ctx, task.UserCred, dep, llm.Id); err != nil {
@@ -133,11 +133,8 @@ func (task *LLMDeleteTask) OnLLMContainerDeleteComplete(ctx context.Context, llm
 		return
 	}
 
-	// Self-healing: if this instance belonged to an SLLMDeployment, trigger reconcile
-	// to replace it if the model still needs more replicas.
-	if len(llmDeploymentId) > 0 {
-		models.TriggerLLMDeploymentReconcile(ctx, task.UserCred, llmDeploymentId)
-	}
+	// Self-healing: let the owning service replace the instance if needed.
+	models.TriggerLLMServiceReconcile(ctx, task.UserCred, ownerKind, ownerId)
 
 	task.SetStageComplete(ctx, nil)
 }
