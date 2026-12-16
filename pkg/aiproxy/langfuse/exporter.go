@@ -62,23 +62,30 @@ var (
 )
 
 // Configure replaces the process-wide Langfuse exporter.
+//
+// The previous exporter is retired under the lock but closed outside it: Close
+// drains the queue synchronously (HTTP posts), and Emit runs on every request's
+// chatlog.Write path, so holding defaultExporterMu while draining would stall
+// request completion for the whole process.
 func Configure(opts Options) {
 	defaultExporterMu.Lock()
-	defer defaultExporterMu.Unlock()
-	if defaultExporter != nil {
-		defaultExporter.Close()
+	old := defaultExporter
+	defaultExporter = nil
+	defaultExporterMu.Unlock()
+	if old != nil {
+		old.Close()
 	}
 	if !opts.Enabled {
-		defaultExporter = nil
 		return
 	}
 	exp, err := NewExporter(opts)
 	if err != nil {
 		log.Errorf("langfuse configure: %v", err)
-		defaultExporter = nil
 		return
 	}
+	defaultExporterMu.Lock()
 	defaultExporter = exp
+	defaultExporterMu.Unlock()
 }
 
 // Emit queues a chatlog record for Langfuse export (best-effort, non-blocking).
@@ -145,10 +152,12 @@ func (e *Exporter) Emit(rec *chatlog.Record) {
 	if e == nil || rec == nil {
 		return
 	}
+	// Keep the closed check and the send under the same lock that Close takes
+	// before close(e.queue); otherwise a concurrent Close can close the channel
+	// between the check and the send (send on closed channel panic).
 	e.mu.Lock()
-	closed := e.closed
-	e.mu.Unlock()
-	if closed {
+	defer e.mu.Unlock()
+	if e.closed {
 		return
 	}
 	select {

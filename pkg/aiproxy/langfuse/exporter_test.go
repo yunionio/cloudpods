@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -224,4 +225,47 @@ func TestNewExporterProjectIDFromPublicKey(t *testing.T) {
 	if exp.opts.ProjectID != "cmxn2wtow0009o207b3kyhre0" {
 		t.Fatalf("project id=%q", exp.opts.ProjectID)
 	}
+}
+
+// TestExporterConcurrentEmitAndClose covers the Emit/Close race: Emit used to
+// check closed and send on the queue outside the lock, so a concurrent Close
+// could close the channel mid-send (data race / send on closed channel panic).
+// Run with -race to exercise it.
+func TestExporterConcurrentEmitAndClose(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	exp, err := NewExporter(Options{
+		Enabled:   true,
+		BaseURL:   srv.URL,
+		PublicKey: "pk-lf-test",
+		SecretKey: "sk-lf-test",
+		ProjectID: "proj-1",
+	})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 500; j++ {
+				exp.Emit(&chatlog.Record{RequestID: "req-1", Timestamp: time.Now()})
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		exp.Close()
+	}()
+	wg.Wait()
+
+	// Emit after Close must be a no-op, not a panic.
+	exp.Emit(&chatlog.Record{RequestID: "req-2", Timestamp: time.Now()})
+	exp.Close()
 }

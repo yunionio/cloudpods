@@ -159,3 +159,25 @@ func TestPublicDecisionHTTPStatus(t *testing.T) {
 		t.Fatal("busy")
 	}
 }
+
+func TestApplyPublicDecisionSelection(t *testing.T) {
+	candidates := []DecisionCandidate{{Name: "fast"}, {Name: "quality"}}
+
+	out, err := applyPublicDecisionSelection(&DecisionResult{Model: " FAST "}, candidates)
+	if err != nil {
+		t.Fatalf("case-insensitive candidate match should pass: %v", err)
+	}
+	if out.Model != "fast" {
+		t.Fatalf("choice should be normalized to the candidate name, got %q", out.Model)
+	}
+
+	if _, err := applyPublicDecisionSelection(&DecisionResult{Model: "unknown"}, candidates); err == nil {
+		t.Fatal("a model outside the candidates must be rejected")
+	}
+	if _, err := applyPublicDecisionSelection(&DecisionResult{Model: "  "}, candidates); err == nil {
+		t.Fatal("an empty choice must be rejected")
+	}
+	if _, err := applyPublicDecisionSelection(nil, candidates); err == nil {
+		t.Fatal("a nil decision result must be rejected")
+	}
+}

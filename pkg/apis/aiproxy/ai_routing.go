@@ -91,21 +91,23 @@ type AiRoutingCreateInput struct {
 type AiRoutingUpdateInput struct {
 	apis.SharableVirtualResourceBaseUpdateInput
 
-	Priority             int    `json:"priority"`
-	ModelKey             string `json:"model_key"`
-	ModelPattern         string `json:"model_pattern"`
-	AiProxyNodeId        string `json:"ai_proxy_node_id"`
-	RouterEnabled        *bool  `json:"router_enabled"`
-	RouterBackend        string `json:"router_backend"`
-	RouterAiProviderId   string `json:"router_ai_provider_id"`
-	RouterAiModelId      string `json:"router_ai_model_id"`
-	RouterOnUnmatched    *bool  `json:"router_on_unmatched"`
-	RouterUrl            string `json:"router_url"`
-	RouterRoutePath      string `json:"router_route_path"`
-	RouterTimeoutSeconds int    `json:"router_timeout_seconds"`
-	RouterFallbackPolicy string `json:"router_fallback_policy"`
-	RouterPreference     string `json:"router_preference"`
-	Enabled              *bool  `json:"enabled"`
+	Priority      int    `json:"priority"`
+	ModelKey      string `json:"model_key"`
+	ModelPattern  string `json:"model_pattern"`
+	AiProxyNodeId string `json:"ai_proxy_node_id"`
+	RouterEnabled *bool  `json:"router_enabled,omitempty"`
+	// Router fields are pointers so ValidateUpdateData can tell an omitted field
+	// (nil, keep the stored value) from an explicit empty value (clear it).
+	RouterBackend        *string `json:"router_backend,omitempty"`
+	RouterAiProviderId   *string `json:"router_ai_provider_id,omitempty"`
+	RouterAiModelId      *string `json:"router_ai_model_id,omitempty"`
+	RouterOnUnmatched    *bool   `json:"router_on_unmatched,omitempty"`
+	RouterUrl            *string `json:"router_url,omitempty"`
+	RouterRoutePath      *string `json:"router_route_path,omitempty"`
+	RouterTimeoutSeconds *int    `json:"router_timeout_seconds,omitempty"`
+	RouterFallbackPolicy *string `json:"router_fallback_policy,omitempty"`
+	RouterPreference     *string `json:"router_preference,omitempty"`
+	Enabled              *bool   `json:"enabled"`
 }
 
 type AiRoutingDetails struct {

@@ -44,9 +44,9 @@ type PublicDecisionRequest struct {
 
 // PublicDecisionResult is returned to external callers in a decisions/systemone-compatible shape.
 type PublicDecisionResult struct {
-	Model   string                         `json:"model,omitempty"`
+	Model   string                          `json:"model,omitempty"`
 	Answers map[string]PublicDecisionAnswer `json:"answers"`
-	Routing *PublicDecisionRoutingMeta     `json:"routing,omitempty"`
+	Routing *PublicDecisionRoutingMeta      `json:"routing,omitempty"`
 }
 
 // PublicDecisionAnswer mirrors native choice answers.route.
@@ -68,12 +68,12 @@ type PublicDecisionRoutingMeta struct {
 }
 
 type parsedPublicDecisionRequest struct {
-	Model      string
-	RoutingId  string
-	Preference string
-	TimeoutSec int
-	Messages   jsonutils.JSONObject
-	Candidates []DecisionCandidate
+	Model                 string
+	RoutingId             string
+	Preference            string
+	TimeoutSec            int
+	Messages              jsonutils.JSONObject
+	Candidates            []DecisionCandidate
 	HasExplicitCandidates bool
 }
 
@@ -177,12 +177,37 @@ func RunPublicDecision(
 		return nil, err
 	}
 	decisionBreakerReset(circuitKey)
-	if out == nil || strings.TrimSpace(out.Model) == "" {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision returned empty choice")
+	out, err = applyPublicDecisionSelection(out, cands)
+	if err != nil {
+		return nil, err
 	}
 
 	backend, _ := normalizeAiRoutingRouterBackend(routing.RouterBackend, routing.RouterUrl, "")
 	return buildPublicDecisionResult(out, routing, backend, pref, latency), nil
+}
+
+// applyPublicDecisionSelection enforces the decision API contract: the chosen
+// model must be one of the candidates offered to the decision backend. The chat
+// completions path already validates this and falls back; the public decisions
+// API returns the choice directly, so reject an out-of-candidate selection
+// instead of handing an unknown model to the caller. The choice is normalized
+// to the candidate's canonical name (case-insensitive match).
+func applyPublicDecisionSelection(out *DecisionResult, candidates []DecisionCandidate) (*DecisionResult, error) {
+	if out == nil || strings.TrimSpace(out.Model) == "" {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision returned empty choice")
+	}
+	chosen := strings.TrimSpace(out.Model)
+	for i := range candidates {
+		name := strings.TrimSpace(candidates[i].Name)
+		if name == "" {
+			continue
+		}
+		if strings.EqualFold(name, chosen) {
+			out.Model = name
+			return out, nil
+		}
+	}
+	return nil, errors.Wrapf(httperrors.ErrInvalidStatus, "decision selected model %q outside candidates", chosen)
 }
 
 func resolvePublicDecisionRouting(routings []SAiRouting, headerRoutingId, bodyRoutingId, model string) (*SAiRouting, error) {
