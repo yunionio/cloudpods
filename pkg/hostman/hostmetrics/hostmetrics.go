@@ -1111,6 +1111,13 @@ func (m *SGuestMonitor) Cpu() *CpuMetric {
 	percent, _ := m.Process.Percent(time.Millisecond * 100)
 	cpuTimes, _ := m.Process.Times()
 	percent, _ = strconv.ParseFloat(fmt.Sprintf("%0.4f", percent/float64(m.CpuCnt)), 64)
+	if percent > 100 {
+		log.Warningf("guest %s cpu percent %f with cpu cnt %d", m.Id, percent, m.CpuCnt)
+		percent = 100
+	} else if percent < 0 {
+		log.Warningf("guest %s cpu percent %f with cpu cnt %d", m.Id, percent, m.CpuCnt)
+		percent = 0
+	}
 	threadCnt, _ := m.Process.NumThreads()
 	return &CpuMetric{
 		UsageActive:       percent,
