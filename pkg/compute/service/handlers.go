@@ -23,6 +23,8 @@ import (
 	"yunion.io/x/onecloud/pkg/cloudcommon/db/quotas"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db/taskman"
 	"yunion.io/x/onecloud/pkg/compute/capabilities"
+	"yunion.io/x/onecloud/pkg/compute/isolatedmonitor"
+	isolatedmonitor_adapter "yunion.io/x/onecloud/pkg/compute/isolatedmonitor/adapter"
 	"yunion.io/x/onecloud/pkg/compute/misc"
 	"yunion.io/x/onecloud/pkg/compute/models"
 	baremetalmodels "yunion.io/x/onecloud/pkg/compute/models/baremetal"
@@ -34,6 +36,11 @@ import (
 
 func InitHandlers(app *appsrv.Application, isSlave bool) {
 	db.InitAllManagers()
+
+	models.SetIsolatedMonitorService(isolatedmonitor.NewService(
+		isolatedmonitor_adapter.NewRepository(),
+		isolatedmonitor_adapter.NewUsageReader(),
+	))
 
 	models.InitGuestNetworkTrafficLog()
 
