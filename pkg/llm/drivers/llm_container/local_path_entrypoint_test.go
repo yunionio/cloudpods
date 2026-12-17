@@ -21,7 +21,7 @@ func TestBuildVLLMEntrypointScriptMountedModelsFlag(t *testing.T) {
 	}
 
 	nested := "/data/models/huggingface/Qwen3-8B"
-	serveScript := buildVLLMEntrypointScript(nested, 1, nil, &api.LLMSpecVllm{PreferredModel: "Qwen3-8B"}, false, nil, false)
+	serveScript := buildVLLMEntrypointScript(nested, 1, nil, &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{PreferredModel: "Qwen3-8B"}}, false, nil, false)
 	if strings.Contains(serveScript, "sleep infinity") {
 		t.Fatalf("expected serve script with model path, got %q", serveScript)
 	}
@@ -68,7 +68,7 @@ func TestBuildSGLangEntrypointScriptNestedModelPath(t *testing.T) {
 	}
 
 	nested := "/data/models/huggingface/Qwen3-8B"
-	serveScript := buildSGLangEntrypointScript(nested, 1, nil, &api.LLMSpecSGLang{PreferredModel: "Qwen3-8B"}, nil)
+	serveScript := buildSGLangEntrypointScript(nested, 1, nil, &api.LLMSpecSGLang{LLMEngineSpec: api.LLMEngineSpec{PreferredModel: "Qwen3-8B"}}, nil)
 	if strings.Contains(serveScript, "sleep infinity") {
 		t.Fatalf("expected serve script with model path, got %q", serveScript)
 	}

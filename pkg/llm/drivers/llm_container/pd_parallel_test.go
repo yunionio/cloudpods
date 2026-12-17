@@ -26,12 +26,8 @@ func TestFilterBackendParametersForPDDropsTensorParallel(t *testing.T) {
 
 func TestPDRolePipelineUsesPlannedDeviceCount(t *testing.T) {
 	devs := api.Devices{{Model: "A10", DevType: "GPU"}}
-	llm := &models.SLLM{}
+	llm := models.WithMembership(&models.SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_LEADER, Nnodes: 2, Rank: 0}, api.PDPlacement{Role: api.LLM_PD_ROLE_PREFILL})
 	llm.Devices = &devs
-	llm.DistRole = api.LLM_DIST_ROLE_LEADER
-	llm.DistNnodes = 2
-	llm.DistRank = 0
-	llm.PDRole = api.LLM_PD_ROLE_PREFILL
 	tp, flags, _, err := buildVLLMDistributedFlags(llm, nil, []string{"--pipeline-parallel-size 2"})
 	if err != nil {
 		t.Fatalf("flags: %v", err)

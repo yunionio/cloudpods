@@ -118,6 +118,23 @@ type ILLMContainerInstantModelDriver interface {
 	ILLMContainerInstantModel
 }
 
+// PodProfile overrides the default inference pod shape (CPU, memory, HostIPC, ports).
+// Drivers that do not implement ILLMPodProfile keep GetLLMPodCreateInput's current behavior.
+type PodProfile struct {
+	HostIPC        bool
+	VcpuCount      int
+	VmemSizeMB     int
+	Ports          []int
+	SkipModelMount bool
+	SkipMetrics    bool
+	SkipGPU        bool
+}
+
+// ILLMPodProfile is optional. Inference drivers leave it unimplemented.
+type ILLMPodProfile interface {
+	PodProfile(llm *SLLM, sku *SLLMSku) PodProfile
+}
+
 type ILLMContainerMCPAgent interface {
 	GetLLMAccessUrlInfo(ctx context.Context, userCred mcclient.TokenCredential, llm *SLLM, input *LLMAccessInfoInput) (*llm.LLMAccessUrlInfo, error)
 }

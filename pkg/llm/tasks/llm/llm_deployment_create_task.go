@@ -34,10 +34,11 @@ func init() {
 // Use the helpers below (taskFailedImporting, taskFailedCreatingSku, taskFailedGeneric)
 // instead of calling this directly.
 func (task *LLMDeploymentCreateTask) taskFailed(ctx context.Context, model *models.SLLMDeployment, status string, err error) {
-	model.SetStatus(ctx, task.UserCred, status, err.Error())
-	db.OpsLog.LogEvent(model, db.ACT_CREATE, err, task.UserCred)
-	logclient.AddActionLogWithStartable(task, model, logclient.ACT_CREATE, err, task.UserCred, false)
-	task.SetStageFailed(ctx, jsonutils.NewString(err.Error()))
+	reason := model.TaskFailureReason(ctx, err)
+	model.SetStatus(ctx, task.UserCred, status, reason)
+	db.OpsLog.LogEvent(model, db.ACT_CREATE, reason, task.UserCred)
+	logclient.AddActionLogWithStartable(task, model, logclient.ACT_CREATE, reason, task.UserCred, false)
+	task.SetStageFailed(ctx, jsonutils.NewString(reason))
 }
 
 func (task *LLMDeploymentCreateTask) taskFailedImporting(ctx context.Context, model *models.SLLMDeployment, err error) {
@@ -152,6 +153,15 @@ func (task *LLMDeploymentCreateTask) finishAfterInstancesCreated(ctx context.Con
 	model.SetStatus(ctx, task.UserCred, api.LLM_DEPLOYMENT_STATUS_DEPLOYING, "instances created, waiting for running")
 	if err := model.SyncReadyReplicas(ctx, task.UserCred, models.SyncReadyReplicasOptions{SkipAiproxySync: model.AutoRegisterAiproxy}); err != nil {
 		log.Warningf("LLMDeploymentCreateTask: SyncReadyReplicas for %s: %s", model.Name, err)
+	}
+	// Instances now exist with their planned host recorded, so the cache
+	// service can reconcile desired hosts (and clean up extras) safely.
+	if cfg := model.GetExtendedKVCache(); cfg != nil {
+		if obj, err := models.GetLLMCacheServiceManager().FetchById(cfg.CacheServiceId); err == nil {
+			if err := obj.(*models.SLLMCacheService).StartSyncTask(ctx, task.UserCred, nil); err != nil {
+				log.Warningf("LLMDeploymentCreateTask: sync cache service %s: %v", cfg.CacheServiceId, err)
+			}
+		}
 	}
 	if model.AutoRegisterAiproxy {
 		task.SetStage("OnAiproxySyncComplete", nil)
@@ -460,11 +470,24 @@ type replicaGroupInfo struct {
 }
 
 func fetchModelInstances(modelId string) ([]instanceInfo, error) {
-	q := models.GetLLMManager().Query("id", "name", "status", "dist_role", "dist_rank", "dist_nnodes", "dist_leader_id", "dist_group").
-		Equals("llm_deployment_id", modelId)
-	var rows []instanceInfo
-	err := q.All(&rows)
-	return rows, err
+	rows, err := models.FetchDeploymentMemberRows(modelId)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]instanceInfo, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, instanceInfo{
+			Id:           row.Id,
+			Name:         row.Name,
+			Status:       row.Status,
+			DistRole:     row.DistRole,
+			DistRank:     row.DistRank,
+			DistNnodes:   row.DistNnodes,
+			DistLeaderId: row.DistLeaderId,
+			DistGroup:    row.DistGroup,
+		})
+	}
+	return out, nil
 }
 
 func groupInstanceInfos(instances []instanceInfo) []replicaGroupInfo {
@@ -513,6 +536,27 @@ func nextReplicaGroupIndex(deploymentName string, existing []instanceInfo) int {
 		}
 	}
 	return nextIndex
+}
+
+// requireCacheForHosts fails a replica group when the deployment's attached
+// cache service has no running server on one of the planned hosts. The engine
+// container resolves its LMCache connector at build time, so creating the pod
+// without a local server would silently run without a shared cache; wait for
+// the cache reconcile to bring the server up (bounded by the attach timeout).
+func requireCacheForHosts(ctx context.Context, userCred mcclient.TokenCredential, deployment *models.SLLMDeployment, hosts []string) error {
+	cfg := deployment.GetExtendedKVCache()
+	if cfg == nil {
+		return nil
+	}
+	if err := models.EnsureCacheServersOnHosts(ctx, userCred, cfg.CacheServiceId, hosts); err != nil {
+		return err
+	}
+	for _, h := range hosts {
+		if err := models.WaitForRunningCacheServerOnHost(ctx, cfg.CacheServiceId, h, models.CacheServerAttachWaitTimeout); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // scaleUp creates `count` new logical replicas.
@@ -571,6 +615,11 @@ func scaleUp(ctx context.Context, userCred mcclient.TokenCredential, deployment 
 			for _, m := range plan.Members {
 				hostIds = append(hostIds, m.HostId)
 			}
+			if err := requireCacheForHosts(ctx, userCred, deployment, hostIds); err != nil {
+				lastErr = err
+				log.Errorf("reconcile: skip distributed group %d for %s: %s", group, deployment.Name, err)
+				continue
+			}
 			layout := ""
 			if plan.Parallelism != nil {
 				layout = fmt.Sprintf("; tp=%d pp=%d dp=%d",
@@ -606,6 +655,11 @@ func scaleUp(ctx context.Context, userCred mcclient.TokenCredential, deployment 
 		if preferHost == "" {
 			preferHost = models.SelectPreferHostForInstanceIndex(preferHosts, group)
 		}
+		if err := requireCacheForHosts(ctx, userCred, deployment, []string{preferHost}); err != nil {
+			lastErr = err
+			log.Errorf("reconcile: skip replica group %d for %s: %s", group, deployment.Name, err)
+			continue
+		}
 		if deployment.DistributedInference != nil && *deployment.DistributedInference && !plan.Distributed {
 			// Surface why a deployment that allows multi-host ended up on one host.
 			db.OpsLog.LogEvent(deployment, db.ACT_UPDATE, jsonutils.NewString(fmt.Sprintf(
@@ -617,7 +671,9 @@ func scaleUp(ctx context.Context, userCred mcclient.TokenCredential, deployment 
 			devs := plan.Members[0].Devices
 			llmInput.Devices = &devs
 		}
-		llmInput.DistGroup = group
+		models.PatchCreateInputEngine(&llmInput, llmSku.LLMType, func(e *api.LLMEngineSpec) {
+			e.Dist.Group = group
+		})
 
 		llmParams := jsonutils.Marshal(llmInput).(*jsonutils.JSONDict)
 		llmParams.Set("name", jsonutils.NewString(instanceName))
@@ -640,7 +696,7 @@ func scaleUp(ctx context.Context, userCred mcclient.TokenCredential, deployment 
 }
 
 func buildDeploymentLLMCreateInput(deployment *models.SLLMDeployment, nets []*computeapi.NetworkConfig, imageId string, llmSpec *api.LLMSpec, preferHost string) api.LLMCreateInput {
-	return api.LLMCreateInput{
+	input := api.LLMCreateInput{
 		LLMBaseCreateInput: api.LLMBaseCreateInput{
 			// Deployments always boot their replicas; there is no deployment-level
 			// auto_start switch anymore. Distributed members override this to false
@@ -649,12 +705,13 @@ func buildDeploymentLLMCreateInput(deployment *models.SLLMDeployment, nets []*co
 			Nets:       nets,
 			PreferHost: preferHost,
 		},
-		LLMSkuId:        deployment.LLMSkuId,
-		LLMImageId:      imageId,
-		LLMDeploymentId: deployment.Id,
-		LLMSpec:         llmSpec,
-		HostPaths:       deployment.HostPaths,
+		LLMSkuId:   deployment.LLMSkuId,
+		LLMImageId: imageId,
+		LLMSpec:    llmSpec,
+		HostPaths:  deployment.HostPaths,
 	}
+	models.ApplyOwner(&input, deployment)
+	return input
 }
 
 // scaleDown deletes `count` logical replica groups, preferring unhealthy ones.

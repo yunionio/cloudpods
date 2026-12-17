@@ -68,6 +68,30 @@ func resourceMetricValueByKey(rv *monitor.ResourceMetricValues, key string) *flo
 		return rv.KvCacheUsage
 	case "prefix_cache_hit_rate":
 		return rv.PrefixCacheHitRate
+	case "external_prefix_cache_hit_rate":
+		return rv.ExternalPrefixCacheHitRate
+	case "cache_hit_rate":
+		return rv.CacheHitRate
+	case "cache_lookup_requested_tokens_per_second":
+		return rv.CacheLookupRequestedTokensPerSecond
+	case "cache_lookup_hit_tokens_per_second":
+		return rv.CacheLookupHitTokensPerSecond
+	case "cache_l1_usage_bytes":
+		return rv.CacheL1UsageBytes
+	case "cache_l1_usage_ratio":
+		return rv.CacheL1UsageRatio
+	case "cache_l2_usage_bytes":
+		return rv.CacheL2UsageBytes
+	case "cache_l1_evicted_chunks_per_second":
+		return rv.CacheL1EvictedChunksPerSecond
+	case "cache_l0_l1_store_throughput_gb_per_second_avg":
+		return rv.CacheL0L1StoreThroughputGbPerSecondAvg
+	case "cache_l0_l1_load_throughput_gb_per_second_avg":
+		return rv.CacheL0L1LoadThroughputGbPerSecondAvg
+	case "cache_l2_store_throughput_gb_per_second_avg":
+		return rv.CacheL2StoreThroughputGbPerSecondAvg
+	case "cache_l2_load_throughput_gb_per_second_avg":
+		return rv.CacheL2LoadThroughputGbPerSecondAvg
 	case "prompt_tokens_per_second":
 		return rv.PromptTokensPerSecond
 	case "generation_tokens_per_second":

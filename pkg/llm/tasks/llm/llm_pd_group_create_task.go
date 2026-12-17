@@ -31,13 +31,17 @@ func init() {
 
 func (task *LLMPDGroupCreateTask) taskFailed(ctx context.Context, deploy *models.SLLMDeployment, err error) {
 	log.Errorf("LLMPDGroupCreateTask failed for %s: %s", deploy.Name, err)
-	db.OpsLog.LogEvent(deploy, db.ACT_CREATE, err, task.UserCred)
+	reason := models.NormalizeLLMFailureReason(err.Error())
+	if reason == "" {
+		reason = err.Error()
+	}
+	db.OpsLog.LogEvent(deploy, db.ACT_CREATE, reason, task.UserCred)
 	models.RecordDeploymentGroupFailure(ctx, task.UserCred, deploy, err)
 	_, _ = db.Update(deploy, func() error {
 		deploy.PDMembershipStatus = api.LLM_PD_MEMBERSHIP_FAILED
 		return nil
 	})
-	task.SetStageFailed(ctx, jsonutils.NewString(err.Error()))
+	task.SetStageFailed(ctx, jsonutils.NewString(reason))
 }
 
 func (task *LLMPDGroupCreateTask) OnInit(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
@@ -160,6 +164,16 @@ func (task *LLMPDGroupCreateTask) createPDEngineUnit(
 		if prefer == "" {
 			prefer = models.SelectPreferHostForInstanceIndex(deploy.PreferHosts, unitIndex)
 		}
+		if role == api.LLM_PD_ROLE_PREFILL {
+			if cfg := deploy.GetExtendedKVCache(); cfg != nil {
+				if err := models.EnsureCacheServersOnHosts(ctx, task.UserCred, cfg.CacheServiceId, []string{prefer}); err != nil {
+					return nil, err
+				}
+				if err := models.WaitForRunningCacheServerOnHost(ctx, cfg.CacheServiceId, prefer, models.CacheServerAttachWaitTimeout); err != nil {
+					return nil, err
+				}
+			}
+		}
 		input := buildPDMemberCreateInput(deploy, sku, role, prefer, false)
 		input.LLMSpec = llmSpec
 		input.Devices = devices
@@ -181,6 +195,22 @@ func (task *LLMPDGroupCreateTask) createPDEngineUnit(
 
 	group := *nextGroup
 	*nextGroup = group + 1
+	if role == api.LLM_PD_ROLE_PREFILL {
+		if cfg := deploy.GetExtendedKVCache(); cfg != nil {
+			hostIds := make([]string, 0, len(plan.Members))
+			for _, m := range plan.Members {
+				hostIds = append(hostIds, m.HostId)
+			}
+			if err := models.EnsureCacheServersOnHosts(ctx, task.UserCred, cfg.CacheServiceId, hostIds); err != nil {
+				return nil, err
+			}
+			for _, h := range hostIds {
+				if err := models.WaitForRunningCacheServerOnHost(ctx, cfg.CacheServiceId, h, models.CacheServerAttachWaitTimeout); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	inst, err := task.createPDDistributedUnit(ctx, deploy, sku, llmSpec, role, unitIndex, group, plan)
 	if err != nil {
 		return nil, err
@@ -208,7 +238,9 @@ func (task *LLMPDGroupCreateTask) createPDDistributedUnit(
 	leaderMember := plan.Members[0]
 	leaderName := pdDistributedLeaderName(deploy.Name, role, unitIndex)
 	leaderInput := buildDistributedMemberCreateInput(deploy, sku, params, leaderMember, "", api.LLM_DIST_ROLE_LEADER)
-	leaderInput.PDRole = role
+	models.PatchCreateInputEngine(&leaderInput, sku.LLMType, func(e *api.LLMEngineSpec) {
+		e.PD.Role = role
+	})
 	leader, err := createLLMInstanceSync(ctx, task.UserCred, leaderName, leaderInput)
 	if err != nil {
 		return nil, errors.Wrapf(err, "create PD distributed leader %s", leaderName)
@@ -230,10 +262,12 @@ func (task *LLMPDGroupCreateTask) createPDDistributedUnit(
 	for _, member := range plan.Members[1:] {
 		fname := pdDistributedFollowerName(deploy.Name, role, unitIndex, member.Rank)
 		fInput := buildDistributedMemberCreateInput(deploy, sku, params, member, leader.Id, api.LLM_DIST_ROLE_FOLLOWER)
-		fInput.PDRole = role
-		fInput.DistMasterAddr = masterAddr
-		fInput.DistMasterPort = masterPort
-		fInput.DistDPRPCPort = dpRPCPort
+		models.PatchCreateInputEngine(&fInput, sku.LLMType, func(e *api.LLMEngineSpec) {
+			e.PD.Role = role
+			e.Dist.MasterAddr = masterAddr
+			e.Dist.MasterPort = masterPort
+			e.Dist.DPRPCPort = dpRPCPort
+		})
 		follower, err := createLLMInstanceSync(ctx, task.UserCred, fname, fInput)
 		if err != nil {
 			return nil, errors.Wrapf(err, "create PD follower %s", fname)
@@ -382,12 +416,14 @@ func buildPDMemberCreateInput(
 			Nets:       []*computeapi.NetworkConfig(*deploy.Nets),
 			PreferHost: preferHost,
 		},
-		LLMSkuId:        deploy.LLMSkuId,
-		LLMImageId:      pdMemberImageID(deploy, sku, router),
-		LLMDeploymentId: deploy.Id,
-		HostPaths:       deploy.HostPaths,
-		PDRole:          role,
+		LLMSkuId:   deploy.LLMSkuId,
+		LLMImageId: pdMemberImageID(deploy, sku, router),
+		HostPaths:  deploy.HostPaths,
 	}
+	models.PatchCreateInputEngine(&input, sku.LLMType, func(e *api.LLMEngineSpec) {
+		e.PD.Role = role
+	})
+	models.ApplyOwner(&input, deploy)
 	if router {
 		empty := api.Devices{}
 		input.Devices = &empty
