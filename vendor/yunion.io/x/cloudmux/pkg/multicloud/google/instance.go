@@ -368,6 +368,10 @@ func (instance *SInstance) GetSecurityGroupIds() ([]string, error) {
 }
 
 func (instance *SInstance) SetSecurityGroups(ids []string) error {
+	// refresh fingerprint before setTags to avoid concurrent modification errors
+	if err := instance.Refresh(); err != nil {
+		return errors.Wrapf(err, "Refresh")
+	}
 	instance.Tags.Items = ids
 	return instance.host.zone.region.SetResourceTags(instance.SelfLink, instance.Tags)
 }
