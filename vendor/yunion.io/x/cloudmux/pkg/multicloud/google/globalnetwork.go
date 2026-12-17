@@ -72,13 +72,18 @@ func (self *SGlobalNetwork) GetISecurityGroups() ([]cloudprovider.ICloudSecurity
 		if len(firewalls[i].TargetTags) == 0 {
 			continue
 		}
-		_, ok := groups[firewalls[i].TargetTags[0]]
-		if !ok {
-			groups[firewalls[i].TargetTags[0]] = &SSecurityGroup{Rules: []SFirewall{}}
+		// GCP firewalls may list multiple targetTags; each tag maps to a security group
+		for _, tag := range firewalls[i].TargetTags {
+			if len(tag) == 0 {
+				continue
+			}
+			group, ok := groups[tag]
+			if !ok {
+				group = &SSecurityGroup{Rules: []SFirewall{}, Tag: tag, gvpc: self}
+				groups[tag] = group
+			}
+			group.Rules = append(group.Rules, firewalls[i])
 		}
-		groups[firewalls[i].TargetTags[0]].gvpc = self
-		groups[firewalls[i].TargetTags[0]].Tag = firewalls[i].TargetTags[0]
-		groups[firewalls[i].TargetTags[0]].Rules = append(groups[firewalls[i].TargetTags[0]].Rules, firewalls[i])
 	}
 	ret := []cloudprovider.ICloudSecurityGroup{}
 	for _, group := range groups {

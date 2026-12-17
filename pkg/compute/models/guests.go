@@ -2977,6 +2977,9 @@ func (guest *SGuest) PostCreate(ctx context.Context, userCred mcclient.TokenCred
 	}
 	guest.setApptags(ctx, appTags, userCred)
 	guest.SetCreateParams(ctx, userCred, data)
+	if networkTags, _ := jsonutils.GetStringArray(data, "network_tags"); len(networkTags) > 0 {
+		guest.SetMetadata(ctx, api.VM_METADATA_NETWORK_TAGS, strings.Join(networkTags, ","), userCred)
+	}
 	osProfileJson, _ := data.Get("__os_profile__")
 	if osProfileJson != nil {
 		guest.setOSProfile(ctx, userCred, osProfileJson)
@@ -6897,7 +6900,34 @@ func (self *SGuest) SyncVMSecgroups(ctx context.Context, userCred mcclient.Token
 	if err != nil {
 		return err
 	}
-	if drv.GetMaxSecurityGroupCount() == 0 || len(externalIds) == 0 {
+	if drv.GetMaxSecurityGroupCount() == 0 {
+		_, err := db.Update(self, func() error {
+			self.SecgrpId = ""
+			self.AdminSecgrpId = ""
+			return nil
+		})
+		return err
+	}
+
+	// persist GCP network tags for list/details even when some tags lack firewall SGs
+	if self.Hypervisor == api.HYPERVISOR_GOOGLE {
+		_ = self.SetMetadata(ctx, api.VM_METADATA_NETWORK_TAGS, strings.Join(externalIds, ","), userCred)
+	}
+
+	if len(externalIds) == 0 {
+		if self.Hypervisor == api.HYPERVISOR_GOOGLE {
+			// clear joints without pinning platform default SG
+			gss, err := self.GetGuestSecgroups()
+			if err != nil {
+				return errors.Wrapf(err, "GetGuestSecgroups")
+			}
+			for i := range gss {
+				if err := gss[i].Delete(ctx, userCred); err != nil {
+					return errors.Wrap(err, "Delete guest secgroup")
+				}
+			}
+			return self.saveDefaultSecgroupId(userCred, "", false)
+		}
 		_, err := db.Update(self, func() error {
 			self.SecgrpId = ""
 			self.AdminSecgrpId = ""
@@ -6915,7 +6945,28 @@ func (self *SGuest) SyncVMSecgroups(ctx context.Context, userCred mcclient.Token
 		secgroupIds = append(secgroupIds, secgroup.Id)
 	}
 
-	return self.SaveSecgroups(ctx, userCred, secgroupIds)
+	// GCP: only associate inventory SGs that match tags; unmatched tags stay in metadata for UI
+	if self.Hypervisor == api.HYPERVISOR_GOOGLE && len(secgroupIds) == 0 {
+		gss, err := self.GetGuestSecgroups()
+		if err != nil {
+			return errors.Wrapf(err, "GetGuestSecgroups")
+		}
+		for i := range gss {
+			if err := gss[i].Delete(ctx, userCred); err != nil {
+				return errors.Wrap(err, "Delete guest secgroup")
+			}
+		}
+		return self.saveDefaultSecgroupId(userCred, "", false)
+	}
+
+	if err := self.SaveSecgroups(ctx, userCred, secgroupIds); err != nil {
+		return err
+	}
+	// SaveSecgroups rewrites network_tags from SG external ids; restore full cloud tag list
+	if self.Hypervisor == api.HYPERVISOR_GOOGLE {
+		_ = self.SetMetadata(ctx, api.VM_METADATA_NETWORK_TAGS, strings.Join(externalIds, ","), userCred)
+	}
+	return nil
 }
 
 func (self *SGuest) GetIVM(ctx context.Context) (cloudprovider.ICloudVM, error) {
