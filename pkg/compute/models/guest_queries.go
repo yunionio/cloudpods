@@ -206,6 +206,16 @@ func (manager *SGuestManager) FetchCustomizeColumns(
 			}
 		}
 	}
+	if len(fields) == 0 || fields.Contains("network_tags") {
+		ntags := fetchGuestNetworkTags(guestIds)
+		if ntags != nil {
+			for i := range rows {
+				if tags, ok := ntags[guestIds[i]]; ok {
+					rows[i].NetworkTags = tags
+				}
+			}
+		}
+	}
 	if len(fields) == 0 || fields.Contains("network_secgroups") {
 		gnss := fetchGuestNetworkSecgroups(guestIds)
 		if gnss != nil {
@@ -772,6 +782,40 @@ func fetchSecgroups(guestIds []string) map[string][]apis.StandaloneShortDesc {
 		ret[gsgs[i].GuestId] = gsg
 	}
 
+	return ret
+}
+
+func fetchGuestNetworkTags(guestIds []string) map[string][]string {
+	if len(guestIds) == 0 {
+		return nil
+	}
+	q := db.Metadata.Query().Equals("obj_type", GuestManager.Keyword()).Equals("key", api.VM_METADATA_NETWORK_TAGS).In("obj_id", guestIds)
+	type sNetworkTagMeta struct {
+		ObjId string
+		Value string
+	}
+	rows := make([]sNetworkTagMeta, 0)
+	err := q.All(&rows)
+	if err != nil {
+		log.Errorf("fetchGuestNetworkTags: %v", err)
+		return nil
+	}
+	ret := make(map[string][]string)
+	for i := range rows {
+		if len(rows[i].Value) == 0 {
+			continue
+		}
+		tags := make([]string, 0)
+		for _, tag := range strings.Split(rows[i].Value, ",") {
+			tag = strings.TrimSpace(tag)
+			if len(tag) > 0 {
+				tags = append(tags, tag)
+			}
+		}
+		if len(tags) > 0 {
+			ret[rows[i].ObjId] = tags
+		}
+	}
 	return ret
 }
 
