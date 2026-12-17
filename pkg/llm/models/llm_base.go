@@ -70,6 +70,11 @@ type SLLMBase struct {
 	NetworkType string `charset:"utf8" list:"user" update:"user" create:"optional"`
 	NetworkId   string `charset:"utf8" nullable:"true" list:"user" update:"user" create:"optional"`
 
+	// PlacementHostId records the host pin (prefer_host) the instance was
+	// created with. It is available before CmpId is assigned and lets container
+	// builders resolve node-local resources such as the shared KV cache server.
+	PlacementHostId string `width:"128" charset:"ascii" nullable:"true" list:"user"`
+
 	// Devices/HostPaths override the corresponding sku fields when set; sku values are used when nil/empty.
 	HostPaths *api.HostPaths `charset:"utf8" length:"medium" nullable:"true" list:"user" update:"user" create:"optional"`
 	Devices   *api.Devices   `charset:"utf8" length:"medium" nullable:"true" list:"user" update:"user" create:"optional"`
@@ -145,7 +150,7 @@ func shouldAlignDeploymentDevicesWithSku(llm *SLLM) bool {
 	// PD members keep the role's planned device count (and any pinned device
 	// ids). Aligning them back to the SKU would give both roles the same
 	// cards and would attach GPUs to the CPU-only router.
-	return llm != nil && llm.LLMDeploymentId != "" && !llm.IsDistributedMember() && !llm.IsPDMember()
+	return llm != nil && llm.DeploymentId() != "" && !llm.IsDistributedMember() && !llm.IsPDMember()
 }
 
 // alignDeploymentLLMDevicesWithSku refreshes llm.Devices from the current SKU
@@ -180,7 +185,7 @@ func (llm *SLLM) alignDeploymentLLMDevicesWithSku(ctx context.Context, userCred 
 // PD engines keep that snapshot, so a SKU edit would otherwise be invisible on
 // restart; alignDeploymentLLMDevicesWithSku deliberately skips them.
 func shouldOverlaySkuDevicesOnPlannedMember(llm *SLLM) bool {
-	return llm != nil && llm.LLMDeploymentId != "" &&
+	return llm != nil && llm.DeploymentId() != "" &&
 		(llm.IsDistributedMember() || llm.IsPDEngine())
 }
 
@@ -219,7 +224,7 @@ func (llm *SLLM) effectiveDevicesForIsolatedDeviceSync(sku *SLLMSku) (*api.Devic
 	for i := range out {
 		if !deviceMatchesSkuTemplate(out[i], tmpl) {
 			log.Warningf("llm %s: planned device %s/%s (dist_rank %d pd_role %s) does not match SKU template %s/%s; keeping planned devices, deployment replan required",
-				llm.Id, out[i].Model, out[i].DevType, llm.DistRank, llm.PDRole, tmpl.Model, tmpl.DevType)
+				llm.Id, out[i].Model, out[i].DevType, llm.GetDistRank(), llm.GetPDRole(), tmpl.Model, tmpl.DevType)
 			return devices, false
 		}
 	}
@@ -780,6 +785,9 @@ func (llmBase *SLLMBase) CustomizeCreate(ctx context.Context, userCred mcclient.
 		if len(firstNet.Network) > 0 {
 			llmBase.NetworkId = firstNet.Network
 		}
+	}
+	if host := strings.TrimSpace(input.PreferHost); host != "" {
+		llmBase.PlacementHostId = host
 	}
 
 	return nil

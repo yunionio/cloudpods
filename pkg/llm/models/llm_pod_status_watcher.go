@@ -95,6 +95,11 @@ func (h *llmPodStatusEventHandler) handleByServerId(ctx context.Context, serverI
 	if !resolved.Update {
 		return
 	}
+	if IsLLMFailureStatus(resolved.Status) {
+		if detail := fetchComputeFailureDetailFromActionLogs(ctx, llm, server); detail != "" {
+			resolved.Reason = attachLLMStatusFailureDetail(resolved.Reason, detail)
+		}
+	}
 	if err := llm.SetStatus(ctx, h.userCred, resolved.Status, resolved.Reason); err != nil {
 		log.Warningf("LLM pod status watcher: set llm %s status %s: %s", llm.Name, resolved.Status, err)
 	}
@@ -139,18 +144,15 @@ func fetchLLMByCmpId(cmpId string) (*SLLM, error) {
 	return llm, nil
 }
 
-func getLLMPrimaryContainerStatus(ctx context.Context, llm *SLLM, containers []*computeapi.PodContainerDesc) (string, error) {
+func getLLMPrimaryContainer(ctx context.Context, llm *SLLM, containers []*computeapi.PodContainerDesc) (*computeapi.PodContainerDesc, error) {
 	if len(containers) == 0 {
-		return "", nil
+		return nil, nil
 	}
 	ctr, err := llm.GetLLMContainerDriver().GetPrimaryContainer(ctx, llm, containers)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if ctr == nil {
-		return "", nil
-	}
-	return ctr.Status, nil
+	return ctr, nil
 }
 
 func serverWatchStatusChanged(oldObj *jsonutils.JSONDict, newObj *jsonutils.JSONDict) bool {

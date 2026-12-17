@@ -88,9 +88,9 @@ func TestSkuHasExplicitOmniStageConfig(t *testing.T) {
 	bySpec := &SLLMSku{
 		LLMType: string(api.LLM_CONTAINER_VLLM),
 		LLMSpec: &api.LLMSpec{
-			Vllm: &api.LLMSpecVllm{
+			Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 				CustomizedArgs: []*api.VllmCustomizedArg{{Key: "deploy-config", Value: "{}"}},
-			},
+			}},
 		},
 	}
 	if !skuHasExplicitOmniStageConfig(bySpec) {
