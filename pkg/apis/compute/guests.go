@@ -270,6 +270,8 @@ type ServerDetails struct {
 	Secgroups []apis.StandaloneShortDesc `json:"secgroups"`
 	// 关联主安全组
 	Secgroup string `json:"secgroup"`
+	// GCP 网络标记（network tags）
+	NetworkTags []string `json:"network_tags"`
 
 	// 网卡级别安全组
 	NetworkSecgroups []GuestnetworkSecgroupShortDesc `json:"network_secgroups"`
@@ -611,6 +613,10 @@ type GuestSetSecgroupInput struct {
 	// | ZStack         | 1                    |
 	// | 其他         | 5                    |
 	SecgroupIds []string `json:"secgroup_ids"`
+
+	// GCP 网络标记（仅 Google 虚机可用）。传入该字段时按标记全量覆盖，不再要求 secgroup_ids；
+	// 有对应防火墙的标记会关联本地安全组，其余仅写入 metadata。
+	NetworkTags []string `json:"network_tags"`
 }
 
 type GuestSetNetworkSecgroupInput struct {
