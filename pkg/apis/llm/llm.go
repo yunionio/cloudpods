@@ -60,6 +60,11 @@ type LLMListDetails struct {
 	LLMSku  string `json:"llm_sku"`
 	LLMType string `json:"llm_type"`
 
+	// OwnerKind/OwnerId identify the parent service (llm_deployment or
+	// llm_cache_service). LLMDeploymentId is kept for compatibility and is
+	// derived from the owner pair for deployment-owned instances.
+	OwnerKind       string `json:"owner_kind"`
+	OwnerId         string `json:"owner_id"`
 	LLMDeploymentId string `json:"llm_deployment_id"`
 	LLMDeployment   string `json:"llm_deployment"`
 
@@ -78,6 +83,12 @@ type LLMListDetails struct {
 
 	// Prefill/decode disaggregation role (empty = non-PD instance).
 	PDRole string `json:"pd_role"`
+
+	// Shared KV cache pod role on the owning cache service (server/coordinator).
+	LMCacheRole string `json:"lmcache_role"`
+
+	// FailureReason is the normalized root cause of the current failure status.
+	FailureReason string `json:"failure_reason,omitempty"`
 }
 
 type LLMBaseCreateInput struct {
@@ -103,23 +114,14 @@ type LLMCreateInput struct {
 	LLMDeploymentId string   `json:"llm_deployment_id"`
 	LLMSpec         *LLMSpec `json:"llm_spec,omitempty"`
 
+	// Parent service ownership. Set by the parent task; the legacy
+	// llm_deployment_id is kept in sync during the rollout window.
+	OwnerKind string `json:"owner_kind,omitempty"`
+	OwnerId   string `json:"owner_id,omitempty"`
+
 	// Devices/HostPaths override the corresponding sku fields when set.
 	HostPaths *HostPaths `json:"host_paths,omitempty"`
 	Devices   *Devices   `json:"devices,omitempty"`
-
-	// Distributed inference membership for multi-host replicas.
-	DistRole       string `json:"dist_role,omitempty"`
-	DistRank       int    `json:"dist_rank,omitempty"`
-	DistNnodes     int    `json:"dist_nnodes,omitempty"`
-	DistLeaderId   string `json:"dist_leader_id,omitempty"`
-	DistGroup      int    `json:"dist_group,omitempty"`
-	DistMasterAddr string `json:"dist_master_addr,omitempty"`
-	// Leader host's mapped ports for hostlocal networks (0 = in-pod port).
-	DistMasterPort int `json:"dist_master_port,omitempty"`
-	DistDPRPCPort  int `json:"dist_dp_rpc_port,omitempty"`
-
-	// Prefill/decode disaggregation role (empty = non-PD instance).
-	PDRole string `json:"pd_role,omitempty"`
 }
 
 // LLMUpdateInput is the request body for updating an LLM (including llm_spec overrides).
@@ -162,11 +164,27 @@ type LLMListInput struct {
 	LLMType       string   `json:"llm_type"`       // filter by linked SKU's llm_type (e.g. dify)
 	LLMDeployment string   `json:"llm_deployment"` // filter by LLMDeployment deployment
 
-	// Distributed inference membership filters.
-	DistRole        string `json:"dist_role"`
-	DistGroup       *int   `json:"dist_group"`
+	// Parent service filters. LLMDeploymentId is the legacy spelling and maps
+	// to OwnerKind=llm_deployment + OwnerId.
+	OwnerKind       string `json:"owner_kind"`
+	OwnerId         string `json:"owner_id"`
 	LLMDeploymentId string `json:"llm_deployment_id"`
-	PDRole          string `json:"pd_role"`
+
+	// Spec attribute filters. DistRole/DistGroup/... are typed aliases of the
+	// EAV spec index; SpecFilter accepts arbitrary registered keys in the form
+	// key:value.
+	DistRole     string `json:"dist_role"`
+	DistGroup    *int   `json:"dist_group"`
+	DistRank     *int   `json:"dist_rank"`
+	DistNnodes   *int   `json:"dist_nnodes"`
+	DistLeaderId string `json:"dist_leader_id"`
+	PDRole       string `json:"pd_role"`
+	LMCacheRole  string `json:"lmcache_role"`
+	// ExcludeCachePods hides shared-KV cache service children from the generic
+	// inference instance list. Show/detail requests leave it unset so cache pods
+	// remain fetchable by id.
+	ExcludeCachePods bool     `json:"exclude_cache_pods"`
+	SpecFilter       []string `json:"spec_filter"`
 }
 
 type ModelInfo struct {

@@ -29,6 +29,7 @@ import (
 	"yunion.io/x/onecloud/pkg/mcclient/modules/compute"
 	baseoptions "yunion.io/x/onecloud/pkg/mcclient/options"
 	computeoptions "yunion.io/x/onecloud/pkg/mcclient/options/compute"
+	"yunion.io/x/onecloud/pkg/util/logclient"
 	"yunion.io/x/onecloud/pkg/util/stringutils2"
 )
 
@@ -80,8 +81,17 @@ type SLLM struct {
 	// MountedModels overrides the SKU's mounted_models when non-empty; otherwise SKU's value is used.
 	SMountedModelsResource
 
-	LLMSkuId        string `width:"128" charset:"ascii" nullable:"false" list:"user" create:"required"`
-	LLMImageId      string `width:"128" charset:"ascii" nullable:"false" list:"user" create:"required"`
+	LLMSkuId   string `width:"128" charset:"ascii" nullable:"false" list:"user" create:"required"`
+	LLMImageId string `width:"128" charset:"ascii" nullable:"false" list:"user" create:"required"`
+
+	// OwnerKind/OwnerId identify the parent service: the owner manager keyword
+	// (llm_deployment | llm_cache_service) and its row id.
+	OwnerKind string `width:"32" charset:"ascii" nullable:"true" list:"user" create:"optional" index:"true"`
+	OwnerId   string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional" index:"true"`
+
+	// LLMDeploymentId is the legacy owner column. It is still written for
+	// deployment-owned instances during the rollout window and read as a
+	// fallback when OwnerId is empty.
 	LLMDeploymentId string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional" index:"true"`
 
 	// 秒装应用配额（可安装的总容量限制）
@@ -90,20 +100,9 @@ type SLLM struct {
 	// LLMSpec overrides/extends sku LLMSpec when building container; merged with sku.LLMSpec (llm priority).
 	LLMSpec *api.LLMSpec `json:"llm_spec,omitempty" length:"long" list:"user" create:"optional" update:"user"`
 
-	// Distributed inference: empty DistRole means a normal single-pod replica.
-	DistRole       string `width:"16" charset:"ascii" nullable:"true" list:"user" create:"optional"`
-	DistRank       int    `nullable:"false" default:"0" list:"user" create:"optional"`
-	DistNnodes     int    `nullable:"false" default:"0" list:"user" create:"optional"`
-	DistLeaderId   string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional" index:"true"`
-	DistGroup      int    `nullable:"false" default:"0" list:"user" create:"optional" index:"true"`
-	DistMasterAddr string `width:"64" charset:"ascii" nullable:"true" list:"user" create:"optional"`
-	// DistMasterPort / DistDPRPCPort are the leader host's mapped ports used by
-	// followers on a hostlocal network (0 = use the in-pod port of DistGroup).
-	DistMasterPort int `nullable:"false" default:"0" list:"user" create:"optional"`
-	DistDPRPCPort  int `nullable:"false" default:"0" list:"user" create:"optional"`
-
-	// Prefill/decode disaggregation role: prefill / decode / router; empty = non-PD.
-	PDRole string `width:"16" charset:"ascii" nullable:"true" list:"user" create:"optional"`
+	// FailureReason keeps the normalized root cause while the instance is in
+	// a failure status (create_fail/start_fail/...). Cleared on recovery.
+	FailureReason string `charset:"utf8" length:"long" nullable:"true" list:"user" json:"failure_reason,omitempty"`
 }
 
 // CustomizeCreate saves Dify customized envs from create input when present.
@@ -112,6 +111,20 @@ func (llm *SLLM) CustomizeCreate(ctx context.Context, userCred mcclient.TokenCre
 		return err
 	}
 	return nil
+}
+
+func (llm *SLLM) PostCreate(ctx context.Context, userCred mcclient.TokenCredential, ownerId mcclient.IIdentityProvider, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	llm.SLLMBase.PostCreate(ctx, userCred, ownerId, query, data)
+	if err := llm.SyncSpecIndex(ctx); err != nil {
+		log.Errorf("SLLM.PostCreate sync spec index %s: %s", llm.Id, err)
+	}
+}
+
+func (llm *SLLM) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	llm.SLLMBase.PostUpdate(ctx, userCred, query, data)
+	if err := llm.SyncSpecIndex(ctx); err != nil {
+		log.Errorf("SLLM.PostUpdate sync spec index %s: %s", llm.Id, err)
+	}
 }
 
 // GetEffectiveMountedModels returns the effective mounted model ids: llm's override takes priority over sku's when non-empty.
@@ -232,6 +245,9 @@ func (man *SLLMManager) ValidateCreateData(ctx context.Context, userCred mcclien
 	if err != nil {
 		return input, errors.Wrap(err, "validate LLMBaseCreateInput")
 	}
+	if err := normalizeLLMOwnerInput(input); err != nil {
+		return input, err
+	}
 	sku, err := GetLLMSkuManager().FetchByIdOrName(ctx, userCred, input.LLMSkuId)
 	if err != nil {
 		return input, errors.Wrap(err, "fetch LLMSku")
@@ -241,7 +257,20 @@ func (man *SLLMManager) ValidateCreateData(ctx context.Context, userCred mcclien
 		return input, err
 	}
 	input.LLMSkuId = lSku.Id
-	imageID := PDRouterImageID(input.PDRole, input.LLMImageId, lSku.GetLLMImageId())
+	ownerServiceId := input.OwnerId
+	if ownerServiceId == "" {
+		ownerServiceId = input.LLMDeploymentId
+	}
+	if err := validateDistributedMemberCreateInput(input); err != nil {
+		return input, err
+	}
+	if err := validateDistributedMemberWritePermission(userCred, ownerServiceId, input); err != nil {
+		return input, err
+	}
+	if err := validatePDRoleCreateInput(ownerServiceId, input); err != nil {
+		return input, err
+	}
+	imageID := PDRouterImageID(inputSpecPDRole(input), input.LLMImageId, lSku.GetLLMImageId())
 	if imageID != lSku.GetLLMImageId() {
 		imgObj, err := GetLLMImageManager().FetchById(imageID)
 		if err != nil {
@@ -281,91 +310,175 @@ func (man *SLLMManager) ValidateCreateData(ctx context.Context, userCred mcclien
 		return input, err
 	}
 
-	if err := validateDistributedMemberCreateInput(input); err != nil {
-		return input, err
-	}
-	if err := validateDistributedMemberWritePermission(userCred, input); err != nil {
-		return input, err
-	}
-	if err := validatePDRoleCreateInput(input); err != nil {
-		return input, err
-	}
-
 	return input, nil
 }
 
-// validateDistributedMemberWritePermission keeps dist_* membership fields
-// internal. A caller may only supply them while attaching to a deployment (the
-// group-create task always does) or as a system administrator. This stops a
-// regular user from fabricating a leader/follower that reconcile would mistake
-// for a real replica member.
-func validateDistributedMemberWritePermission(userCred mcclient.TokenCredential, input *api.LLMCreateInput) error {
+// normalizeLLMOwnerInput fills owner_kind/owner_id from the legacy deployment
+// column and dual-writes llm_deployment_id for deployment-owned instances.
+func normalizeLLMOwnerInput(input *api.LLMCreateInput) error {
 	if input == nil {
 		return nil
 	}
-	hasDist := input.DistRole != "" || input.DistRank != 0 || input.DistNnodes != 0 ||
-		input.DistLeaderId != "" || input.DistGroup != 0 || input.DistMasterAddr != "" ||
-		input.DistMasterPort != 0 || input.DistDPRPCPort != 0
-	if !hasDist {
+	if input.OwnerId == "" && input.LLMDeploymentId != "" {
+		input.OwnerKind = api.LLMOwnerKindDeployment
+		input.OwnerId = input.LLMDeploymentId
+	}
+	if input.OwnerId == "" {
 		return nil
 	}
-	if input.LLMDeploymentId != "" {
+	if input.OwnerKind == "" {
+		input.OwnerKind = api.LLMOwnerKindDeployment
+	}
+	switch input.OwnerKind {
+	case api.LLMOwnerKindDeployment:
+		if input.LLMDeploymentId == "" {
+			input.LLMDeploymentId = input.OwnerId
+		}
+	case api.LLMOwnerKindCacheService:
+		input.LLMDeploymentId = ""
+	default:
+		return httperrors.NewInputParameterError("invalid owner_kind %q", input.OwnerKind)
+	}
+	return nil
+}
+
+// inputSpecDist returns the distributed membership declared in the create spec.
+func inputSpecDist(input *api.LLMCreateInput) api.DistMembership {
+	if input == nil || input.LLMSpec == nil {
+		return api.DistMembership{}
+	}
+	if e := input.LLMSpec.Engine(); e != nil {
+		return e.Dist
+	}
+	return api.DistMembership{}
+}
+
+// inputSpecPDRole returns the PD role declared in the create spec.
+func inputSpecPDRole(input *api.LLMCreateInput) string {
+	if input == nil || input.LLMSpec == nil {
+		return ""
+	}
+	if e := input.LLMSpec.Engine(); e != nil {
+		return strings.ToLower(strings.TrimSpace(e.PD.Role))
+	}
+	return ""
+}
+
+// validateDistributedMemberWritePermission keeps dist placement internal.
+// A caller may only supply it while attaching to a deployment (the group-create
+// task always does) or as a system administrator.
+func validateDistributedMemberWritePermission(userCred mcclient.TokenCredential, ownerId string, input *api.LLMCreateInput) error {
+	if inputSpecDist(input).Nnodes < 2 {
+		return nil
+	}
+	if ownerId != "" {
 		return nil
 	}
 	if userCred != nil && userCred.HasSystemAdminPrivilege() {
 		return nil
 	}
-	return httperrors.NewForbiddenError("dist_* fields are managed by the deployment task")
+	return httperrors.NewForbiddenError("dist fields are managed by the deployment task")
 }
 
 // validateDistributedMemberCreateInput enforces internal consistency for the
-// distributed membership fields. These are written by the deployment tasks;
-// a user-supplied combination must at least be structurally valid.
+// distributed membership declared in llm_spec.
 func validateDistributedMemberCreateInput(input *api.LLMCreateInput) error {
+	d := inputSpecDist(input)
+	if d.IsZero() {
+		return nil
+	}
+	if d.Nnodes < 2 {
+		if d.Rank != 0 || d.LeaderId != "" || d.MasterAddr != "" {
+			return httperrors.NewInputParameterError("dist_rank, dist_leader_id and dist_master_addr require dist_nnodes >= 2")
+		}
+		return nil
+	}
+	if d.Rank < 0 || d.Rank >= d.Nnodes {
+		return httperrors.NewInputParameterError("dist_rank must be within [0, dist_nnodes)")
+	}
+	if d.Group < 0 {
+		return httperrors.NewInputParameterError("dist_group must be >= 0")
+	}
+	if d.Role == "" {
+		return httperrors.NewInputParameterError("dist_role is required when dist_nnodes >= 2")
+	}
+	if d.Rank == 0 {
+		if d.Role != api.LLM_DIST_ROLE_LEADER {
+			return httperrors.NewInputParameterError("distributed leader must have dist_role=leader")
+		}
+		if d.LeaderId != "" {
+			return httperrors.NewInputParameterError("distributed leader must not set dist_leader_id")
+		}
+		if d.MasterPort != 0 || d.DPRPCPort != 0 {
+			return httperrors.NewInputParameterError("distributed leader must not set dist_master_port/dist_dp_rpc_port")
+		}
+	} else {
+		if d.Role != api.LLM_DIST_ROLE_FOLLOWER {
+			return httperrors.NewInputParameterError("distributed follower must have dist_role=follower and rank > 0")
+		}
+		if d.LeaderId == "" {
+			return httperrors.NewInputParameterError("distributed follower requires dist_leader_id")
+		}
+	}
+	return nil
+}
+
+// validatePDRoleCreateInput validates the PD role in spec and the cache role.
+func validatePDRoleCreateInput(ownerId string, input *api.LLMCreateInput) error {
 	if input == nil {
 		return nil
 	}
-	switch input.DistRole {
-	case "":
-		if input.DistRank != 0 || input.DistNnodes != 0 || input.DistLeaderId != "" ||
-			input.DistMasterPort != 0 || input.DistDPRPCPort != 0 {
-			return httperrors.NewInputParameterError("dist_rank, dist_nnodes, dist_leader_id and dist_master_port/dist_dp_rpc_port require dist_role")
+	pdRole := inputSpecPDRole(input)
+	if pdRole != "" {
+		if !api.IsLLMPDRole(pdRole) {
+			return httperrors.NewInputParameterError("invalid pd role %q", pdRole)
 		}
-	case api.LLM_DIST_ROLE_LEADER:
-		if input.DistRank != 0 {
-			return httperrors.NewInputParameterError("distributed leader must have dist_rank 0")
+		if ownerId == "" {
+			return httperrors.NewInputParameterError("pd role requires owner_kind/owner_id")
 		}
-		if input.DistNnodes < 2 {
-			return httperrors.NewInputParameterError("distributed leader requires dist_nnodes >= 2")
+		if input.OwnerKind != api.LLMOwnerKindDeployment {
+			return httperrors.NewInputParameterError("pd role requires owner_kind=%s", api.LLMOwnerKindDeployment)
 		}
-		if input.DistLeaderId != "" {
-			return httperrors.NewInputParameterError("distributed leader must not set dist_leader_id")
+		if pdRole == api.LLM_PD_ROLE_ROUTER && !inputSpecDist(input).IsZero() {
+			return httperrors.NewInputParameterError("pd_role=router cannot set dist")
 		}
-		if input.DistGroup < 0 {
-			return httperrors.NewInputParameterError("dist_group must be >= 0")
-		}
-		// The leader binds the in-pod ports; host-mapped ports are only for
-		// followers reaching it.
-		if input.DistMasterPort != 0 || input.DistDPRPCPort != 0 {
-			return httperrors.NewInputParameterError("distributed leader must not set dist_master_port/dist_dp_rpc_port")
-		}
-	case api.LLM_DIST_ROLE_FOLLOWER:
-		if input.DistRank <= 0 {
-			return httperrors.NewInputParameterError("distributed follower must have dist_rank > 0")
-		}
-		if input.DistNnodes < 2 || input.DistRank >= input.DistNnodes {
-			return httperrors.NewInputParameterError("distributed follower rank must be within [1, dist_nnodes)")
-		}
-		if input.DistLeaderId == "" {
-			return httperrors.NewInputParameterError("distributed follower requires dist_leader_id")
-		}
-		if input.DistGroup < 0 {
-			return httperrors.NewInputParameterError("dist_group must be >= 0")
-		}
-	default:
-		return httperrors.NewInputParameterError("invalid dist_role %q", input.DistRole)
+		e := input.LLMSpec.EnsureEngine(driverTypeOfInput(input))
+		e.PD = api.PDPlacement{Role: pdRole}
 	}
+	cacheRole := inputSpecCacheRole(input)
+	if cacheRole == "" {
+		return nil
+	}
+	if !api.IsLLMCacheInstanceRole(cacheRole) {
+		return httperrors.NewInputParameterError("lmcache role %q must be server or coordinator", cacheRole)
+	}
+	if ownerId == "" {
+		return httperrors.NewInputParameterError("lmcache role requires owner_kind/owner_id")
+	}
+	if input.OwnerKind != api.LLMOwnerKindCacheService {
+		return httperrors.NewInputParameterError("lmcache role %q requires owner_kind=%s", cacheRole, api.LLMOwnerKindCacheService)
+	}
+	input.LLMSpec.EnsureLMCache().Role = cacheRole
 	return nil
+}
+
+// inputSpecCacheRole returns the cache role declared in the create spec.
+func inputSpecCacheRole(input *api.LLMCreateInput) string {
+	if input == nil || input.LLMSpec == nil || input.LLMSpec.LMCache == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(input.LLMSpec.LMCache.Role))
+}
+
+// driverTypeOfInput picks the backend used to carry placement. The SKU type is
+// not known here; the container driver normalizes it later if needed.
+func driverTypeOfInput(input *api.LLMCreateInput) string {
+	if input != nil && input.LLMSpec != nil {
+		if input.LLMSpec.SGLang != nil {
+			return string(api.LLM_CONTAINER_SGLANG)
+		}
+	}
+	return string(api.LLM_CONTAINER_VLLM)
 }
 
 func (man *SLLMManager) BatchCreateValidateCreateData(ctx context.Context, userCred mcclient.TokenCredential, ownerId mcclient.IIdentityProvider, query jsonutils.JSONObject, input api.LLMCreateInput) (*jsonutils.JSONDict, error) {
@@ -422,19 +535,55 @@ func (man *SLLMManager) ListItemFilter(ctx context.Context, q *sqlchemy.SQuery, 
 			}
 			return nil, errors.Wrap(err, "GetLLMDeploymentManager.FetchByIdOrName")
 		}
-		q = q.Equals("llm_deployment_id", modelObj.GetId())
+		q = filterByOwner(q, api.LLMOwnerKindDeployment, modelObj.GetId())
 	}
 	if input.LLMDeploymentId != "" {
-		q = q.Equals("llm_deployment_id", input.LLMDeploymentId)
+		q = filterByOwner(q, api.LLMOwnerKindDeployment, input.LLMDeploymentId)
+	}
+	if input.OwnerId != "" {
+		kind := input.OwnerKind
+		if kind == "" {
+			kind = api.LLMOwnerKindDeployment
+		}
+		q = filterByOwner(q, kind, input.OwnerId)
 	}
 	if input.DistRole != "" {
-		q = q.Equals("dist_role", input.DistRole)
-	}
-	if input.PDRole != "" {
-		q = q.Equals("pd_role", input.PDRole)
+		q = FilterBySpecIndex(q, "dist_role", api.SpecStr(input.DistRole))
 	}
 	if input.DistGroup != nil {
-		q = q.Equals("dist_group", *input.DistGroup)
+		q = FilterBySpecIndex(q, "dist_group", api.SpecInt(*input.DistGroup))
+	}
+	if input.DistRank != nil {
+		q = FilterBySpecIndex(q, "dist_rank", api.SpecInt(*input.DistRank))
+	}
+	if input.DistNnodes != nil {
+		q = FilterBySpecIndex(q, "dist_nnodes", api.SpecInt(*input.DistNnodes))
+	}
+	if input.DistLeaderId != "" {
+		q = FilterBySpecIndex(q, "dist_leader_id", api.SpecStr(input.DistLeaderId))
+	}
+	if input.PDRole != "" {
+		q = FilterBySpecIndex(q, "pd_role", api.SpecStr(input.PDRole))
+	}
+	if input.LMCacheRole != "" {
+		q = FilterBySpecIndex(q, "lmcache_role", api.SpecStr(input.LMCacheRole))
+	}
+	if len(input.SpecFilter) > 0 {
+		filters, err := ParseSpecFilters(input.SpecFilter)
+		if err != nil {
+			return nil, httperrors.NewInputParameterError("%s", err.Error())
+		}
+		for _, f := range filters {
+			q = FilterBySpecIndex(q, f.Key, f.Value)
+		}
+	}
+	// KV-cache pods are hidden from the generic inference instance list when
+	// the caller asks for it; show/detail requests must leave them visible.
+	if input.ExcludeCachePods {
+		q = q.Filter(sqlchemy.OR(
+			sqlchemy.IsNullOrEmpty(q.Field("owner_kind")),
+			sqlchemy.NotEquals(q.Field("owner_kind"), api.LLMOwnerKindCacheService),
+		))
 	}
 
 	return q, nil
@@ -475,16 +624,20 @@ func (man *SLLMManager) FetchCustomizeColumns(
 		res[idx].MountedModelInfos = mountedModelInfo
 		res[idx].NetworkType = llm.NetworkType
 		res[idx].NetworkId = llm.NetworkId
-		res[idx].LLMDeploymentId = llm.LLMDeploymentId
-		res[idx].DistRole = llm.DistRole
-		res[idx].DistRank = llm.DistRank
-		res[idx].DistNnodes = llm.DistNnodes
-		res[idx].DistLeaderId = llm.DistLeaderId
-		res[idx].DistGroup = llm.DistGroup
-		res[idx].DistMasterAddr = llm.DistMasterAddr
-		res[idx].DistMasterPort = llm.DistMasterPort
-		res[idx].DistDPRPCPort = llm.DistDPRPCPort
-		res[idx].PDRole = llm.PDRole
+		res[idx].OwnerKind = llm.OwnerKind
+		res[idx].OwnerId = llm.OwnerId
+		res[idx].LLMDeploymentId = llm.DeploymentId()
+		res[idx].DistRole = llm.GetDistRole()
+		res[idx].DistRank = llm.GetDistRank()
+		res[idx].DistNnodes = llm.GetDistNnodes()
+		res[idx].DistLeaderId = llm.GetDistLeaderId()
+		res[idx].DistGroup = llm.GetDistGroup()
+		res[idx].DistMasterAddr = llm.GetDistMasterAddr()
+		res[idx].DistMasterPort = llm.GetDistMasterPort()
+		res[idx].DistDPRPCPort = llm.GetDistDPRPCPort()
+		res[idx].PDRole = llm.GetPDRole()
+		res[idx].LMCacheRole = llm.CacheRole()
+		res[idx].FailureReason = llm.FailureReason
 	}
 
 	// fetch volume
@@ -687,33 +840,68 @@ func (llm *SLLM) CustomizeDelete(ctx context.Context, userCred mcclient.TokenCre
 // boundary or enters/leaves a deployment-relevant failure status.
 func (llm *SLLM) SetStatus(ctx context.Context, userCred mcclient.TokenCredential, status string, reason string) error {
 	oldStatus := llm.Status
-	if err := llm.SLLMBase.SetStatus(ctx, userCred, status, reason); err != nil {
+	// Deletion is terminal for the instance lifecycle: concurrent restart,
+	// start/stop or syncstatus tasks must not move it back to a non-delete
+	// status while the delete task is tearing the server down.
+	if IsLLMDeleting(oldStatus) &&
+		status != api.LLM_STATUS_START_DELETE &&
+		status != api.LLM_STATUS_DELETING &&
+		status != api.LLM_STATUS_DELETE_FAILED &&
+		status != api.LLM_STATUS_DELETED {
+		log.Infof("SLLM.SetStatus: instance %s(%s) is %s, ignore status %s (%s)", llm.Name, llm.Id, oldStatus, status, reason)
+		return nil
+	}
+	effectiveReason := reason
+	if IsLLMFailureStatus(status) {
+		normalized := NormalizeLLMFailureReason(reason)
+		if normalized == "" {
+			normalized = reason
+		}
+		effectiveReason = mergeLLMFailureReason(llm.FailureReason, normalized)
+	}
+	if err := llm.SLLMBase.SetStatus(ctx, userCred, status, effectiveReason); err != nil {
 		return err
 	}
-	if llm.LLMDeploymentId == "" {
-		return nil
-	}
-	if !shouldSyncDeploymentOnLLMStatusChange(oldStatus, status) {
-		return nil
-	}
-	depObj, err := GetLLMDeploymentManager().FetchById(llm.LLMDeploymentId)
+	reasonChanged, err := llm.updateFailureReason(ctx, userCred, status, effectiveReason)
 	if err != nil {
-		log.Warningf("SLLM.SetStatus: fetch deployment %s: %s", llm.LLMDeploymentId, err)
+		return err
+	}
+	owner, err := llm.Owner()
+	if err != nil {
+		log.Warningf("SLLM.SetStatus: resolve owner: %s", err)
 		return nil
 	}
-	dep := depObj.(*SLLMDeployment)
-	if err := dep.SyncReadyReplicas(ctx, userCred); err != nil {
-		log.Warningf("SLLM.SetStatus: SyncReadyReplicas for deployment %s: %s", llm.LLMDeploymentId, err)
+	if owner == nil {
+		return nil
 	}
-	// Restart/stop must not delete aiproxy routing or providers; catalog is
-	// removed only on deployment delete or manual unregister. Reconcile on
-	// running upserts the same routing/provider IDs (e.g. new pod URL).
-	if dep.AutoRegisterAiproxy && status == api.LLM_STATUS_RUNNING && llm.ShouldRegisterAiproxy() {
-		if err := dep.StartAiproxySyncTask(ctx, userCred, llm.Id, ""); err != nil {
-			log.Warningf("SLLM.SetStatus: start aiproxy sync for llm %s: %v", llm.Id, err)
+	if oldStatus != llm.Status || reasonChanged {
+		if err := owner.OnChildStatusChanged(ctx, userCred, llm, oldStatus); err != nil {
+			log.Warningf("SLLM.SetStatus: %s %s: %s", owner.OwnerKind(), owner.GetId(), err)
 		}
 	}
 	return nil
+}
+
+func (llm *SLLM) updateFailureReason(ctx context.Context, userCred mcclient.TokenCredential, status string, reason string) (bool, error) {
+	newReason := ""
+	if IsLLMFailureStatus(status) {
+		newReason = reason
+	}
+	if llm.FailureReason == newReason {
+		return false, nil
+	}
+	if _, err := db.Update(llm, func() error {
+		llm.FailureReason = newReason
+		return nil
+	}); err != nil {
+		return false, errors.Wrap(err, "update failure reason")
+	}
+	if status == llm.Status && IsLLMFailureStatus(status) {
+		notes := fmt.Sprintf("%s: %s", status, newReason)
+		db.OpsLog.LogEvent(llm, db.ACT_UPDATE_STATUS, notes, userCred)
+		logclient.AddSimpleActionLog(llm, logclient.ACT_UPDATE_STATUS, notes, userCred, false)
+	}
+	return true, nil
 }
 
 func shouldSyncDeploymentOnLLMStatusChange(oldStatus string, newStatus string) bool {
@@ -899,7 +1087,7 @@ func (llm *SLLM) rejectDistributedMemberLifecycle(action string) error {
 	}
 	return httperrors.NewConflictError(
 		"llm %s is a member of distributed replica group %d; perform %s on the llm deployment instead",
-		llm.Name, llm.DistGroup, action)
+		llm.Name, llm.GetDistGroup(), action)
 }
 
 func (llm *SLLM) PerformStart(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) (jsonutils.JSONObject, error) {

@@ -30,7 +30,7 @@ func TestGetSkuPreferHosts(t *testing.T) {
 
 func TestGetDeploymentPreferHostsPrefersDeployment(t *testing.T) {
 	sku := &SLLMSku{PreferHosts: []string{"sku-host"}}
-	dep := &SLLMDeployment{PreferHosts: []string{"dep-host"}}
+	dep := &SLLMDeployment{SLLMServiceBase: SLLMServiceBase{PreferHosts: []string{"dep-host"}}}
 	got := GetDeploymentPreferHosts(dep, sku)
 	if len(got) != 1 || got[0] != "dep-host" {
 		t.Fatalf("expected deployment hosts, got %v", got)

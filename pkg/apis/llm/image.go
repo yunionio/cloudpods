@@ -80,7 +80,15 @@ const (
 	// image and the evaluator image are built, upgraded and validated apart,
 	// and an image list that mixes them invites pointing a run at the wrong one.
 	LLM_IMAGE_TYPE_EVAL LLMImageType = "eval"
+	// LLM_IMAGE_TYPE_LMCACHE is the shared KV cache server image (lmcache
+	// standalone / runner with lmcache CLI).
+	LLM_IMAGE_TYPE_LMCACHE LLMImageType = "lmcache"
 )
+
+// LLMCacheDefaultImage is the default shared-KV cache server image.
+// Pinned to the self-built LMCache vLLM OpenAI image v0.5.9, which includes
+// the `lmcache server` runtime and the matching vLLM connector.
+const LLMCacheDefaultImage = "registry.cn-beijing.aliyuncs.com/cloudpods/lmcache-lmcache-vllm-openai:v0.5.9"
 
 var (
 	LLM_IMAGE_TYPES = sets.NewString(
@@ -94,6 +102,7 @@ var (
 		string(LLM_IMAGE_TYPE_DESKTOP),
 		string(LLM_IMAGE_TYPE_BENCHMARK),
 		string(LLM_IMAGE_TYPE_EVAL),
+		string(LLM_IMAGE_TYPE_LMCACHE),
 	)
 )
 

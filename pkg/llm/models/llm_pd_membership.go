@@ -163,7 +163,7 @@ func listPDRoleInstances(deploymentId string) (router *SLLM, prefills []*SLLM, d
 	}
 	for i := range rows {
 		llm := &rows[i]
-		switch llm.PDRole {
+		switch llm.GetPDRole() {
 		case api.LLM_PD_ROLE_ROUTER:
 			router = llm
 		case api.LLM_PD_ROLE_PREFILL:

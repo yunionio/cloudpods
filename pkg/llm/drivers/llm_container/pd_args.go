@@ -46,10 +46,10 @@ func appendPDEngineEnv(envs []*commonapi.ContainerKeyValue, injection pdmode.Inj
 }
 
 func deploymentPDConfig(llm *models.SLLM) *api.PDDisaggregationConfig {
-	if llm == nil || llm.LLMDeploymentId == "" {
+	if llm == nil || llm.DeploymentId() == "" {
 		return nil
 	}
-	obj, err := models.GetLLMDeploymentManager().FetchById(llm.LLMDeploymentId)
+	obj, err := models.GetLLMDeploymentManager().FetchById(llm.DeploymentId())
 	if err != nil {
 		return nil
 	}
@@ -79,7 +79,7 @@ func buildPDEngineInjection(llm *models.SLLM) (pdmode.Injection, bool, error) {
 	if !ok {
 		return pdmode.Injection{}, false, errors.Errorf("unknown pd mode %q", modeName)
 	}
-	inj, err := pdmode.RenderEngineInjection(mode, llm.PDRole, pdmode.Variables{
+	inj, err := pdmode.RenderEngineInjection(mode, llm.GetPDRole(), pdmode.Variables{
 		WorkerIP:        strings.TrimSpace(llm.LLMIp),
 		SideChannelPort: api.LLM_PD_NIXL_SIDE_CHANNEL_PORT,
 		KVLoadFailure:   pdKVLoadFailure(cfg),
@@ -131,11 +131,11 @@ func buildPDRouterPlan(llm *models.SLLM) (pdmode.RouterPlan, error) {
 	if !ok {
 		return pdmode.RouterPlan{}, errors.Errorf("unknown pd mode %q", modeName)
 	}
-	prefill, err := listPDPeerURLs(llm.LLMDeploymentId, api.LLM_PD_ROLE_PREFILL)
+	prefill, err := listPDPeerURLs(llm.DeploymentId(), api.LLM_PD_ROLE_PREFILL)
 	if err != nil {
 		return pdmode.RouterPlan{}, errors.Wrap(err, "list prefill peers")
 	}
-	decode, err := listPDPeerURLs(llm.LLMDeploymentId, api.LLM_PD_ROLE_DECODE)
+	decode, err := listPDPeerURLs(llm.DeploymentId(), api.LLM_PD_ROLE_DECODE)
 	if err != nil {
 		return pdmode.RouterPlan{}, errors.Wrap(err, "list decode peers")
 	}

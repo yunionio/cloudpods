@@ -42,7 +42,15 @@ type LLMMetricsTarget struct {
 	DeploymentId   string `json:"deployment_id,omitempty"`
 	DeploymentName string `json:"deployment_name,omitempty"`
 
-	// Backend is the container type: vllm, sglang or ollama.
+	// CacheServiceId/CacheServiceName identify the shared KV cache service:
+	// for lmcache pods it is the owning service, for inference pods it is the
+	// cache service referenced by extended_kv_cache (when attached).
+	CacheServiceId   string `json:"cache_service_id,omitempty"`
+	CacheServiceName string `json:"cache_service_name,omitempty"`
+	// CacheRole is the lmcache pod role (server/coordinator).
+	CacheRole string `json:"cache_role,omitempty"`
+
+	// Backend is the container type: vllm, sglang, ollama or lmcache.
 	Backend string `json:"backend"`
 	// Role is leader/follower for distributed members, empty for a
 	// single-pod replica.
@@ -108,6 +116,8 @@ func DefaultLLMMetricsPort(backend string) int {
 		return LLM_SGLANG_DEFAULT_PORT
 	case string(LLM_CONTAINER_OLLAMA):
 		return LLM_OLLAMA_DEFAULT_PORT
+	case string(LLM_CONTAINER_LMCACHE):
+		return LLM_CACHE_METRICS_PORT
 	}
 	return 0
 }
@@ -116,7 +126,7 @@ func DefaultLLMMetricsPort(backend string) int {
 // endpoint with stable names.
 func SupportsLLMMetricsScrape(backend string) bool {
 	switch strings.ToLower(strings.TrimSpace(backend)) {
-	case string(LLM_CONTAINER_VLLM), string(LLM_CONTAINER_SGLANG):
+	case string(LLM_CONTAINER_VLLM), string(LLM_CONTAINER_SGLANG), string(LLM_CONTAINER_LMCACHE):
 		return true
 	}
 	return false

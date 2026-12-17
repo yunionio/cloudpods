@@ -26,27 +26,20 @@ import (
 	"time"
 
 	"yunion.io/x/cloudmux/pkg/cloudprovider"
-	"yunion.io/x/jsonutils"
 	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/pkg/util/httputils"
 
 	"yunion.io/x/onecloud/pkg/apis"
 	api "yunion.io/x/onecloud/pkg/apis/compute"
-	imageapi "yunion.io/x/onecloud/pkg/apis/image"
 	"yunion.io/x/onecloud/pkg/hostman/hostutils"
 	"yunion.io/x/onecloud/pkg/hostman/storageman/remotefile"
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 	modules "yunion.io/x/onecloud/pkg/mcclient/modules/compute"
 	"yunion.io/x/onecloud/pkg/util/fileutils2"
-	"yunion.io/x/onecloud/pkg/util/procutils"
-	"yunion.io/x/onecloud/pkg/util/qemuimg"
 )
 
 const (
-	_TMP_SUFFIX_ = ".tmp"
-	_INF_SUFFIX_ = ".inf"
-
 	CHECK_TIMEOUT = 3600 * time.Second
 )
 
@@ -69,7 +62,6 @@ func NewLocalImageCache(imageId string, imagecacheManager IImageCacheManger) *SL
 	imageCache.imageId = imageId
 	imageCache.Manager = imagecacheManager
 	imageCache.cond = sync.NewCond(new(sync.Mutex))
-	imageCache.accessDirLock = sync.Mutex{}
 	return imageCache
 }
 
@@ -88,78 +80,38 @@ func (l *SLocalImageCache) GetName() string {
 	return l.imageId
 }
 
+func (l *SLocalImageCache) files() *SImageCacheFiles {
+	return NewImageCacheFiles(l.Manager.GetPath(), l.imageId)
+}
+
+func (l *SLocalImageCache) layout() IImageCacheLayout {
+	if l.Desc == nil {
+		return DetectImageCacheLayout(l.files())
+	}
+	return NewImageCacheLayout(l.Desc.Format)
+}
+
 func (l *SLocalImageCache) Load() error {
-	var (
-		imgPath = l.GetPath()
-		infPath = l.GetInfPath()
-		desc    = &remotefile.SImageDesc{}
-	)
-	if fileutils2.Exists(imgPath) {
-		needReload := false
-		if fileutils2.Exists(infPath) {
-			sdesc, err := fileutils2.FileGetContents(infPath)
-			if err != nil {
-				return errors.Wrapf(err, "fileutils2.FileGetContents(%s)", infPath)
-			}
-			err = json.Unmarshal([]byte(sdesc), desc)
-			if err != nil {
-				return errors.Wrapf(err, "jsonutils.Unmarshal(%s)", infPath)
-			}
-			fi := l.getFileInfo()
-			if fi != nil && fi.Size()/1024/1024 != desc.SizeMb {
-				// fix file size
-				needReload = true
-			}
-		} else {
-			needReload = true
+	files := l.files()
+	desc, err := DetectImageCacheLayout(files).Load(files)
+	if err != nil {
+		if errors.Cause(err) == cloudprovider.ErrNotFound {
+			l.removeTmpFile(files)
 		}
-		if needReload {
-			img, err := qemuimg.NewQemuImage(imgPath)
-			if err != nil {
-				return errors.Wrapf(err, "NewQemuImage(%s)", imgPath)
-			}
-			if !img.IsValid() {
-				return fmt.Errorf("invalid local image %s", img.String())
-			}
-			chksum, err := fileutils2.MD5(imgPath)
-			if err != nil {
-				return errors.Wrapf(err, "fileutils2.MD5(%s)", imgPath)
-			}
-
-			desc = &remotefile.SImageDesc{
-				Format: string(img.Format),
-				Id:     l.imageId,
-				Chksum: chksum,
-				Path:   imgPath,
-			}
-
-			fi := l.getFileInfo()
-			if fi != nil {
-				desc.SizeMb = fi.Size() / 1024 / 1024
-				if fi.Sys() != nil {
-					atime := fi.Sys().(*syscall.Stat_t).Atim
-					desc.AccessAt = time.Unix(atime.Sec, atime.Nsec)
-				}
-			}
-
-			err = fileutils2.FilePutContents(infPath, jsonutils.Marshal(desc).PrettyString(), false)
-			if err != nil {
-				return errors.Wrapf(err, "fileutils2.FilePutContents(%s)", infPath)
-			}
-		}
-		if len(desc.Chksum) > 0 && len(desc.Id) > 0 && desc.Id == l.imageId {
-			l.Desc = desc
-			return nil
-		} else {
-			log.Errorf("image %s desc not correct, desc.Chksum %s desc.Id %s l.imageId %s", imgPath, desc.Chksum, desc.Id, l.imageId)
-		}
+		return err
 	}
+	l.Desc = desc
+	return nil
+}
 
-	tmpPath := l.GetTmpPath()
-	if fileutils2.Exists(tmpPath) {
-		syscall.Unlink(tmpPath)
+func (l *SLocalImageCache) removeTmpFile(files *SImageCacheFiles) {
+	tmpPath := files.TmpPath()
+	if !fileutils2.Exists(tmpPath) {
+		return
 	}
-	return errors.Wrap(cloudprovider.ErrNotFound, imgPath)
+	if err := syscall.Unlink(tmpPath); err != nil {
+		log.Errorf("remove tmp file %s: %v", tmpPath, err)
+	}
 }
 
 func (l *SLocalImageCache) needCheck() bool {
@@ -195,7 +147,18 @@ func (l *SLocalImageCache) prepare(ctx context.Context, input api.CacheImageInpu
 		l.cond.Wait()
 	}
 
-	if l.remoteFile == nil && l.Desc != nil && (l.consumerCount > 0 || !l.needCheck()) {
+	if l.remoteFile == nil && l.Desc == nil && fileutils2.Exists(l.files().AccessDirPath()) {
+		// The cache may have appeared on disk after the manager scanned the cache
+		// directory, e.g. another host sharing this cache path unpacked a TGZ
+		// image and removed the archive. Restore the desc from the access
+		// directory, otherwise the already prepared cache would be fetched again.
+		if err := l.Load(); err != nil {
+			log.Errorf("load image cache %s from access directory: %v", l.imageId, err)
+		}
+	}
+
+	if l.remoteFile == nil && l.Desc != nil &&
+		(l.layout().IsReady(l.files(), l.Desc) || l.consumerCount > 0 || !l.needCheck()) {
 		l.consumerCount++
 		return true, nil
 	}
@@ -226,15 +189,12 @@ func (l *SLocalImageCache) fetch(ctx context.Context, input api.CacheImageInput,
 		l.cond.L.Unlock()
 	}()
 	var _fetch = func() error {
-		if len(l.Manager.GetId()) > 0 {
-			// TGZ images are unpacked after fetch; do not set status to active here.
-			// TODO: status should be updated by the region task; this logic may be removable?
-			if l.remoteFile.GetFormat() != imageapi.IMAGE_DISK_FORMAT_TGZ {
-				_, err := hostutils.RemoteStoragecacheCacheImage(ctx,
-					l.Manager.GetId(), l.imageId, "active", l.GetPath())
-				if err != nil {
-					log.Errorf("Fail to update host cached image: %s", err)
-				}
+		// Some layouts (e.g. TGZ) are activated by the region task after preparation.
+		if len(l.Manager.GetId()) > 0 && NewImageCacheLayout(l.remoteFile.GetFormat()).CanMarkActiveBeforeAccess() {
+			_, err := hostutils.RemoteStoragecacheCacheImage(ctx,
+				l.Manager.GetId(), l.imageId, "active", l.GetPath())
+			if err != nil {
+				log.Errorf("Fail to update host cached image: %s", err)
 			}
 		}
 		l.cond.L.Lock()
@@ -286,25 +246,8 @@ func (l *SLocalImageCache) fetch(ctx context.Context, input api.CacheImageInput,
 }
 
 func (l *SLocalImageCache) Remove(ctx context.Context) error {
-	if fileutils2.Exists(l.GetPath()) {
-		if err := syscall.Unlink(l.GetPath()); err != nil {
-			return errors.Wrap(err, l.GetPath())
-		}
-	}
-	if fileutils2.Exists(l.GetInfPath()) {
-		if err := syscall.Unlink(l.GetInfPath()); err != nil {
-			return errors.Wrap(err, l.GetInfPath())
-		}
-	}
-	if fileutils2.Exists(l.GetTmpPath()) {
-		if err := syscall.Unlink(l.GetTmpPath()); err != nil {
-			return errors.Wrap(err, l.GetTmpPath())
-		}
-	}
-	if fileutils2.Exists(l.getAccessDirPath()) {
-		if err := procutils.NewCommand("/bin/rm", "-fr", l.getAccessDirPath()).Run(); err != nil {
-			return errors.Wrapf(err, "remove directory %s", l.getAccessDirPath())
-		}
+	if err := l.layout().Remove(l.files()); err != nil {
+		return err
 	}
 
 	go func() {
@@ -339,35 +282,24 @@ func (l *SLocalImageCache) getFileInfo() fs.FileInfo {
 	}
 }
 
-func (l *SLocalImageCache) getAccessDirPath() string {
-	return fmt.Sprintf("%s-dir", l.GetPath())
+func (l *SLocalImageCache) EnsureAccessible() error {
+	if l.Desc == nil {
+		return nil
+	}
+	l.accessDirLock.Lock()
+	defer l.accessDirLock.Unlock()
+	return l.layout().EnsureAccessible(l.files(), l.Desc)
+}
+
+func (l *SLocalImageCache) GetDiskUsageMb() int64 {
+	return l.layout().DiskUsageMb(l.files())
 }
 
 func (l *SLocalImageCache) GetAccessDirectory() (string, error) {
-	if l.Desc.Format != imageapi.IMAGE_DISK_FORMAT_TGZ {
-		return "", errors.Wrapf(errors.ErrNotSupported, "format %s", l.Desc.Format)
+	if l.Desc == nil {
+		return "", errors.Errorf("image cache %s is not loaded", l.imageId)
 	}
-
 	l.accessDirLock.Lock()
 	defer l.accessDirLock.Unlock()
-	dir := l.getAccessDirPath()
-	if fileutils2.Exists(dir) {
-		return dir, nil
-	}
-	tmpDir := fmt.Sprintf("%s-tmp", dir)
-	// untar cached image
-	out, err := procutils.NewRemoteCommandAsFarAsPossible("mkdir", "-p", tmpDir).Output()
-	if err != nil {
-		return "", errors.Wrapf(err, "mkdir %s: %s", tmpDir, out)
-	}
-	out, err = procutils.NewRemoteCommandAsFarAsPossible("tar", "xf", l.GetPath(), "-C", tmpDir).Output()
-	if err != nil {
-		return "", errors.Wrapf(err, "untar to %s: %s", tmpDir, out)
-	}
-	out, err = procutils.NewRemoteCommandAsFarAsPossible("mv", tmpDir, dir).Output()
-	if err != nil {
-		return "", errors.Wrapf(err, "mv %s %s: %s", tmpDir, dir, out)
-	}
-
-	return dir, nil
+	return l.layout().GetAccessDirectory(l.files(), l.Desc)
 }

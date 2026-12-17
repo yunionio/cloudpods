@@ -35,6 +35,7 @@ type LLMOptions struct {
 
 	LLMBenchmarkWorkDir               string `help:"llm benchmark working directory" default:"/opt/cloud/workspace/llm/benchmarks"`
 	LLMBenchmarkDefaultImage          string `help:"default GuideLLM benchmark image; the matching benchmark llm_image is auto-created if missing" default:"registry.cn-beijing.aliyuncs.com/cloudpods/guidellm:v0.7.0-amd64"`
+	LLMCacheDefaultImage              string `help:"default LMCache standalone image; the matching lmcache llm_image is auto-created if missing" default:"registry.cn-beijing.aliyuncs.com/cloudpods/lmcache-lmcache-vllm-openai:v0.5.9"`
 	LLMBenchmarkRunnerCPU             int    `help:"llm benchmark runner cpu" default:"1"`
 	LLMBenchmarkRunnerMemoryMB        int    `help:"llm benchmark runner memory MB" default:"2048"`
 	LLMBenchmarkDefaultRequestRate    int    `help:"default benchmark request rate" default:"1"`
