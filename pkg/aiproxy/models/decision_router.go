@@ -31,8 +31,8 @@ import (
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/pkg/util/httputils"
 
-	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/aiproxy/upstream"
+	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient"
 )
@@ -163,9 +163,9 @@ func classifyDecisionError(err error) string {
 // Short cooldowns after sticky decision-backend failures so every auto request
 // does not keep hammering a quota-exhausted / auth-broken router.
 const (
-	decisionCircuitQuotaCooldown = 60 * time.Second
-	decisionCircuitRateCooldown  = 30 * time.Second
-	decisionCircuitAuthCooldown   = 5 * time.Minute
+	decisionCircuitQuotaCooldown   = 60 * time.Second
+	decisionCircuitRateCooldown    = 30 * time.Second
+	decisionCircuitAuthCooldown    = 5 * time.Minute
 	decisionCircuitTimeoutCooldown = 5 * time.Second
 )
 
@@ -284,16 +284,16 @@ func decisionBreakerTripForTest(key, class, message string, cooldown time.Durati
 // compactDecisionState is a bounded harness-friendly summary for the decision model.
 // Full transcript stays with the selected execution model only.
 type compactDecisionState struct {
-	MessageCount   int                    `json:"message_count"`
-	ApproxChars    int                    `json:"approx_chars"`
-	ApproxTokens   int                    `json:"approx_tokens"`
-	SizeClass      string                 `json:"size_class"`
-	RoleCounts     map[string]int         `json:"role_counts,omitempty"`
-	LastUser       string                 `json:"last_user,omitempty"`
-	RecentTools    []compactDecisionTool  `json:"recent_tools,omitempty"`
-	HasToolCalls   bool                   `json:"has_tool_calls"`
-	HasToolErrors  bool                   `json:"has_tool_errors"`
-	PreferenceHint string                 `json:"preference_hint,omitempty"`
+	MessageCount   int                   `json:"message_count"`
+	ApproxChars    int                   `json:"approx_chars"`
+	ApproxTokens   int                   `json:"approx_tokens"`
+	SizeClass      string                `json:"size_class"`
+	RoleCounts     map[string]int        `json:"role_counts,omitempty"`
+	LastUser       string                `json:"last_user,omitempty"`
+	RecentTools    []compactDecisionTool `json:"recent_tools,omitempty"`
+	HasToolCalls   bool                  `json:"has_tool_calls"`
+	HasToolErrors  bool                  `json:"has_tool_errors"`
+	PreferenceHint string                `json:"preference_hint,omitempty"`
 }
 
 type compactDecisionTool struct {
