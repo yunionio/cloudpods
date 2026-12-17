@@ -338,6 +338,7 @@ const (
 	VM_ZSTACK_DEFAULT_LOGIN_USER          = compute.VM_ZSTACK_DEFAULT_LOGIN_USER
 
 	VM_METADATA_APP_TAGS                    = "app_tags"
+	VM_METADATA_NETWORK_TAGS                = "network_tags"
 	VM_METADATA_CREATE_PARAMS               = "create_params"
 	VM_METADATA_LOGIN_ACCOUNT               = "login_account"
 	VM_METADATA_LOGIN_KEY                   = "login_key"
