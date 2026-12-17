@@ -17,7 +17,6 @@ package storageman
 import (
 	"context"
 	"fmt"
-	"os"
 	"path"
 
 	"yunion.io/x/jsonutils"
@@ -31,8 +30,6 @@ import (
 	hostapi "yunion.io/x/onecloud/pkg/apis/host"
 	"yunion.io/x/onecloud/pkg/cloudcommon/consts"
 	"yunion.io/x/onecloud/pkg/hostman/guestman/desc"
-	deployapi "yunion.io/x/onecloud/pkg/hostman/hostdeployer/apis"
-	"yunion.io/x/onecloud/pkg/hostman/hostdeployer/deployclient"
 	"yunion.io/x/onecloud/pkg/hostman/hostutils"
 	"yunion.io/x/onecloud/pkg/hostman/options"
 	"yunion.io/x/onecloud/pkg/hostman/storageman/backupstorage"
@@ -42,7 +39,6 @@ import (
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 	modules "yunion.io/x/onecloud/pkg/mcclient/modules/compute"
 	identity_modules "yunion.io/x/onecloud/pkg/mcclient/modules/identity"
-	"yunion.io/x/onecloud/pkg/mcclient/modules/image"
 	"yunion.io/x/onecloud/pkg/util/procutils"
 	"yunion.io/x/onecloud/pkg/util/qemuimg"
 	"yunion.io/x/onecloud/pkg/util/seclib2"
@@ -281,6 +277,7 @@ func (s *SLVMStorage) SaveToGlance(ctx context.Context, input interface{}) (json
 		imagePath, _ = data.GetString("image_path")
 		compress     = jsonutils.QueryBoolean(data, "compress", true)
 		encKeyId, _  = data.GetString("encrypt_key_id")
+		format, _    = data.GetString("format")
 		err          error
 	)
 
@@ -301,7 +298,7 @@ func (s *SLVMStorage) SaveToGlance(ctx context.Context, input interface{}) (json
 		encAlg = key.Alg
 	}
 
-	if err = s.saveToGlance(ctx, imageId, imagePath, compress, encKey, encFormat, encAlg); err != nil {
+	if err = s.saveToGlance(ctx, imageId, imagePath, compress, format, encKey, encFormat, encAlg); err != nil {
 		log.Errorf("Save to glance failed: %s", err)
 		s.onSaveToGlanceFailed(ctx, imageId, err.Error())
 	}
@@ -325,48 +322,10 @@ func (s *SLVMStorage) SaveToGlance(ctx context.Context, input interface{}) (json
 }
 
 func (s *SLVMStorage) saveToGlance(
-	ctx context.Context, imageId, imagePath string, compress bool,
+	ctx context.Context, imageId, imagePath string, compress bool, format string,
 	encryptKey string, encFormat qemuimg.TEncryptFormat, encAlg seclib2.TSymEncAlg,
 ) error {
-	log.Infof("saveToGlance %s", imagePath)
-	diskInfo := &deployapi.DiskInfo{
-		Path: imagePath,
-	}
-	if len(encryptKey) > 0 {
-		diskInfo.EncryptPassword = encryptKey
-		diskInfo.EncryptFormat = string(encFormat)
-		diskInfo.EncryptAlg = string(encAlg)
-	}
-	ret, err := deployclient.GetDeployClient().SaveToGlance(ctx,
-		&deployapi.SaveToGlanceParams{DiskInfo: diskInfo, Compress: compress})
-	if err != nil {
-		log.Errorf("GetDeployClient.SaveToGlance fail %s", err)
-		return errors.Wrap(err, "deployclient.GetDeployClient().SaveToGlance")
-	}
-
-	f, err := os.Open(imagePath)
-	if err != nil {
-		return errors.Wrap(err, "open image")
-	}
-	defer f.Close()
-	finfo, err := f.Stat()
-	if err != nil {
-		return errors.Wrap(err, "f.Stat image")
-	}
-	size := finfo.Size()
-	var params = jsonutils.NewDict()
-	if len(ret.OsInfo) > 0 {
-		params.Set("os_type", jsonutils.NewString(ret.OsInfo))
-	}
-	releaseInfoToParams(ret.ReleaseInfo, params)
-	params.Set("image_id", jsonutils.NewString(imageId))
-
-	_, err = image.Images.Upload(hostutils.GetImageSession(ctx),
-		params, f, size)
-	if err != nil {
-		return errors.Wrap(err, "image upload")
-	}
-	return nil
+	return saveToGlanceBase(ctx, imageId, imagePath, compress, format, encryptKey, encFormat, encAlg)
 }
 
 func (s *SLVMStorage) DestinationPrepareMigrate(
