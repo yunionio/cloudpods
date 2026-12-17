@@ -1371,6 +1371,21 @@ func (drv *SManagedVirtualizedGuestDriver) RequestSyncSecgroupsOnHost(ctx contex
 			externalIds = append(externalIds, secgroup.ExternalId)
 		}
 	}
+	// Google: network_tags metadata is the full desired tag set (may include tags without local SGs)
+	if guest.Hypervisor == api.HYPERVISOR_GOOGLE {
+		if tags := guest.GetMetadata(ctx, api.VM_METADATA_NETWORK_TAGS, task.GetUserCred()); len(tags) > 0 {
+			externalIds = []string{}
+			for _, tag := range strings.Split(tags, ",") {
+				tag = strings.TrimSpace(tag)
+				if len(tag) > 0 && !utils.IsInStringArray(tag, externalIds) {
+					externalIds = append(externalIds, tag)
+				}
+			}
+		}
+		if len(externalIds) == 0 {
+			return nil
+		}
+	}
 	return iVM.SetSecurityGroups(externalIds)
 }
 
