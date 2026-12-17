@@ -23,11 +23,11 @@ func llmLocalGPUCount(llm *models.SLLM, sku *models.SLLMSku) int {
 }
 
 func llmDistributedGPUPerNode(llm *models.SLLM, sku *models.SLLMSku) []int {
-	if llm == nil || !llm.IsDistributedMember() || llm.DistNnodes <= 0 {
+	if llm == nil || !llm.IsDistributedMember() || llm.GetDistNnodes() <= 0 {
 		return []int{llmLocalGPUCount(llm, sku)}
 	}
 	perNode := llmLocalGPUCount(llm, sku)
-	out := make([]int, llm.DistNnodes)
+	out := make([]int, llm.GetDistNnodes())
 	for i := range out {
 		out[i] = perNode
 	}
@@ -55,12 +55,12 @@ func deploymentParallelMode(llm *models.SLLM) string {
 }
 
 func deploymentForLLM(llm *models.SLLM) *models.SLLMDeployment {
-	if llm == nil || llm.LLMDeploymentId == "" {
+	if llm == nil || llm.DeploymentId() == "" {
 		return nil
 	}
-	obj, err := models.GetLLMDeploymentManager().FetchById(llm.LLMDeploymentId)
+	obj, err := models.GetLLMDeploymentManager().FetchById(llm.DeploymentId())
 	if err != nil {
-		log.Warningf("fetch deployment %s for distributed flags: %v", llm.LLMDeploymentId, err)
+		log.Warningf("fetch deployment %s for distributed flags: %v", llm.DeploymentId(), err)
 		return nil
 	}
 	if deploy, ok := obj.(*models.SLLMDeployment); ok {
@@ -172,7 +172,7 @@ func distMasterAddrLiteral(llm *models.SLLM) string {
 	if llm == nil {
 		return ""
 	}
-	addr := strings.TrimSpace(llm.DistMasterAddr)
+	addr := strings.TrimSpace(llm.GetDistMasterAddr())
 	if addr == "" {
 		addr = strings.TrimSpace(llm.LLMIp)
 	}
@@ -193,20 +193,20 @@ func distMasterPort(llm *models.SLLM) int {
 	if llm == nil {
 		return api.LLM_DIST_MASTER_PORT
 	}
-	if llm.DistMasterPort > 0 {
-		return llm.DistMasterPort
+	if llm.GetDistMasterPort() > 0 {
+		return llm.GetDistMasterPort()
 	}
-	return api.LLMDistMasterPort(llm.DistGroup)
+	return api.LLMDistMasterPort(llm.GetDistGroup())
 }
 
 func distDPRPCPort(llm *models.SLLM) int {
 	if llm == nil {
 		return api.LLM_DIST_DP_RPC_PORT
 	}
-	if llm.DistDPRPCPort > 0 {
-		return llm.DistDPRPCPort
+	if llm.GetDistDPRPCPort() > 0 {
+		return llm.GetDistDPRPCPort()
 	}
-	return api.LLMDistDPRPCPort(llm.DistGroup)
+	return api.LLMDistDPRPCPort(llm.GetDistGroup())
 }
 
 func buildVLLMDistributedFlags(llm *models.SLLM, sku *models.SLLMSku, backendParameters []string) (tensorParallelSize int, extraFlags []string, shape scheduler.MultinodeShape, err error) {
@@ -225,8 +225,8 @@ func buildVLLMDistributedFlags(llm *models.SLLM, sku *models.SLLMSku, backendPar
 		}
 		return tensorParallelSize, nil, "", nil
 	}
-	if llm.DistNnodes < 2 {
-		return localGPUs, nil, "", fmt.Errorf("distributed member %s has dist_nnodes %d, want >= 2", llm.Id, llm.DistNnodes)
+	if llm.GetDistNnodes() < 2 {
+		return localGPUs, nil, "", fmt.Errorf("distributed member %s has dist_nnodes %d, want >= 2", llm.Id, llm.GetDistNnodes())
 	}
 
 	gpuPerNode := llmDistributedGPUPerNode(llm, sku)
@@ -235,7 +235,7 @@ func buildVLLMDistributedFlags(llm *models.SLLM, sku *models.SLLMSku, backendPar
 	parallelMode := deploymentParallelMode(llm)
 	scheduler.ApplyParallelMode(&user, parallelMode, gpuPerNode)
 	scheduler.ApplyDefaultMultinodeParallelism(&user, gpuPerNode)
-	topo, err := scheduler.CalMultinodeTopology(gpuPerNode, llm.DistRank, user)
+	topo, err := scheduler.CalMultinodeTopology(gpuPerNode, llm.GetDistRank(), user)
 	if err != nil {
 		return localGPUs, nil, "", err
 	}
@@ -315,8 +315,8 @@ func buildSGLangDistributedFlags(llm *models.SLLM, sku *models.SLLMSku, backendP
 		}
 		return tpSize, nil, nil
 	}
-	if llm.DistNnodes < 2 {
-		return tpSize, nil, fmt.Errorf("distributed member %s has dist_nnodes %d, want >= 2", llm.Id, llm.DistNnodes)
+	if llm.GetDistNnodes() < 2 {
+		return tpSize, nil, fmt.Errorf("distributed member %s has dist_nnodes %d, want >= 2", llm.Id, llm.GetDistNnodes())
 	}
 	// Homogeneous equal GPUs: tp = per-node GPUs, pp = nnodes.
 	// A user-pinned --pp-size is respected instead of being overridden by the
@@ -332,7 +332,7 @@ func buildSGLangDistributedFlags(llm *models.SLLM, sku *models.SLLMSku, backendP
 	return tpSize, []string{
 		fmt.Sprintf("--pp-size %d", topo.PP),
 		fmt.Sprintf("--nnodes %d", topo.NNodes),
-		fmt.Sprintf("--node-rank %d", llm.DistRank),
+		fmt.Sprintf("--node-rank %d", llm.GetDistRank()),
 		fmt.Sprintf("--dist-init-addr %s", distInitAddrShellExpr(llm, distMasterPort(llm))),
 	}, nil
 }

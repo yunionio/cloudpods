@@ -573,3 +573,96 @@ func TestToLLMTelegrafDataSkipsNonLLMPod(t *testing.T) {
 		t.Fatalf("expected no series, got %v", got)
 	}
 }
+
+const lmcacheMetricsFixture = `# TYPE lmcache_mp_lookup_requested_tokens_total counter
+lmcache_mp_lookup_requested_tokens_total{cache_salt="",model_name="/m"} 12288.0
+# TYPE lmcache_mp_lookup_hit_tokens_total counter
+lmcache_mp_lookup_hit_tokens_total{cache_salt="",model_name="/m"} 2048.0
+# TYPE lmcache_mp_l1_evicted_chunks_total counter
+lmcache_mp_l1_evicted_chunks_total 3.0
+# TYPE lmcache_mp_l1_memory_usage_bytes gauge
+lmcache_mp_l1_memory_usage_bytes{backend="dram",l1_tag="_default"} 1174405120.0
+# TYPE lmcache_mp_l1_usage_ratio gauge
+lmcache_mp_l1_usage_ratio{backend="dram",l1_tag="_default"} 0.5
+# TYPE lmcache_mp_l2_usage_bytes gauge
+lmcache_mp_l2_usage_bytes{l2_name="a"} 100.0
+lmcache_mp_l2_usage_bytes{l2_name="b"} 200.0
+# TYPE lmcache_mp_l0_l1_store_throughput_GB_per_second histogram
+lmcache_mp_l0_l1_store_throughput_GB_per_second_bucket{device="cuda:0",le="+Inf"} 10.0
+lmcache_mp_l0_l1_store_throughput_GB_per_second_sum{device="cuda:0"} 70.0
+lmcache_mp_l0_l1_store_throughput_GB_per_second_count{device="cuda:0"} 10.0
+# TYPE lmcache_mp_l0_l1_load_throughput_GB_per_second histogram
+lmcache_mp_l0_l1_load_throughput_GB_per_second_bucket{device="cuda:0",le="+Inf"} 5.0
+lmcache_mp_l0_l1_load_throughput_GB_per_second_sum{device="cuda:0"} 120.0
+lmcache_mp_l0_l1_load_throughput_GB_per_second_count{device="cuda:0"} 5.0
+`
+
+func TestParseLLMMetricsTextLMCache(t *testing.T) {
+	fields, histograms, err := parseLLMMetricsText(string(llmapi.LLM_CONTAINER_LMCACHE), strings.NewReader(lmcacheMetricsFixture))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	assertField(t, fields, "cache_lookup_requested_tokens_total", 12288)
+	assertField(t, fields, "cache_lookup_hit_tokens_total", 2048)
+	assertField(t, fields, "cache_l1_evicted_chunks_total", 3)
+	assertField(t, fields, "cache_l1_usage_bytes", 1174405120)
+	assertField(t, fields, "cache_l1_usage_ratio", 50)
+	assertField(t, fields, "cache_l2_usage_bytes", 300)
+	assertField(t, fields, "cache_l0_l1_store_throughput_gb_per_second_sum", 70)
+	assertField(t, fields, "cache_l0_l1_store_throughput_gb_per_second_count", 10)
+	assertField(t, fields, "cache_l0_l1_load_throughput_gb_per_second_sum", 120)
+	assertField(t, fields, "cache_l0_l1_load_throughput_gb_per_second_count", 5)
+	if _, ok := histograms["cache_l0_l1_store_throughput_gb_per_second"]; !ok {
+		t.Fatalf("expected store throughput histogram, got %v", histograms)
+	}
+}
+
+func TestDeriveLMCacheGaugesAndThroughput(t *testing.T) {
+	prev := map[string]float64{
+		"cache_lookup_requested_tokens_total":              1000,
+		"cache_lookup_hit_tokens_total":                    100,
+		"cache_l1_evicted_chunks_total":                    1,
+		"cache_l0_l1_store_throughput_gb_per_second_sum":   10,
+		"cache_l0_l1_store_throughput_gb_per_second_count": 2,
+	}
+	cur := map[string]float64{
+		"cache_lookup_requested_tokens_total":              2000,
+		"cache_lookup_hit_tokens_total":                    200,
+		"cache_l1_evicted_chunks_total":                    3,
+		"cache_l0_l1_store_throughput_gb_per_second_sum":   70,
+		"cache_l0_l1_store_throughput_gb_per_second_count": 10,
+	}
+	derived := deriveLLMEngineGauges(prev, cur, 10, prev, 10)
+	assertField(t, derived, "cache_lookup_requested_tokens_per_second", 100)
+	assertField(t, derived, "cache_lookup_hit_tokens_per_second", 10)
+	assertField(t, derived, "cache_hit_rate", 10)
+	assertField(t, derived, "cache_l1_evicted_chunks_per_second", 0.2)
+	assertField(t, derived, "cache_l0_l1_store_throughput_gb_per_second_avg", 7.5)
+}
+
+func TestDeriveLLMExternalPrefixCacheHitRate(t *testing.T) {
+	prev := map[string]float64{
+		"external_prefix_cache_hits_total":    20,
+		"external_prefix_cache_queries_total": 50,
+	}
+	cur := map[string]float64{
+		"external_prefix_cache_hits_total":    40,
+		"external_prefix_cache_queries_total": 100,
+	}
+	derived := deriveLLMEngineGauges(prev, cur, 10, prev, 10)
+	assertField(t, derived, "external_prefix_cache_hit_rate", 40)
+}
+
+func TestLLMTelegrafTagsIncludeCacheService(t *testing.T) {
+	tags := llmTelegrafTags("guest-1", &llmapi.LLMMetricsTarget{
+		LLMId:            "cache-1",
+		LLMName:          "cache-pod",
+		Backend:          string(llmapi.LLM_CONTAINER_LMCACHE),
+		CacheServiceId:   "svc-1",
+		CacheServiceName: "test-kv",
+		CacheRole:        "server",
+	}, "host-1")
+	if tags["llm_cache_service_id"] != "svc-1" || tags["llm_cache_role"] != "server" || tags["llm_backend"] != "lmcache" {
+		t.Fatalf("tags = %v", tags)
+	}
+}

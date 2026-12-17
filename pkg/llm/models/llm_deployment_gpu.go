@@ -652,15 +652,15 @@ func buildGpuMemoryUtilizationLLMSpec(llmType string, utilization float64) (*api
 	switch api.LLMContainerType(llmType) {
 	case api.LLM_CONTAINER_VLLM:
 		return &api.LLMSpec{
-			Vllm: &api.LLMSpecVllm{
+			Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 				CustomizedArgs: []*api.VllmCustomizedArg{{Key: key, Value: value}},
-			},
+			}},
 		}, nil
 	case api.LLM_CONTAINER_SGLANG:
 		return &api.LLMSpec{
-			SGLang: &api.LLMSpecSGLang{
+			SGLang: &api.LLMSpecSGLang{LLMEngineSpec: api.LLMEngineSpec{
 				CustomizedArgs: []*api.SGLangCustomizedArg{{Key: key, Value: value}},
-			},
+			}},
 		}, nil
 	default:
 		return nil, errors.Wrapf(httperrors.ErrInputParameter, "gpu_memory_utilization is not supported for llm_type %q", llmType)
@@ -807,11 +807,11 @@ func buildTtsStageOverridesLLMSpec(overridesJSON string) *api.LLMSpec {
 		return nil
 	}
 	return &api.LLMSpec{
-		Vllm: &api.LLMSpecVllm{
+		Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 			CustomizedArgs: []*api.VllmCustomizedArg{
 				{Key: "stage-overrides", Value: overridesJSON},
 			},
-		},
+		}},
 	}
 }
 
@@ -1088,7 +1088,7 @@ func llmRestartRequiresDeployment(llmType string) bool {
 // vLLM, Ollama and SGLang fail when the linked deployment is missing.
 // Other types, such as hermes-agent, skip this step.
 func RefreshLLMGpuMemorySpecFromDeployment(ctx context.Context, userCred mcclient.TokenCredential, llm *SLLM, sku *SLLMSku) error {
-	if llm == nil || llm.LLMDeploymentId == "" {
+	if llm == nil || llm.DeploymentId() == "" {
 		return nil
 	}
 	var err error
@@ -1101,7 +1101,7 @@ func RefreshLLMGpuMemorySpecFromDeployment(ctx context.Context, userCred mcclien
 	if !llmRestartRequiresDeployment(sku.LLMType) {
 		return nil
 	}
-	depObj, err := GetLLMDeploymentManager().FetchById(llm.LLMDeploymentId)
+	depObj, err := GetLLMDeploymentManager().FetchById(llm.DeploymentId())
 	if err != nil {
 		return errors.Wrap(err, "fetch deployment")
 	}
@@ -1129,6 +1129,9 @@ func RefreshLLMGpuMemorySpecFromDeployment(ctx context.Context, userCred mcclien
 	})
 	if err != nil {
 		return errors.Wrap(err, "update llm_spec gpu memory args")
+	}
+	if err := SyncLLMSpecIndex(ctx, llm); err != nil {
+		log.Warningf("refresh gpu memory spec index %s: %s", llm.Id, err)
 	}
 	return nil
 }

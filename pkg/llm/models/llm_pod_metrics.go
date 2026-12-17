@@ -40,29 +40,46 @@ func BuildLLMMetricsTarget(llm *SLLM, sku *SLLMSku) *api.LLMMetricsTarget {
 	}
 	backend := strings.ToLower(strings.TrimSpace(sku.LLMType))
 	switch backend {
-	case string(api.LLM_CONTAINER_VLLM), string(api.LLM_CONTAINER_SGLANG), string(api.LLM_CONTAINER_OLLAMA):
+	case string(api.LLM_CONTAINER_VLLM), string(api.LLM_CONTAINER_SGLANG), string(api.LLM_CONTAINER_OLLAMA), string(api.LLM_CONTAINER_LMCACHE):
 	default:
 		return nil
 	}
 
-	role := llm.DistRole
-	if llm.PDRole != "" {
-		role = llm.PDRole
+	role := llm.GetDistRole()
+	if llm.GetPDRole() != "" {
+		role = llm.GetPDRole()
 	}
 	target := &api.LLMMetricsTarget{
 		LLMId:        llm.Id,
 		LLMName:      llm.Name,
-		DeploymentId: llm.LLMDeploymentId,
+		DeploymentId: llm.DeploymentId(),
 		Backend:      backend,
 		Role:         role,
-		DistGroup:    llm.DistGroup,
-		DistRank:     llm.DistRank,
+		DistGroup:    llm.GetDistGroup(),
+		DistRank:     llm.GetDistRank(),
 		MetricsPath:  api.DefaultLLMMetricsPath,
+	}
+	if backend == string(api.LLM_CONTAINER_LMCACHE) {
+		target.CacheRole = llm.CacheRole()
+		if llm.IsCacheOwner() {
+			_, cacheSvcId := llm.EffectiveOwner()
+			target.CacheServiceId = cacheSvcId
+			target.CacheServiceName = llmCacheServiceName(cacheSvcId)
+		}
+		target.MetricsPort = api.DefaultLLMMetricsPort(backend)
+		// Coordinator has no Prometheus endpoint; only server pods expose
+		// lmcache_mp_* metrics on the metrics HTTP port.
+		target.Scrape = target.CacheRole == api.LLM_CACHE_INSTANCE_ROLE_SERVER
+		return target
 	}
 	if target.DeploymentId != "" {
 		if dep, err := GetLLMDeploymentManager().FetchById(target.DeploymentId); err == nil {
 			if deployment, ok := dep.(*SLLMDeployment); ok && deployment != nil {
 				target.DeploymentName = deployment.Name
+				if cfg := deployment.GetExtendedKVCache(); cfg != nil && cfg.CacheServiceId != "" {
+					target.CacheServiceId = cfg.CacheServiceId
+					target.CacheServiceName = llmCacheServiceName(cfg.CacheServiceId)
+				}
 			}
 		} else {
 			log.Debugf("llm metrics: fetch deployment %s for llm %s: %v", target.DeploymentId, llm.Name, err)
@@ -81,6 +98,20 @@ func BuildLLMMetricsTarget(llm *SLLM, sku *SLLMSku) *api.LLMMetricsTarget {
 	// "sleep infinity" instead of the engine. Ollama's /metrics is not stable.
 	target.Scrape = llmMetricsScrapeDecision(backend, llm.IsDistFollower(), target.Model)
 	return target
+}
+
+func llmCacheServiceName(cacheServiceId string) string {
+	if strings.TrimSpace(cacheServiceId) == "" {
+		return ""
+	}
+	obj, err := GetLLMCacheServiceManager().FetchById(cacheServiceId)
+	if err != nil {
+		return ""
+	}
+	if svc, ok := obj.(*SLLMCacheService); ok && svc != nil {
+		return svc.Name
+	}
+	return ""
 }
 
 // llmMetricsScrapeDecision reports whether the host agent should scrape this

@@ -12,22 +12,22 @@ import (
 
 // IsPDPrefill reports a PD prefill engine instance.
 func (llm *SLLM) IsPDPrefill() bool {
-	return llm != nil && llm.PDRole == api.LLM_PD_ROLE_PREFILL
+	return llm != nil && llm.GetPDRole() == api.LLM_PD_ROLE_PREFILL
 }
 
 // IsPDDecode reports a PD decode engine instance.
 func (llm *SLLM) IsPDDecode() bool {
-	return llm != nil && llm.PDRole == api.LLM_PD_ROLE_DECODE
+	return llm != nil && llm.GetPDRole() == api.LLM_PD_ROLE_DECODE
 }
 
 // IsPDRouter reports the PD group's upstream router instance.
 func (llm *SLLM) IsPDRouter() bool {
-	return llm != nil && llm.PDRole == api.LLM_PD_ROLE_ROUTER
+	return llm != nil && llm.GetPDRole() == api.LLM_PD_ROLE_ROUTER
 }
 
 // IsPDMember reports any PD role instance.
 func (llm *SLLM) IsPDMember() bool {
-	return llm != nil && api.IsLLMPDRole(llm.PDRole)
+	return llm != nil && api.IsLLMPDRole(llm.GetPDRole())
 }
 
 // IsPDEngine reports a prefill or decode engine (not the router).
@@ -142,10 +142,6 @@ func validatePDCreateInput(input *api.LLMDeploymentCreateInput, llmType string, 
 			"pd_config is only supported for vllm in this release, got %q", llmType)
 	}
 
-	if input.ExtendedKVCache != nil && input.ExtendedKVCache.Enabled {
-		return errors.Wrap(httperrors.ErrInputParameter,
-			"pd_config and extended_kv_cache are mutually exclusive")
-	}
 	if input.SpeculativeConfig != nil && input.SpeculativeConfig.Enabled {
 		return errors.Wrap(httperrors.ErrInputParameter,
 			"pd_config and speculative_config are mutually exclusive")
@@ -201,10 +197,6 @@ func validatePDUpdateInput(model *SLLMDeployment, input *api.LLMDeploymentUpdate
 		}
 	}
 
-	if input.ExtendedKVCache != nil && input.ExtendedKVCache.Enabled {
-		return errors.Wrap(httperrors.ErrInputParameter,
-			"pd_config and extended_kv_cache are mutually exclusive")
-	}
 	if input.SpeculativeConfig != nil && input.SpeculativeConfig.Enabled {
 		return errors.Wrap(httperrors.ErrInputParameter,
 			"pd_config and speculative_config are mutually exclusive")
@@ -582,24 +574,4 @@ func PDRouterImageID(role, requested, skuImage string) string {
 		}
 	}
 	return skuImage
-}
-
-// validatePDRoleCreateInput validates pd_role on SLLM create.
-// pd_role may coexist with dist_role when the unit is a multi-host PD engine.
-func validatePDRoleCreateInput(input *api.LLMCreateInput) error {
-	if input == nil || input.PDRole == "" {
-		return nil
-	}
-	role := strings.ToLower(strings.TrimSpace(input.PDRole))
-	if !api.IsLLMPDRole(role) {
-		return httperrors.NewInputParameterError("invalid pd_role %q", input.PDRole)
-	}
-	input.PDRole = role
-	if input.LLMDeploymentId == "" {
-		return httperrors.NewInputParameterError("pd_role requires llm_deployment_id")
-	}
-	if role == api.LLM_PD_ROLE_ROUTER && input.DistRole != "" {
-		return httperrors.NewInputParameterError("pd_role=router cannot set dist_role")
-	}
-	return nil
 }

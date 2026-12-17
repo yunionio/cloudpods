@@ -36,8 +36,9 @@ func init() {
 }
 
 func (task *LLMDeploymentSyncReplicasTask) taskFailed(ctx context.Context, model *models.SLLMDeployment, err error) {
-	model.SetStatus(ctx, task.UserCred, api.LLM_STATUS_CREATE_FAIL, err.Error())
-	task.SetStageFailed(ctx, jsonutils.NewString(err.Error()))
+	reason := model.TaskFailureReason(ctx, err)
+	model.SetStatus(ctx, task.UserCred, api.LLM_STATUS_CREATE_FAIL, reason)
+	task.SetStageFailed(ctx, jsonutils.NewString(reason))
 }
 
 func (task *LLMDeploymentSyncReplicasTask) OnInit(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {

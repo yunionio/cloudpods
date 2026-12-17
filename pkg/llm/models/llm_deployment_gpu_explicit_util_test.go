@@ -35,9 +35,9 @@ func TestSkuGpuMemoryUtilizationDefaultAndExplicit(t *testing.T) {
 	bySpec := &SLLMSku{
 		LLMType: string(api.LLM_CONTAINER_VLLM),
 		LLMSpec: &api.LLMSpec{
-			Vllm: &api.LLMSpecVllm{
+			Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 				CustomizedArgs: []*api.VllmCustomizedArg{{Key: "gpu-memory-utilization", Value: "0.85"}},
-			},
+			}},
 		},
 	}
 	if skuGpuMemoryUtilization(bySpec) != 0.85 {
@@ -74,9 +74,9 @@ func TestSkuHasExplicitGpuMemoryUtilization(t *testing.T) {
 	bySpec := &SLLMSku{
 		LLMType: string(api.LLM_CONTAINER_VLLM),
 		LLMSpec: &api.LLMSpec{
-			Vllm: &api.LLMSpecVllm{
+			Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 				CustomizedArgs: []*api.VllmCustomizedArg{{Key: "gpu-memory-utilization", Value: "0.85"}},
-			},
+			}},
 		},
 	}
 	if !skuHasExplicitGpuMemoryUtilization(bySpec) {
@@ -146,13 +146,13 @@ func TestBuildDeploymentResolvedGpuMemoryLLMSpecSkipsExplicitTtsStageOverrides(t
 
 func TestApplyResolvedGpuMemoryLLMSpecStripsStaleAutoArg(t *testing.T) {
 	current := &api.LLMSpec{
-		Vllm: &api.LLMSpecVllm{
+		Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 			PreferredModel: "qwen",
 			CustomizedArgs: []*api.VllmCustomizedArg{
 				{Key: "gpu-memory-utilization", Value: "0.98"},
 				{Key: "max-model-len", Value: "4096"},
 			},
-		},
+		}},
 	}
 	got := applyResolvedGpuMemoryLLMSpec(current, nil, string(api.LLM_CONTAINER_VLLM))
 	if got == nil || got.Vllm == nil {
@@ -199,14 +199,14 @@ func TestRefreshLLMGpuMemorySpecFromDeploymentSkipsHermesAgent(t *testing.T) {
 
 func TestApplyResolvedGpuMemoryLLMSpecWritesResolvedArg(t *testing.T) {
 	current := &api.LLMSpec{
-		Vllm: &api.LLMSpecVllm{
+		Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 			CustomizedArgs: []*api.VllmCustomizedArg{{Key: "gpu-memory-utilization", Value: "0.98"}},
-		},
+		}},
 	}
 	resolved := &api.LLMSpec{
-		Vllm: &api.LLMSpecVllm{
+		Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{
 			CustomizedArgs: []*api.VllmCustomizedArg{{Key: "gpu-memory-utilization", Value: "0.9"}},
-		},
+		}},
 	}
 	got := applyResolvedGpuMemoryLLMSpec(current, resolved, string(api.LLM_CONTAINER_VLLM))
 	if got == nil || got.Vllm == nil || len(got.Vllm.CustomizedArgs) != 1 {

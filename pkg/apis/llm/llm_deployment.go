@@ -1,14 +1,23 @@
 package llm
 
 import (
+	"reflect"
 	"strings"
 
+	"yunion.io/x/jsonutils"
 	"yunion.io/x/pkg/errors"
+	"yunion.io/x/pkg/gotypes"
 	"yunion.io/x/pkg/util/sets"
 
 	"yunion.io/x/onecloud/pkg/apis"
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 )
+
+func init() {
+	gotypes.RegisterSerializable(reflect.TypeOf(&ExtendedKVCacheConfig{}), func() gotypes.ISerializable {
+		return &ExtendedKVCacheConfig{}
+	})
+}
 
 // Backend types for LLMModel
 const (
@@ -202,6 +211,7 @@ const (
 //	Mode C: SkuSpec + ModelSpec    → auto-create InstantModel first, then SKU
 type LLMDeploymentCreateInput struct {
 	apis.VirtualResourceCreateInput
+	LLMServiceCreateBase
 
 	// Mode A: reference existing SKU
 	LLMSkuId string `json:"llm_sku_id,omitempty"`
@@ -217,8 +227,6 @@ type LLMDeploymentCreateInput struct {
 	Nets []*computeapi.NetworkConfig `json:"nets"`
 	// Prefer specific host
 	PreferHost string `json:"prefer_host"`
-	// Prefer specific hosts for local_path scheduling (round-robin per replica).
-	PreferHosts []string `json:"prefer_hosts,omitempty"`
 	// Host path mounts for instances.
 	HostPaths *HostPaths `json:"host_paths,omitempty"`
 
@@ -281,6 +289,7 @@ type LLMDeploymentCreateInput struct {
 // LLMDeploymentUpdateInput is the input for updating an existing LLMModel.
 type LLMDeploymentUpdateInput struct {
 	apis.VirtualResourceBaseUpdateInput
+	LLMServiceUpdateBase
 
 	Replicas                 *int                       `json:"replicas,omitempty"`
 	PlacementStrategy        *string                    `json:"placement_strategy,omitempty"`
@@ -302,6 +311,8 @@ type LLMDeploymentUpdateInput struct {
 	AutoRegisterAiproxy      *bool                      `json:"auto_register_aiproxy,omitempty"`
 	AiproxyModelPrefix       *string                    `json:"aiproxy_model_prefix,omitempty"`
 	PDConfig                 *PDDisaggregationConfig    `json:"pd_config,omitempty"`
+
+	Nets *LLMDeploymentNets `json:"nets,omitempty"`
 }
 
 type LLMDeploymentRestartInput struct {
@@ -350,6 +361,7 @@ type LLMDeploymentListInput struct {
 // LLMDeploymentDetails is the output for LLMDeployment list/show responses.
 type LLMDeploymentDetails struct {
 	apis.VirtualResourceDetails
+	LLMServiceDetailsBase
 
 	Source               string      `json:"source"`
 	HuggingfaceRepoId    string      `json:"huggingface_repo_id"`
@@ -357,7 +369,6 @@ type LLMDeploymentDetails struct {
 	ModelScopeModelId    string      `json:"model_scope_model_id"`
 	ModelScopeFilePath   string      `json:"model_scope_file_path"`
 	LocalPath            string      `json:"local_path"`
-	PreferHosts          []string    `json:"prefer_hosts,omitempty"`
 	Categories           []string    `json:"categories,omitempty"`
 	Backend              string      `json:"backend"`
 	BackendVersion       string      `json:"backend_version"`
@@ -386,6 +397,14 @@ type LLMDeploymentDetails struct {
 	// distributed followers).
 	RunningInstances int `json:"running_instances"`
 
+	// FailureReason is the aggregated reason of the deployment's current
+	// failure status (replica reasons and task/scheduler errors).
+	FailureReason string `json:"failure_reason,omitempty"`
+	// FailedReplicas lists every replica currently in a failure status with
+	// its normalized failure reason, including replicas that were never
+	// scheduled to a host.
+	FailedReplicas []LLMFailedReplica `json:"failed_replicas,omitempty"`
+
 	// Computed: multi-host replica topology. DistributedNnodes is the number
 	// of pods per logical replica, GpusPerNode the homogeneous GPU count of
 	// each pod, and DistGroups the per-replica member/rank/status breakdown.
@@ -394,9 +413,6 @@ type LLMDeploymentDetails struct {
 	GpusPerNode       int                 `json:"gpus_per_node,omitempty"`
 	DistGroups        []*LLMDistGroupInfo `json:"dist_groups,omitempty"`
 
-	LLMSkuId string `json:"llm_sku_id"`
-	LLMSku   string `json:"llm_sku"`
-
 	AutoRegisterAiproxy bool   `json:"auto_register_aiproxy"`
 	AiproxyModelPrefix  string `json:"aiproxy_model_prefix"`
 	AiproxyRoutingId    string `json:"aiproxy_routing_id"`
@@ -404,6 +420,8 @@ type LLMDeploymentDetails struct {
 
 	PDConfig           *PDDisaggregationConfig `json:"pd_config,omitempty"`
 	PDMembershipStatus string                  `json:"pd_membership_status,omitempty"`
+
+	ExtendedKVCache *ExtendedKVCacheConfig `json:"extended_kv_cache,omitempty"`
 }
 
 // LLMDistMemberInfo describes one pod (leader or follower) of a multi-host
@@ -454,12 +472,61 @@ type GpuSelector struct {
 	GpusPerReplica int `json:"gpus_per_replica,omitempty"`
 }
 
-// ExtendedKVCacheConfig configures KV cache offloading to CPU memory.
+// ExtendedKVCacheConfig attaches a shared KV cache service to a deployment.
+// Capacity and chunk size live on the referenced CacheService; local
+// process-in-engine offload is not supported.
 type ExtendedKVCacheConfig struct {
-	Enabled   bool     `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// Mode is "shared" (default when enabled). Other modes are rejected.
+	Mode string `json:"mode,omitempty"`
+	// CacheServiceId is required when Enabled is true.
+	CacheServiceId string `json:"cache_service_id,omitempty"`
+
+	// Deprecated local-sizing fields are ignored for shared mode; kept for
+	// forward-compatible JSON unmarshaling of older payloads.
 	RamRatio  *float64 `json:"ram_ratio,omitempty"`
 	RamSize   *int     `json:"ram_size,omitempty"`
 	ChunkSize *int     `json:"chunk_size,omitempty"`
+}
+
+// NormalizeExtendedKVCache fills defaults when enabled.
+func (c *ExtendedKVCacheConfig) Normalize() {
+	if c == nil || !c.Enabled {
+		return
+	}
+	if strings.TrimSpace(c.Mode) == "" {
+		c.Mode = LLM_CACHE_MODE_SHARED
+	}
+	c.Mode = strings.ToLower(strings.TrimSpace(c.Mode))
+	c.CacheServiceId = strings.TrimSpace(c.CacheServiceId)
+}
+
+// ValidateExtendedKVCache checks shared-mode constraints.
+func (c *ExtendedKVCacheConfig) Validate() error {
+	if c == nil || !c.Enabled {
+		return nil
+	}
+	c.Normalize()
+	if c.Mode != LLM_CACHE_MODE_SHARED {
+		return errors.Errorf("extended_kv_cache.mode must be %q", LLM_CACHE_MODE_SHARED)
+	}
+	if c.CacheServiceId == "" {
+		return errors.Errorf("extended_kv_cache.cache_service_id is required when enabled")
+	}
+	return nil
+}
+
+// String implements gotypes.ISerializable so sqlchemy can store extended_kv_cache as JSON.
+func (c *ExtendedKVCacheConfig) String() string {
+	if c == nil {
+		return ""
+	}
+	return jsonutils.Marshal(c).String()
+}
+
+// IsZero implements gotypes.ISerializable. A disabled config is stored as NULL.
+func (c *ExtendedKVCacheConfig) IsZero() bool {
+	return c == nil || !c.Enabled
 }
 
 // SpeculativeDecodingConfig configures speculative decoding.

@@ -13,17 +13,17 @@ import (
 
 // IsDistFollower reports a multi-host replica worker that should not expose HTTP.
 func (llm *SLLM) IsDistFollower() bool {
-	return llm != nil && llm.DistRole == api.LLM_DIST_ROLE_FOLLOWER
+	return llm != nil && llm.GetDistRole() == api.LLM_DIST_ROLE_FOLLOWER
 }
 
 // IsDistLeader reports the API-facing member of a multi-host replica.
 func (llm *SLLM) IsDistLeader() bool {
-	return llm != nil && llm.DistRole == api.LLM_DIST_ROLE_LEADER
+	return llm != nil && llm.GetDistRole() == api.LLM_DIST_ROLE_LEADER
 }
 
 // IsDistributedMember reports any multi-host replica membership.
 func (llm *SLLM) IsDistributedMember() bool {
-	return llm != nil && (llm.DistRole == api.LLM_DIST_ROLE_LEADER || llm.DistRole == api.LLM_DIST_ROLE_FOLLOWER)
+	return llm != nil && (llm.GetDistRole() == api.LLM_DIST_ROLE_LEADER || llm.GetDistRole() == api.LLM_DIST_ROLE_FOLLOWER)
 }
 
 // ShouldRegisterAiproxy is true for single-pod replicas and distributed leaders.
@@ -45,7 +45,7 @@ func DistReplicaGroupKey(llm *SLLM) string {
 		return ""
 	}
 	if llm.IsDistributedMember() {
-		return fmt.Sprintf("g:%d", llm.DistGroup)
+		return fmt.Sprintf("g:%d", llm.GetDistGroup())
 	}
 	return "s:" + llm.Id
 }
@@ -63,6 +63,7 @@ type distReplicaMemberRow struct {
 	LLMIp           string
 	LLMDeploymentId string
 	PDRole          string
+	FailureReason   string
 }
 
 func (r distReplicaMemberRow) isFollower() bool {

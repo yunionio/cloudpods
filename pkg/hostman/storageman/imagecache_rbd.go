@@ -173,3 +173,12 @@ func (r *SRbdImageCache) GetImageId() string {
 func (r *SRbdImageCache) GetAccessDirectory() (string, error) {
 	return "", errors.ErrNotImplemented
 }
+
+func (r *SRbdImageCache) EnsureAccessible() error {
+	return nil
+}
+
+func (r *SRbdImageCache) GetDiskUsageMb() int64 {
+	// The cache is a rbd image, its size is the size of the image it holds.
+	return r.GetDesc().SizeMb
+}

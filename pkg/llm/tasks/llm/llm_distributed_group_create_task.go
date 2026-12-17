@@ -43,9 +43,13 @@ func (task *LLMDistributedGroupCreateTask) taskFailed(ctx context.Context, deplo
 	// placement are the debugging scene. Automatic reconcile preserves broken
 	// distributed groups; clean up by scaling the deployment down (or deleting
 	// it) once the cause is understood.
-	db.OpsLog.LogEvent(deploy, db.ACT_CREATE, err, task.UserCred)
+	reason := models.NormalizeLLMFailureReason(err.Error())
+	if reason == "" {
+		reason = err.Error()
+	}
+	db.OpsLog.LogEvent(deploy, db.ACT_CREATE, reason, task.UserCred)
 	models.RecordDeploymentGroupFailure(ctx, task.UserCred, deploy, err)
-	task.SetStageFailed(ctx, jsonutils.NewString(err.Error()))
+	task.SetStageFailed(ctx, jsonutils.NewString(reason))
 }
 
 func (task *LLMDistributedGroupCreateTask) OnInit(ctx context.Context, obj db.IStandaloneModel, body jsonutils.JSONObject) {
@@ -109,9 +113,11 @@ func (task *LLMDistributedGroupCreateTask) OnInit(ctx context.Context, obj db.IS
 	for _, member := range params.Plan.Members[1:] {
 		fname := models.DistFollowerInstanceName(deploy.Name, params.Group, member.Rank)
 		fInput := buildDistributedMemberCreateInput(deploy, sku, params, member, leader.Id, api.LLM_DIST_ROLE_FOLLOWER)
-		fInput.DistMasterAddr = masterAddr
-		fInput.DistMasterPort = masterPort
-		fInput.DistDPRPCPort = dpRPCPort
+		models.PatchCreateInputEngine(&fInput, sku.LLMType, func(e *api.LLMEngineSpec) {
+			e.Dist.MasterAddr = masterAddr
+			e.Dist.MasterPort = masterPort
+			e.Dist.DPRPCPort = dpRPCPort
+		})
 		follower, err := createLLMInstanceSync(ctx, task.UserCred, fname, fInput)
 		if err != nil {
 			task.taskFailed(ctx, deploy, errors.Wrapf(err, "create follower %s", fname))
@@ -170,15 +176,15 @@ func (task *LLMDistributedGroupCreateTask) verifyMemberHosts(ctx context.Context
 		}
 		if prevRank, dup := rankByHost[hostId]; dup {
 			return errors.Errorf("distributed group %d ranks %d and %d landed on the same host %s",
-				m.DistGroup, prevRank, m.DistRank, hostId)
+				m.GetDistGroup(), prevRank, m.GetDistRank(), hostId)
 		}
-		rankByHost[hostId] = m.DistRank
-		if want := planned[m.DistRank]; want != "" && want != hostId {
+		rankByHost[hostId] = m.GetDistRank()
+		if want := planned[m.GetDistRank()]; want != "" && want != hostId {
 			log.Warningf("distributed group %d rank %d landed on host %s, plan wanted %s",
-				m.DistGroup, m.DistRank, hostId, want)
+				m.GetDistGroup(), m.GetDistRank(), hostId, want)
 			db.OpsLog.LogEvent(deploy, db.ACT_UPDATE, errors.Errorf(
 				"group %d rank %d placed on host %s instead of planned %s",
-				m.DistGroup, m.DistRank, hostId, want), task.UserCred)
+				m.GetDistGroup(), m.GetDistRank(), hostId, want), task.UserCred)
 		}
 	}
 	return nil
@@ -271,24 +277,29 @@ func buildDistributedMemberCreateInput(
 	role string,
 ) api.LLMCreateInput {
 	devices := member.Devices
-	return api.LLMCreateInput{
+	input := api.LLMCreateInput{
 		LLMBaseCreateInput: api.LLMBaseCreateInput{
 			AutoStart:  false,
 			Nets:       []*computeapi.NetworkConfig(*deploy.Nets),
 			PreferHost: member.HostId,
 		},
-		LLMSkuId:        deploy.LLMSkuId,
-		LLMImageId:      sku.GetLLMImageId(),
-		LLMDeploymentId: deploy.Id,
-		LLMSpec:         params.LLMSpec,
-		HostPaths:       deploy.HostPaths,
-		Devices:         &devices,
-		DistRole:        role,
-		DistRank:        member.Rank,
-		DistNnodes:      params.Plan.NNodes,
-		DistLeaderId:    leaderId,
-		DistGroup:       params.Group,
+		LLMSkuId:   deploy.LLMSkuId,
+		LLMImageId: sku.GetLLMImageId(),
+		LLMSpec:    params.LLMSpec,
+		HostPaths:  deploy.HostPaths,
+		Devices:    &devices,
 	}
+	models.PatchCreateInputEngine(&input, sku.LLMType, func(e *api.LLMEngineSpec) {
+		e.Dist = api.DistMembership{
+			Role:     role,
+			Rank:     member.Rank,
+			Nnodes:   params.Plan.NNodes,
+			LeaderId: leaderId,
+			Group:    params.Group,
+		}
+	})
+	models.ApplyOwner(&input, deploy)
+	return input
 }
 
 func createLLMInstanceSync(ctx context.Context, userCred mcclient.TokenCredential, name string, input api.LLMCreateInput) (*models.SLLM, error) {
@@ -299,7 +310,7 @@ func createLLMInstanceSync(ctx context.Context, userCred mcclient.TokenCredentia
 	params.Remove("generate_name")
 	// Empty devices/mounted_models are omitempty-zero and would otherwise be
 	// dropped, so the row falls back to the SKU GPU claim on pod create.
-	if input.PDRole == api.LLM_PD_ROLE_ROUTER {
+	if input.LLMSpec != nil && input.LLMSpec.Engine() != nil && input.LLMSpec.Engine().PD.Role == api.LLM_PD_ROLE_ROUTER {
 		params.Set("devices", jsonutils.NewArray())
 		params.Set("mounted_models", jsonutils.NewArray())
 	}

@@ -369,6 +369,20 @@ type ResourceMetricValues struct {
 	KvCacheUsage *float64 `json:"kv_cache_usage"`
 	// Prefix cache 命中率 (0-1)
 	PrefixCacheHitRate *float64 `json:"prefix_cache_hit_rate"`
+	// 外部共享缓存命中率 (%)
+	ExternalPrefixCacheHitRate *float64 `json:"external_prefix_cache_hit_rate"`
+	// LMCache KV 缓存指标（measurement: llm_cache）
+	CacheHitRate                           *float64 `json:"cache_hit_rate"`
+	CacheLookupRequestedTokensPerSecond    *float64 `json:"cache_lookup_requested_tokens_per_second"`
+	CacheLookupHitTokensPerSecond          *float64 `json:"cache_lookup_hit_tokens_per_second"`
+	CacheL1UsageBytes                      *float64 `json:"cache_l1_usage_bytes"`
+	CacheL1UsageRatio                      *float64 `json:"cache_l1_usage_ratio"`
+	CacheL2UsageBytes                      *float64 `json:"cache_l2_usage_bytes"`
+	CacheL1EvictedChunksPerSecond          *float64 `json:"cache_l1_evicted_chunks_per_second"`
+	CacheL0L1StoreThroughputGbPerSecondAvg *float64 `json:"cache_l0_l1_store_throughput_gb_per_second_avg"`
+	CacheL0L1LoadThroughputGbPerSecondAvg  *float64 `json:"cache_l0_l1_load_throughput_gb_per_second_avg"`
+	CacheL2StoreThroughputGbPerSecondAvg   *float64 `json:"cache_l2_store_throughput_gb_per_second_avg"`
+	CacheL2LoadThroughputGbPerSecondAvg    *float64 `json:"cache_l2_load_throughput_gb_per_second_avg"`
 	// prompt token 吞吐 (tokens/s)
 	PromptTokensPerSecond *float64 `json:"prompt_tokens_per_second"`
 	// 生成 token 吞吐 (tokens/s)
