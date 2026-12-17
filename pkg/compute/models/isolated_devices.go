@@ -1520,7 +1520,7 @@ func (man *SIsolatedDeviceManager) BatchGetModelSpecs(statusCheck bool) (jsonuti
 	hostQ := HostManager.Query()
 	q := man.Query("vendor_device_id", "model", "dev_type", "sharing_mode", "nvme_size_mb", "memory_size")
 	if statusCheck {
-		q = man.GetAvailableIsolatedDeviceQuery(q)
+		q = man.ModelSpecIsolatedDeviceQuery(q)
 		hostQ = hostQ.Equals("status", api.BAREMETAL_RUNNING).IsTrue("enabled").
 			In("host_type", []string{api.HOST_TYPE_HYPERVISOR, api.HOST_TYPE_CONTAINER, api.HOST_TYPE_ZETTAKIT})
 	}
@@ -1528,7 +1528,7 @@ func (man *SIsolatedDeviceManager) BatchGetModelSpecs(statusCheck bool) (jsonuti
 	q.Join(hostSQ, sqlchemy.Equals(q.Field("host_id"), hostSQ.Field("id")))
 
 	q.AppendField(hostSQ.Field("host_type"))
-	q.GroupBy(hostSQ.Field("host_type"), q.Field("vendor_device_id"), q.Field("model"), q.Field("dev_type"), q.Field("sharing_mode"), q.Field("nvme_size_mb"), q.Field("memory_size"))
+	q.GroupBy(q.Field("host_id"), hostSQ.Field("host_type"), q.Field("vendor_device_id"), q.Field("model"), q.Field("dev_type"), q.Field("sharing_mode"), q.Field("nvme_size_mb"), q.Field("memory_size"))
 	q.AppendField(sqlchemy.COUNT("*"))
 
 	rows, err := q.Rows()
@@ -1546,10 +1546,15 @@ func (man *SIsolatedDeviceManager) BatchGetModelSpecs(statusCheck bool) (jsonuti
 			return nil, errors.Wrap(err, "get model spec scan rows")
 		}
 		spec := man.getSpecByRows(hostType, vendorDeviceId, m, t, s, &nvmeSize, &memorySize, &count)
+		spec.Set("max_count", jsonutils.NewInt(int64(count)))
 		specKey := GetSpecIdentKey(man.GetSpecIdent(spec))
 		if oldSpec, _ := res.Get(specKey); oldSpec != nil {
 			oldCount, _ := oldSpec.Int("count")
 			spec.Set("count", jsonutils.NewInt(oldCount+int64(count)))
+			oldMaxCount, _ := oldSpec.Int("max_count")
+			if int64(count) < oldMaxCount {
+				spec.Set("max_count", jsonutils.NewInt(oldMaxCount))
+			}
 		}
 		res.Set(specKey, spec)
 	}
@@ -2062,6 +2067,30 @@ func (host *SHost) VirtualDeviceNumaBalance(devModel string, numaNode int8) (boo
 		return false, nil
 	}
 	return true, nil
+}
+
+func (manager *SIsolatedDeviceManager) ModelSpecIsolatedDeviceQuery(isq *sqlchemy.SQuery) *sqlchemy.SQuery {
+	guestIdevs := GuestIsolatedDeviceManager.Query().SubQuery()
+	guestIsQ := guestIdevs.Query(
+		guestIdevs.Field("isolated_device_id"),
+		sqlchemy.COUNT("guest_count", guestIdevs.Field("guest_id")),
+	).GroupBy("isolated_device_id").SubQuery()
+
+	if isq == nil {
+		isq = manager.Query()
+	}
+
+	isq = isq.LeftJoin(guestIsQ, sqlchemy.Equals(isq.Field("id"), guestIsQ.Field("isolated_device_id")))
+	cond1 := sqlchemy.Equals(isq.Field("sharing_mode"), api.DEVICE_SHARING_MODE_HAMI)
+	cond2 := sqlchemy.AND(
+		sqlchemy.NotEquals(isq.Field("sharing_mode"), api.DEVICE_SHARING_MODE_HAMI),
+		sqlchemy.OR(
+			sqlchemy.IsNull(guestIsQ.Field("guest_count")),
+			sqlchemy.GT(isq.Field("virtual_num"), guestIsQ.Field("guest_count")),
+		),
+	)
+	isq = isq.Filter(sqlchemy.OR(cond1, cond2))
+	return isq
 }
 
 func (manager *SIsolatedDeviceManager) GetAvailableIsolatedDeviceQuery(isq *sqlchemy.SQuery) *sqlchemy.SQuery {
