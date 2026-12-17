@@ -2676,7 +2676,7 @@ sigs.k8s.io/structured-merge-diff/v4/value
 # sigs.k8s.io/yaml v1.3.0
 ## explicit; go 1.12
 sigs.k8s.io/yaml
-# yunion.io/x/cloudmux v0.3.10-0-alpha.1.0.20261207072838-9fc9d49979a6
+# yunion.io/x/cloudmux v0.3.10-0-alpha.1.0.20261217082839-2bbfeb0d4185
 ## explicit; go 1.24
 yunion.io/x/cloudmux/pkg/apis
 yunion.io/x/cloudmux/pkg/apis/billing

@@ -87,8 +87,11 @@ func (secgroup *SSecurityGroup) Refresh() error {
 	}
 	secgroup.Rules = []SFirewall{}
 	for i := range rules {
-		if len(rules[i].TargetTags) > 0 && rules[i].TargetTags[0] == secgroup.Tag {
-			secgroup.Rules = append(secgroup.Rules, rules[i])
+		for _, tag := range rules[i].TargetTags {
+			if tag == secgroup.Tag {
+				secgroup.Rules = append(secgroup.Rules, rules[i])
+				break
+			}
 		}
 	}
 	if len(secgroup.Rules) == 0 {

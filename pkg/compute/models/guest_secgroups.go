@@ -17,6 +17,8 @@ package models
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"gopkg.in/fatih/set.v0"
 
@@ -282,7 +284,7 @@ func (self *SGuest) performAssignSecgroup(
 	return nil, self.StartSyncTask(ctx, userCred, true, "")
 }
 
-// 全量覆盖安全组
+// 全量覆盖安全组；Google 虚机可传 network_tags 按网络标记覆盖
 func (self *SGuest) PerformSetSecgroup(
 	ctx context.Context,
 	userCred mcclient.TokenCredential,
@@ -292,6 +294,15 @@ func (self *SGuest) PerformSetSecgroup(
 	if !utils.IsInStringArray(self.Status, []string{api.VM_READY, api.VM_RUNNING, api.VM_SUSPEND}) {
 		return nil, httperrors.NewInputParameterError("Cannot set security rules in status %s", self.Status)
 	}
+
+	// GCP: network_tags present (including empty) → set by tags; only Google allowed
+	if input.NetworkTags != nil {
+		if self.Hypervisor != api.HYPERVISOR_GOOGLE {
+			return nil, httperrors.NewUnsupportOperationError("network_tags is only supported by %s", api.HYPERVISOR_GOOGLE)
+		}
+		return self.setGoogleNetworkTags(ctx, userCred, input.NetworkTags)
+	}
+
 	if len(input.SecgroupIds) == 0 {
 		return nil, httperrors.NewMissingParameterError("secgroup_ids")
 	}
@@ -345,6 +356,66 @@ func (self *SGuest) PerformSetSecgroup(
 	return nil, self.StartSyncTask(ctx, userCred, true, "")
 }
 
+func (self *SGuest) setGoogleNetworkTags(
+	ctx context.Context,
+	userCred mcclient.TokenCredential,
+	networkTags []string,
+) (jsonutils.JSONObject, error) {
+	tagRe := regexp.MustCompile(`^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
+	tags := make([]string, 0, len(networkTags))
+	for _, tag := range networkTags {
+		tag = strings.TrimSpace(tag)
+		if len(tag) == 0 {
+			continue
+		}
+		if !tagRe.MatchString(tag) {
+			return nil, httperrors.NewInputParameterError("invalid google network_tag %q", tag)
+		}
+		if !utils.IsInStringArray(tag, tags) {
+			tags = append(tags, tag)
+		}
+	}
+
+	_ = self.SetMetadata(ctx, api.VM_METADATA_NETWORK_TAGS, strings.Join(tags, ","), userCred)
+
+	// only associate existing firewall-backed SGs; unmatched tags remain in metadata for UI
+	secgroupIds := []string{}
+	if len(tags) > 0 {
+		secgroups, err := self.getSecgroupsBySecgroupExternalIds(tags)
+		if err != nil {
+			return nil, httperrors.NewGeneralError(errors.Wrapf(err, "getSecgroupsBySecgroupExternalIds"))
+		}
+		for _, sg := range secgroups {
+			secgroupIds = append(secgroupIds, sg.Id)
+		}
+	}
+
+	if len(secgroupIds) == 0 {
+		gss, err := self.GetGuestSecgroups()
+		if err != nil {
+			return nil, errors.Wrapf(err, "GetGuestSecgroups")
+		}
+		for i := range gss {
+			if err := gss[i].Delete(ctx, userCred); err != nil {
+				return nil, errors.Wrap(err, "Delete guest secgroup")
+			}
+		}
+		if err := self.saveDefaultSecgroupId(userCred, "", false); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := self.SaveSecgroups(ctx, userCred, secgroupIds); err != nil {
+			return nil, httperrors.NewGeneralError(errors.Wrapf(err, "SaveSecgroups"))
+		}
+		// SaveSecgroups may rewrite network_tags from SG external ids; restore full tag list
+		_ = self.SetMetadata(ctx, api.VM_METADATA_NETWORK_TAGS, strings.Join(tags, ","), userCred)
+	}
+
+	notes := map[string][]string{"network_tags": tags}
+	logclient.AddActionLogWithContext(ctx, self, logclient.ACT_VM_SETSECGROUP, notes, userCred, true)
+	return nil, self.StartSyncTask(ctx, userCred, true, "")
+}
+
 func (self *SGuest) GetGuestSecgroups() ([]SGuestsecgroup, error) {
 	gss := []SGuestsecgroup{}
 	q := GuestsecgroupManager.Query().Equals("guest_id", self.Id)
@@ -357,6 +428,9 @@ func (self *SGuest) GetGuestSecgroups() ([]SGuestsecgroup, error) {
 
 func (self *SGuest) SaveSecgroups(ctx context.Context, userCred mcclient.TokenCredential, secgroupIds []string) error {
 	if len(secgroupIds) == 0 {
+		if self.Hypervisor == api.HYPERVISOR_GOOGLE {
+			_ = self.SetMetadata(ctx, api.VM_METADATA_NETWORK_TAGS, "", userCred)
+		}
 		return self.RevokeAllSecgroups(ctx, userCred)
 	}
 	oldIds := set.New(set.ThreadSafe)
@@ -390,7 +464,25 @@ func (self *SGuest) SaveSecgroups(ctx context.Context, userCred mcclient.TokenCr
 			return errors.Wrapf(err, "New guest secgroup for guest %s with secgroup %s", self.Name, id)
 		}
 	}
-	return self.saveDefaultSecgroupId(userCred, secgroupIds[0], false)
+	if err := self.saveDefaultSecgroupId(userCred, secgroupIds[0], false); err != nil {
+		return err
+	}
+	// keep GCP network_tags metadata aligned with associated SG external ids
+	if self.Hypervisor == api.HYPERVISOR_GOOGLE {
+		tags := make([]string, 0, len(secgroupIds))
+		for _, id := range secgroupIds {
+			sg, err := SecurityGroupManager.FetchById(id)
+			if err != nil {
+				continue
+			}
+			secgroup := sg.(*SSecurityGroup)
+			if len(secgroup.ExternalId) > 0 {
+				tags = append(tags, secgroup.ExternalId)
+			}
+		}
+		_ = self.SetMetadata(ctx, api.VM_METADATA_NETWORK_TAGS, strings.Join(tags, ","), userCred)
+	}
+	return nil
 }
 
 func (self *SGuest) newGuestSecgroup(ctx context.Context, secgroupId string) error {
