@@ -78,6 +78,30 @@ func SetResourceMetricValue(rv *monitor.ResourceMetricValues, key string, val fl
 		rv.KvCacheUsage = &val
 	case "prefix_cache_hit_rate":
 		rv.PrefixCacheHitRate = &val
+	case "external_prefix_cache_hit_rate":
+		rv.ExternalPrefixCacheHitRate = &val
+	case "cache_hit_rate":
+		rv.CacheHitRate = &val
+	case "cache_lookup_requested_tokens_per_second":
+		rv.CacheLookupRequestedTokensPerSecond = &val
+	case "cache_lookup_hit_tokens_per_second":
+		rv.CacheLookupHitTokensPerSecond = &val
+	case "cache_l1_usage_bytes":
+		rv.CacheL1UsageBytes = &val
+	case "cache_l1_usage_ratio":
+		rv.CacheL1UsageRatio = &val
+	case "cache_l2_usage_bytes":
+		rv.CacheL2UsageBytes = &val
+	case "cache_l1_evicted_chunks_per_second":
+		rv.CacheL1EvictedChunksPerSecond = &val
+	case "cache_l0_l1_store_throughput_gb_per_second_avg":
+		rv.CacheL0L1StoreThroughputGbPerSecondAvg = &val
+	case "cache_l0_l1_load_throughput_gb_per_second_avg":
+		rv.CacheL0L1LoadThroughputGbPerSecondAvg = &val
+	case "cache_l2_store_throughput_gb_per_second_avg":
+		rv.CacheL2StoreThroughputGbPerSecondAvg = &val
+	case "cache_l2_load_throughput_gb_per_second_avg":
+		rv.CacheL2LoadThroughputGbPerSecondAvg = &val
 	case "prompt_tokens_per_second":
 		rv.PromptTokensPerSecond = &val
 	case "generation_tokens_per_second":
@@ -180,6 +204,18 @@ func (d *sLLMMetricDriver) GetMetricSpecs() []ResourceMetricSpec {
 		{"llm_resource", []string{"gpu_util", "gpu_mem_util", "gpu_mem_used_mb"}, []string{"gpu_util", "gpu_mem_util", "gpu_mem_used_mb"}},
 		{"llm_engine", []string{"requests_running", "requests_waiting", "kv_cache_usage"}, []string{"requests_running", "requests_waiting", "kv_cache_usage"}},
 		{"llm_engine", []string{"prefix_cache_hit_rate"}, []string{"prefix_cache_hit_rate"}},
+		{"llm_engine", []string{"external_prefix_cache_hit_rate"}, []string{"external_prefix_cache_hit_rate"}},
+		// LMCache MP server metrics (measurement llm_cache). Optional fields
+		// are queried in separate specs so a missing L2 / histogram cannot
+		// void the whole point.
+		{"llm_cache", []string{"cache_hit_rate", "cache_lookup_requested_tokens_per_second", "cache_lookup_hit_tokens_per_second"}, []string{"cache_hit_rate", "cache_lookup_requested_tokens_per_second", "cache_lookup_hit_tokens_per_second"}},
+		{"llm_cache", []string{"cache_l1_usage_bytes", "cache_l1_usage_ratio"}, []string{"cache_l1_usage_bytes", "cache_l1_usage_ratio"}},
+		{"llm_cache", []string{"cache_l2_usage_bytes"}, []string{"cache_l2_usage_bytes"}},
+		{"llm_cache", []string{"cache_l1_evicted_chunks_per_second"}, []string{"cache_l1_evicted_chunks_per_second"}},
+		{"llm_cache", []string{"cache_l0_l1_store_throughput_gb_per_second_avg"}, []string{"cache_l0_l1_store_throughput_gb_per_second_avg"}},
+		{"llm_cache", []string{"cache_l0_l1_load_throughput_gb_per_second_avg"}, []string{"cache_l0_l1_load_throughput_gb_per_second_avg"}},
+		{"llm_cache", []string{"cache_l2_store_throughput_gb_per_second_avg"}, []string{"cache_l2_store_throughput_gb_per_second_avg"}},
+		{"llm_cache", []string{"cache_l2_load_throughput_gb_per_second_avg"}, []string{"cache_l2_load_throughput_gb_per_second_avg"}},
 		{"llm_engine", []string{"prompt_tokens_per_second", "generation_tokens_per_second"}, []string{"prompt_tokens_per_second", "generation_tokens_per_second"}},
 		{"llm_engine", []string{"request_success_per_second"}, []string{"request_success_per_second"}},
 		// Keep latency families in separate specs: a missing field voids the

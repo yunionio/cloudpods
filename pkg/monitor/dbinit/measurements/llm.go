@@ -60,6 +60,9 @@ var llmEngine = SMeasurement{
 		// at scrape time for readable dashboards.
 		{Name: "kv_cache_usage", DisplayName: "KV cache usage", Unit: monitor.METRIC_UNIT_PERCENT},
 		{Name: "prefix_cache_hit_rate", DisplayName: "Prefix cache hit rate", Unit: monitor.METRIC_UNIT_PERCENT},
+		{Name: "external_prefix_cache_hits_total", DisplayName: "External shared KV cache hits total", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "external_prefix_cache_queries_total", DisplayName: "External shared KV cache queries total", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "external_prefix_cache_hit_rate", DisplayName: "External shared KV cache hit rate", Unit: monitor.METRIC_UNIT_PERCENT},
 		{Name: "prompt_tokens_total", DisplayName: "Prompt tokens processed total", Unit: monitor.METRIC_UNIT_COUNT},
 		{Name: "generation_tokens_total", DisplayName: "Generation tokens produced total", Unit: monitor.METRIC_UNIT_COUNT},
 		{Name: "prompt_tokens_per_second", DisplayName: "Prompt tokens per second", Unit: monitor.METRIC_UNIT_COUNT},
@@ -113,6 +116,43 @@ var llmEngine = SMeasurement{
 		{Name: "request_success_per_second", DisplayName: "Successful requests per second", Unit: monitor.METRIC_UNIT_COUNT},
 		{Name: "request_failed_per_second", DisplayName: "Failed requests per second", Unit: monitor.METRIC_UNIT_COUNT},
 		{Name: "image_count_per_second", DisplayName: "Images generated per second", Unit: monitor.METRIC_UNIT_COUNT},
+	},
+}
+
+// llmCache is the LMCache MP server metrics scraped from the lmcache server's
+// /metrics endpoint (measurement: llm_cache).
+var llmCache = SMeasurement{
+	Context: []SMonitorContext{
+		{
+			Name:         "llm_cache",
+			DisplayName:  "LMCache KV cache",
+			ResourceType: monitor.METRIC_RES_TYPE_LLM,
+			Database:     monitor.METRIC_DATABASE_TELE,
+		},
+	},
+	Metrics: []SMetric{
+		{Name: "cache_hit_rate", DisplayName: "KV cache lookup token hit rate", Unit: monitor.METRIC_UNIT_PERCENT},
+		{Name: "cache_lookup_requested_tokens_total", DisplayName: "KV cache lookup requested tokens total", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_lookup_hit_tokens_total", DisplayName: "KV cache lookup hit tokens total", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_lookup_requested_tokens_per_second", DisplayName: "KV cache lookup requested tokens per second", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_lookup_hit_tokens_per_second", DisplayName: "KV cache lookup hit tokens per second", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_l1_usage_bytes", DisplayName: "L1 cache memory usage bytes", Unit: monitor.METRIC_UNIT_BYTE},
+		{Name: "cache_l1_usage_ratio", DisplayName: "L1 cache usage ratio", Unit: monitor.METRIC_UNIT_PERCENT},
+		{Name: "cache_l2_usage_bytes", DisplayName: "L2 cache usage bytes", Unit: monitor.METRIC_UNIT_BYTE},
+		{Name: "cache_l1_evicted_chunks_total", DisplayName: "L1 evicted chunks total", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_l1_evicted_chunks_per_second", DisplayName: "L1 evicted chunks per second", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_l0_l1_store_throughput_gb_per_second_sum", DisplayName: "L0 to L1 store throughput sum", Unit: monitor.METRIC_UNIT_NULL},
+		{Name: "cache_l0_l1_store_throughput_gb_per_second_count", DisplayName: "L0 to L1 store throughput count", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_l0_l1_store_throughput_gb_per_second_avg", DisplayName: "L0 to L1 store throughput average", Unit: monitor.METRIC_UNIT_NULL},
+		{Name: "cache_l0_l1_load_throughput_gb_per_second_sum", DisplayName: "L0 to L1 load throughput sum", Unit: monitor.METRIC_UNIT_NULL},
+		{Name: "cache_l0_l1_load_throughput_gb_per_second_count", DisplayName: "L0 to L1 load throughput count", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_l0_l1_load_throughput_gb_per_second_avg", DisplayName: "L0 to L1 load throughput average", Unit: monitor.METRIC_UNIT_NULL},
+		{Name: "cache_l2_store_throughput_gb_per_second_sum", DisplayName: "L2 store throughput sum", Unit: monitor.METRIC_UNIT_NULL},
+		{Name: "cache_l2_store_throughput_gb_per_second_count", DisplayName: "L2 store throughput count", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_l2_store_throughput_gb_per_second_avg", DisplayName: "L2 store throughput average", Unit: monitor.METRIC_UNIT_NULL},
+		{Name: "cache_l2_load_throughput_gb_per_second_sum", DisplayName: "L2 load throughput sum", Unit: monitor.METRIC_UNIT_NULL},
+		{Name: "cache_l2_load_throughput_gb_per_second_count", DisplayName: "L2 load throughput count", Unit: monitor.METRIC_UNIT_COUNT},
+		{Name: "cache_l2_load_throughput_gb_per_second_avg", DisplayName: "L2 load throughput average", Unit: monitor.METRIC_UNIT_NULL},
 	},
 }
 

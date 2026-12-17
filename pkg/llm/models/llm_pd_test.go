@@ -13,7 +13,7 @@ func TestPDWorkerModelID(t *testing.T) {
 	if got := pdWorkerModelID("pd-qwen3-0.6b", "  "); got != "pd-qwen3-0.6b" {
 		t.Fatalf("fallback = %s", got)
 	}
-	spec := &api.LLMSpec{Vllm: &api.LLMSpecVllm{PreferredModel: "Qwen/Qwen3-0.6B"}}
+	spec := &api.LLMSpec{Vllm: &api.LLMSpecVllm{LLMEngineSpec: api.LLMEngineSpec{PreferredModel: "Qwen/Qwen3-0.6B"}}}
 	if got := servedModelIDFromSpec(spec); got != "Qwen3-0.6B" {
 		t.Fatalf("spec basename = %s", got)
 	}
@@ -27,12 +27,12 @@ func TestPDWorkerModelID(t *testing.T) {
 
 func TestGetEffectiveDevicesPDRouterIgnoresSkuGPUs(t *testing.T) {
 	sku := &SLLMSku{SLLMSkuBase: SLLMSkuBase{Devices: &api.Devices{{Model: "A100"}}}}
-	router := &SLLM{PDRole: api.LLM_PD_ROLE_ROUTER}
+	router := WithMembership(&SLLM{}, api.DistMembership{}, api.PDPlacement{Role: api.LLM_PD_ROLE_ROUTER})
 	got := GetEffectiveDevices(router, sku)
 	if got == nil || !got.IsZero() {
 		t.Fatalf("router devices = %+v, want empty", got)
 	}
-	engine := &SLLM{PDRole: api.LLM_PD_ROLE_PREFILL}
+	engine := WithMembership(&SLLM{}, api.DistMembership{}, api.PDPlacement{Role: api.LLM_PD_ROLE_PREFILL})
 	got = GetEffectiveDevices(engine, sku)
 	if got == nil || got.IsZero() || (*got)[0].Model != "A100" {
 		t.Fatalf("prefill should keep sku devices, got %+v", got)
@@ -62,12 +62,12 @@ func TestShouldRegisterAiproxyPDRoles(t *testing.T) {
 		{api.LLM_PD_ROLE_ROUTER, true},
 	}
 	for _, tc := range cases {
-		llm := &SLLM{PDRole: tc.role}
+		llm := WithMembership(&SLLM{}, api.DistMembership{}, api.PDPlacement{Role: tc.role})
 		if got := llm.ShouldRegisterAiproxy(); got != tc.want {
 			t.Fatalf("pd_role=%q got %v want %v", tc.role, got, tc.want)
 		}
 	}
-	follower := &SLLM{DistRole: api.LLM_DIST_ROLE_FOLLOWER}
+	follower := WithMembership(&SLLM{}, api.DistMembership{Role: api.LLM_DIST_ROLE_FOLLOWER})
 	if follower.ShouldRegisterAiproxy() {
 		t.Fatal("follower must not register")
 	}

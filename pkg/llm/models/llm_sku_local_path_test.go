@@ -188,7 +188,7 @@ func TestUpstreamModelKeyFromLocalPathSku(t *testing.T) {
 		LLMType:   string(llm.LLM_CONTAINER_VLLM),
 		Source:    llm.LLM_MODEL_SOURCE_LOCAL_PATH,
 		LocalPath: "/data/models/Qwen3-8B",
-		LLMSpec:   &llm.LLMSpec{Vllm: &llm.LLMSpecVllm{PreferredModel: "Qwen3-8B"}},
+		LLMSpec:   &llm.LLMSpec{Vllm: &llm.LLMSpecVllm{LLMEngineSpec: llm.LLMEngineSpec{PreferredModel: "Qwen3-8B"}}},
 	}
 	skuWithPreferred.HostPaths = &hostPaths
 	got = UpstreamModelKeyFromLocalPathSku(nil, skuWithPreferred)

@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	commonapi "yunion.io/x/onecloud/pkg/apis"
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
@@ -21,16 +22,21 @@ func ResolveLLMStatusFromServerDetails(ctx context.Context, llm *SLLM, server *c
 	if llm == nil || server == nil {
 		return LLMStatusResolution{}, nil
 	}
-	primaryStatus, err := getLLMPrimaryContainerStatus(ctx, llm, server.Containers)
+	primaryContainer, err := getLLMPrimaryContainer(ctx, llm, server.Containers)
 	if err != nil {
 		return LLMStatusResolution{}, err
 	}
-	return resolveLLMStatusFromPod(llm.Status, server.Status, primaryStatus), nil
+	primaryStatus := ""
+	if primaryContainer != nil {
+		primaryStatus = primaryContainer.Status
+	}
+	// Detailed pod/container reasons are resolved best-effort from compute
+	// operation logs by the watcher; compute rows only carry the status here.
+	return resolveLLMStatusFromPod(llm.Status, server.Status, primaryStatus, "", ""), nil
 }
 
-func resolveLLMStatusFromPod(currentStatus string, serverStatus string, primaryContainerStatus string) llmStatusResolution {
+func resolveLLMStatusFromPod(currentStatus string, serverStatus string, primaryContainerStatus string, serverReason string, primaryContainerReason string) llmStatusResolution {
 	targetStatus := ""
-	reason := fmt.Sprintf("pod status=%s primary_container_status=%s", serverStatus, primaryContainerStatus)
 
 	// Guest is still starting/stopping; container status is often stale (e.g. exited
 	// from the previous shutdown while pod is start_start). Wait for a terminal state.
@@ -45,8 +51,22 @@ func resolveLLMStatusFromPod(currentStatus string, serverStatus string, primaryC
 		targetStatus = api.LLM_STATUS_RUNNING
 	case serverStatus == computeapi.VM_RUNNING && primaryContainerStatus == computeapi.CONTAINER_STATUS_PROBING:
 		targetStatus = api.LLM_STATUS_PROBING
+	case serverStatus == computeapi.VM_SCHEDULE_FAILED:
+		if currentStatus == commonapi.STATUS_CREATING || currentStatus == "" || currentStatus == api.LLM_STATUS_CREATE_FAIL {
+			targetStatus = api.LLM_STATUS_CREATE_FAIL
+		} else {
+			return llmStatusResolution{}
+		}
+	case serverStatus == computeapi.POD_STATUS_CREATE_CONTAINER_FAILED:
+		if currentStatus == commonapi.STATUS_CREATING || currentStatus == "" || currentStatus == api.LLM_STATUS_CREATE_FAIL {
+			targetStatus = api.LLM_STATUS_CREATE_FAIL
+		} else {
+			targetStatus = api.LLM_STATUS_START_FAIL
+		}
+	case serverStatus == computeapi.POD_STATUS_START_CONTAINER_FAILED:
+		targetStatus = api.LLM_STATUS_START_FAIL
 	case isLLMPodCrashLoopStatus(serverStatus, primaryContainerStatus) || isLLMStartupProbeFailedStatus(primaryContainerStatus):
-		if currentStatus == commonapi.STATUS_CREATING {
+		if currentStatus == commonapi.STATUS_CREATING || currentStatus == api.LLM_STATUS_CREATE_FAIL {
 			targetStatus = api.LLM_STATUS_CREATE_FAIL
 		} else {
 			targetStatus = api.LLM_STATUS_START_FAIL
@@ -57,7 +77,18 @@ func resolveLLMStatusFromPod(currentStatus string, serverStatus string, primaryC
 		return llmStatusResolution{}
 	}
 
+	reason := buildLLMStatusReason(serverStatus, primaryContainerStatus, serverReason, primaryContainerReason, targetStatus)
+
 	if targetStatus == currentStatus {
+		if IsLLMFailureStatus(targetStatus) {
+			// Status stays failed but the concrete pod/container reason may have
+			// changed; still notify upward so the deployment summary refreshes.
+			return llmStatusResolution{
+				Status: targetStatus,
+				Reason: reason,
+				Update: true,
+			}
+		}
 		return llmStatusResolution{}
 	}
 	if !canWatchUpdateLLMStatus(currentStatus, targetStatus) {
@@ -68,6 +99,38 @@ func resolveLLMStatusFromPod(currentStatus string, serverStatus string, primaryC
 		Reason: reason,
 		Update: true,
 	}
+}
+
+func buildLLMStatusReason(serverStatus, primaryContainerStatus, serverReason, primaryContainerReason, targetStatus string) string {
+	reason := fmt.Sprintf("pod status=%s primary_container_status=%s", serverStatus, primaryContainerStatus)
+	if !IsLLMFailureStatus(targetStatus) {
+		return reason
+	}
+	detail := strings.TrimSpace(primaryContainerReason)
+	if detail == "" {
+		detail = strings.TrimSpace(serverReason)
+	}
+	if detail == "" {
+		return reason
+	}
+	return attachLLMStatusFailureDetail(reason, detail)
+}
+
+// attachLLMStatusFailureDetail appends a concrete failure reason (for example
+// from compute operation logs) without duplicating an already present detail.
+func attachLLMStatusFailureDetail(reason, detail string) string {
+	detail = NormalizeLLMFailureReason(detail)
+	if detail == "" {
+		return reason
+	}
+	if strings.Contains(reason, detail) {
+		return reason
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return detail
+	}
+	return fmt.Sprintf("%s: %s", reason, detail)
 }
 
 func isLLMPodTransientStatus(serverStatus string) bool {

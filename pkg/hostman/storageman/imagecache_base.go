@@ -33,4 +33,10 @@ type IImageCache interface {
 	GetDesc() *remotefile.SImageDesc
 	// GetAccessDirectory is used by container's volume mount
 	GetAccessDirectory() (string, error)
+	// EnsureAccessible makes the cache ready for consumers. Format specific
+	// preparation, like unpacking a TGZ archive, happens here.
+	EnsureAccessible() error
+	// GetDiskUsageMb is the disk space the cache occupies, which differs from
+	// the fetched image size when the image is kept unpacked.
+	GetDiskUsageMb() int64
 }

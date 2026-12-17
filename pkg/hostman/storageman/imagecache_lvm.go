@@ -167,3 +167,12 @@ func (c *SLVMImageCache) Remove(ctx context.Context) error {
 func (c *SLVMImageCache) GetAccessDirectory() (string, error) {
 	return "", errors.ErrNotImplemented
 }
+
+func (c *SLVMImageCache) EnsureAccessible() error {
+	return nil
+}
+
+func (c *SLVMImageCache) GetDiskUsageMb() int64 {
+	// The cache is a logical volume, its size is the size of the image it holds.
+	return c.GetDesc().SizeMb
+}
