@@ -161,7 +161,7 @@ func (self *SGoogleClient) CreateSecurityGroupRule(globalnetworkId, tag string, 
 		},
 	}
 	if len(opts.Ports) > 0 {
-		actionInfo[0].Ports = []string{opts.Ports}
+		actionInfo[0].Ports = gcpFirewallPorts(opts.Ports)
 	}
 
 	if opts.Action == secrules.SecurityRuleDeny {
@@ -176,6 +176,23 @@ func (self *SGoogleClient) CreateSecurityGroupRule(globalnetworkId, tag string, 
 		return nil, errors.Wrap(err, "region.Insert")
 	}
 	return firwall, nil
+}
+
+// gcpFirewallPorts converts Cloudpods ports "10,20,443-445" into GCP's ports array.
+func gcpFirewallPorts(ports string) []string {
+	if len(ports) == 0 {
+		return nil
+	}
+	parts := strings.Split(ports, ",")
+	ret := make([]string, 0, len(parts))
+	for i := range parts {
+		p := strings.TrimSpace(parts[i])
+		if len(p) == 0 {
+			continue
+		}
+		ret = append(ret, p)
+	}
+	return ret
 }
 
 func (self *SSecurityGroup) CreateRule(opts *cloudprovider.SecurityGroupRuleCreateOptions) (cloudprovider.ISecurityGroupRule, error) {
