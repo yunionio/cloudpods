@@ -19,6 +19,26 @@ import (
 	"testing"
 )
 
+func TestNormalizeHygonModelName(t *testing.T) {
+	cases := map[string]string{
+		"BW":        "BW1000",
+		" bw ":      "BW1000",
+		"K100AI":    "K100_AI",
+		"K100 AI":   "K100_AI",
+		"K100-AI":   "K100_AI",
+		"K100_AI":   "K100_AI",
+		"BW1000":    "BW1000",
+		"Z100":      "Z100",
+		"Unknown X": "Unknown X",
+		"":          "",
+	}
+	for input, want := range cases {
+		if got := NormalizeHygonModelName(input); got != want {
+			t.Errorf("NormalizeHygonModelName(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestFormatForeignHolders(t *testing.T) {
 	got := FormatForeignHolders([]IsolatedDeviceForeignProcess{
 		{Pid: 1234, Name: "python", MemoryMb: 4096},
