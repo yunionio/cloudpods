@@ -79,9 +79,55 @@ HCU[7]          : vram Total Memory (MiB): 65520`
 	})
 }
 
+func TestParseHySmiCardSeries(t *testing.T) {
+	out := `================================= System Management Interface ==================================
+HCU[0]		: Card Series:		 K100_AI
+HCU[0]		: Card Vendor:		 Chengdu C-3000 IC Design Co., Ltd.
+HCU[1]		: Card Series:		 BW
+HCU[1]		: PCI Bus: 0000:67:00.0
+HCU[1]		: vram Total Memory (MiB): 65520`
+	got := parseHySmiCardSeries(out)
+	assert.Equal(t, map[int]string{0: "K100_AI", 1: "BW1000"}, got)
+	assert.Empty(t, parseHySmiCardSeries("HCU     Temp     AvgPwr\n0 61.0C 108.0W"))
+}
+
+func TestResolveHygonModelName(t *testing.T) {
+	pciDev := &isolated_device.PCIDevice{
+		VendorId:   "1d94",
+		DeviceId:   "6211",
+		ModelName:  "K100_AI",
+		DeviceName: "Z100 [K100_AI]",
+	}
+	assert.Equal(t, "BW1000", resolveHygonModelName(" BW ", pciDev, nil))
+	assert.Equal(t, "K100_AI", resolveHygonModelName("", pciDev, nil))
+
+	unknownPciDev := &isolated_device.PCIDevice{
+		VendorId:   "1d94",
+		DeviceId:   "6211",
+		DeviceName: "Device 6211",
+	}
+	gpuInfo := hygonGPUInfoFromPCIDevice(unknownPciDev, 65520)
+	assert.NotNil(t, gpuInfo)
+	assert.Equal(t, "K100_AI", resolveHygonModelName("", unknownPciDev, gpuInfo))
+
+	placeholder := &isolated_device.PCIDevice{VendorId: "1d94", DeviceId: "ffff", DeviceName: "Device ffff"}
+	assert.Equal(t, "Hygon DCU", resolveHygonModelName("", placeholder, nil))
+	assert.Equal(t, "BW1000", resolveHygonModelName("", &isolated_device.PCIDevice{ModelName: "BW"}, nil))
+}
+
+func TestHygonGPUInfoFromPCIDevice(t *testing.T) {
+	pciDev := &isolated_device.PCIDevice{VendorId: "1d94", DeviceId: "6320"}
+	gpuInfo := hygonGPUInfoFromPCIDevice(pciDev, 65520)
+	assert.NotNil(t, gpuInfo)
+	assert.Equal(t, "BW1000", gpuInfo.Name)
+	assert.Equal(t, 120, hygonGPUInfoFromPCIDevice(&isolated_device.PCIDevice{VendorId: "1d94", DeviceId: "6211"}, 65520).ComputeBlock)
+	assert.Nil(t, hygonGPUInfoFromPCIDevice(nil, 65520))
+	assert.Nil(t, hygonGPUInfoFromPCIDevice(&isolated_device.PCIDevice{VendorId: "1d94"}, 65520))
+}
+
 func TestHygonModelNameFromPCIDevice(t *testing.T) {
 	t.Run("from lspci model name", func(t *testing.T) {
-		line := `09:00.0 "Display controller [0380]" "Chengdu Haiguang IC Design Co., Ltd. [1d94]" "Z100 [K100_AI] [6320]" -rxx "Chengdu Haiguang IC Design Co., Ltd. [1d94]" "Z100 [K100_AI] [6320]"`
+		line := `09:00.0 "Display controller [0380]" "Chengdu Haiguang IC Design Co., Ltd. [1d94]" "Z100 [K100_AI] [6211]" -rxx "Chengdu Haiguang IC Design Co., Ltd. [1d94]" "Z100 [K100_AI] [6211]"`
 		pciDev := isolated_device.NewPCIDevice2(line)
 		assert.Equal(t, "K100_AI", hygonModelNameFromPCIDevice(pciDev))
 	})
