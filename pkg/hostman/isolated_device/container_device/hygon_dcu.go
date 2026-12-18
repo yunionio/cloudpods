@@ -31,6 +31,7 @@ import (
 	"yunion.io/x/onecloud/pkg/hostman/hostinfo"
 	"yunion.io/x/onecloud/pkg/hostman/isolated_device"
 	"yunion.io/x/onecloud/pkg/hostman/options"
+	"yunion.io/x/onecloud/pkg/util/gpudb"
 	"yunion.io/x/onecloud/pkg/util/procutils"
 )
 
@@ -269,6 +270,7 @@ func getHygonDCUs(manager isolated_device.IContainerDeviceManager, sharingMode s
 		log.Infof("==== getHygonDCUs abort: no HCU indices parsed from hy-smi output")
 		return nil, nil
 	}
+	cardSeriesMap := parseHySmiCardSeries(string(memOut))
 	memMap := parseHySmiMemInfoVram(string(memOut))
 	log.Infof("==== getHygonDCUs parsed memMap: %v", memMap)
 	renderToPCI, err := getHygonRenderPathToPCIMap()
@@ -301,13 +303,17 @@ func getHygonDCUs(manager isolated_device.IContainerDeviceManager, sharingMode s
 			}
 		}
 
-		modelName := hygonModelNameFromPCIDevice(pciDev)
-
 		memSize := memMap[idx]
 		if memSize == 0 {
 			memSize = memMap[i]
 		}
+		gpuInfo := hygonGPUInfoFromPCIDevice(pciDev, memSize)
+		modelName := resolveHygonModelName(cardSeriesMap[idx], pciDev, gpuInfo)
+
 		computeUnits := computeUnitsMap[idx]
+		if computeUnits == 0 && gpuInfo != nil {
+			computeUnits = gpuInfo.ComputeBlock
+		}
 		if computeUnits == 0 {
 			computeUnits = 60
 		}
@@ -347,6 +353,37 @@ func hygonModelNameFromPCIDevice(pciDev *isolated_device.PCIDevice) string {
 	}
 	if pciDev.DeviceName != "" {
 		return pciDev.DeviceName
+	}
+	return "Hygon DCU"
+}
+
+func hygonGPUInfoFromPCIDevice(pciDev *isolated_device.PCIDevice, memSize int) *gpudb.SGPUInfo {
+	if pciDev == nil || pciDev.VendorId == "" || pciDev.DeviceId == "" {
+		return nil
+	}
+	memSizeGB := uint(0)
+	if memSize > 0 {
+		memSizeGB = uint(memSize / 1000)
+	}
+	return gpudb.GetGPUInfo(pciDev.VendorId, pciDev.DeviceId, memSizeGB, 1)
+}
+
+func isPlaceholderHygonModelName(model string) bool {
+	name := strings.ToLower(strings.TrimSpace(model))
+	return name == "" || name == "hygon dcu" || name == "device" || strings.HasPrefix(name, "device ")
+}
+
+func resolveHygonModelName(cardSeries string, pciDev *isolated_device.PCIDevice, gpuInfo *gpudb.SGPUInfo) string {
+	if name := computeapi.NormalizeHygonModelName(cardSeries); name != "" {
+		return name
+	}
+	if pciDev != nil {
+		if name := computeapi.NormalizeHygonModelName(hygonModelNameFromPCIDevice(pciDev)); !isPlaceholderHygonModelName(name) {
+			return name
+		}
+	}
+	if gpuInfo != nil && gpuInfo.Name != "" {
+		return computeapi.NormalizeHygonModelName(gpuInfo.Name)
 	}
 	return "Hygon DCU"
 }
@@ -409,7 +446,24 @@ var (
 	hySmiHCUBracketRe  = regexp.MustCompile(`HCU\[(\d+)\]`)
 	hySmiHCUMemTotalRe = regexp.MustCompile(`HCU\[(\d+)\]\s*:\s*vram Total Memory \(MiB\):\s*(\d+)`)
 	hySmiComputeRe     = regexp.MustCompile(`(?i)(?:Compute units|CU)\s*:\s*(\d+)`)
+	hySmiCardSeriesRe  = regexp.MustCompile(`(?i)^\s*(?:HCU|GPU)\[(\d+)\]\s*:\s*Card\s+Series\s*:\s*(.+?)\s*$`)
 )
+
+func parseHySmiCardSeries(output string) map[int]string {
+	ret := map[int]string{}
+	for _, line := range strings.Split(output, "\n") {
+		if m := hySmiCardSeriesRe.FindStringSubmatch(line); len(m) == 3 {
+			idx, err := strconv.Atoi(m[1])
+			if err != nil {
+				continue
+			}
+			if name := computeapi.NormalizeHygonModelName(m[2]); name != "" {
+				ret[idx] = name
+			}
+		}
+	}
+	return ret
+}
 
 func parseHySmiDeviceIndices(output string) []int {
 	indices := []int{}
