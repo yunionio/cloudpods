@@ -533,6 +533,11 @@ func (manager *SSecurityGroupManager) ValidateCreateData(
 
 	driver := region.GetDriver()
 
+	input.Rules, err = api.ExpandSecgroupRuleCreateInputs(input.Rules, driver.IsSecurityGroupRulePortsCommaSupported())
+	if err != nil {
+		return nil, httperrors.NewInputParameterError("%s", err)
+	}
+
 	input, err = driver.ValidateCreateSecurityGroupInput(ctx, userCred, input)
 	if err != nil {
 		return nil, err
@@ -1193,6 +1198,14 @@ func (self *SSecurityGroup) PerformImportRules(ctx context.Context, userCred mcc
 		if err != nil {
 			return nil, httperrors.NewInputParameterError("rule %d is invalid: %s", i+1, err)
 		}
+	}
+	driver, err := self.GetRegionDriver()
+	if err != nil {
+		return nil, httperrors.NewGeneralError(err)
+	}
+	input.Rules, err = api.ExpandSecgroupRuleCreateInputs(input.Rules, driver.IsSecurityGroupRulePortsCommaSupported())
+	if err != nil {
+		return nil, httperrors.NewInputParameterError("%s", err)
 	}
 	for _, r := range input.Rules {
 		rule := &SSecurityGroupRule{
