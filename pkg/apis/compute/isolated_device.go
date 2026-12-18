@@ -28,6 +28,23 @@ const (
 	ErrMsgIsolatedDeviceUsedByServer = "Isolated device used by server"
 )
 
+// NormalizeHygonModelName returns the canonical model name reported for a Hygon
+// DCU. hy-smi and different lspci databases spell the same SKU differently
+// (e.g. "BW" vs "BW1000", "K100AI" vs "K100_AI"); storing one canonical name
+// keeps device filtering and scheduling exact matches stable.
+func NormalizeHygonModelName(model string) string {
+	model = strings.TrimSpace(model)
+	compact := strings.ToUpper(strings.Join(strings.Fields(model), " "))
+	switch compact {
+	case "BW":
+		return "BW1000"
+	case "K100AI", "K100 AI", "K100-AI":
+		return "K100_AI"
+	default:
+		return model
+	}
+}
+
 // IsolatedDeviceForeignProcess is a compute process outside Cloudpods pods
 // that holds memory on a GPU. Pid and Name come from nvidia-smi; MemoryMb is
 // 0 when the tool does not report used_gpu_memory.
