@@ -60,6 +60,23 @@ func TestClientFacingModelIDsForRouting(t *testing.T) {
 		t.Fatalf("unexpected ids: %#v", ids)
 	}
 
+	autoRouting := &SAiRouting{ModelKey: "auto", RouterEnabled: true}
+	autoIDs := ClientFacingModelIDsForRouting(
+		autoRouting,
+		[]SAiRoutingModel{
+			{AiProviderId: "p1", AiModelId: "m1"},
+			{AiProviderId: "p1", AiModelId: "m2"},
+		},
+		map[string]*SAiModel{
+			"m1": {ModelKey: "qwen-plus"},
+			"m2": {ModelKey: "qwen-max"},
+		},
+		providers,
+	)
+	if len(autoIDs) != 1 || autoIDs[0] != "auto" {
+		t.Fatalf("decision routing ids = %#v, want only auto", autoIDs)
+	}
+
 	sameKeyRouting := &SAiRouting{ModelKey: "Qwen3.8-Flash-Next"}
 	sameKeyMdl := &SAiModel{ModelKey: "Qwen3.8-Flash-Next", ContextWindow: 262144}
 	sameKeyIDs := ClientFacingModelIDsForRouting(

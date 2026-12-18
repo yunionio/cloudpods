@@ -24,6 +24,7 @@ import (
 
 	"yunion.io/x/onecloud/pkg/aiproxy/chatlog"
 	"yunion.io/x/onecloud/pkg/aiproxy/handlers"
+	"yunion.io/x/onecloud/pkg/aiproxy/langfuse"
 	"yunion.io/x/onecloud/pkg/aiproxy/models"
 	"yunion.io/x/onecloud/pkg/aiproxy/options"
 	apolicy "yunion.io/x/onecloud/pkg/aiproxy/policy"
@@ -61,6 +62,18 @@ func StartService() {
 		S3Prefix:              opts.APILogS3Prefix,
 		Instance:              models.CurrentProxyNodeId(),
 	})
+	configureLangfuse := func(o *options.SAiProxyOptions) {
+		langfuse.Configure(langfuse.Options{
+			Enabled:   o.LangfuseEnabled,
+			BaseURL:   o.LangfuseBaseURL,
+			PublicKey: o.LangfusePublicKey,
+			SecretKey: o.LangfuseSecretKey,
+			ProjectID: o.LangfuseProjectID,
+		})
+	}
+	configureLangfuse(opts)
+	chatlog.AfterWrite = langfuse.Emit
+	defer langfuse.Close()
 	uploadCtx, stopUpload := context.WithCancel(context.Background())
 	defer stopUpload()
 	chatlog.StartUploader(uploadCtx)
@@ -68,7 +81,20 @@ func StartService() {
 	app_common.InitAuth(commonOpts, func() {
 		log.Infof("Auth complete!!")
 	})
-	common_options.StartOptionManager(opts, opts.ConfigSyncPeriodSeconds, api.SERVICE_TYPE, api.SERVICE_VERSION, options.OnOptionsChange)
+	common_options.StartOptionManager(opts, opts.ConfigSyncPeriodSeconds, api.SERVICE_TYPE, api.SERVICE_VERSION, func(oldO, newO interface{}) bool {
+		changed := options.OnOptionsChange(oldO, newO)
+		oldOpts := oldO.(*options.SAiProxyOptions)
+		newOpts := newO.(*options.SAiProxyOptions)
+		if oldOpts.LangfuseEnabled != newOpts.LangfuseEnabled ||
+			oldOpts.LangfuseBaseURL != newOpts.LangfuseBaseURL ||
+			oldOpts.LangfusePublicKey != newOpts.LangfusePublicKey ||
+			oldOpts.LangfuseSecretKey != newOpts.LangfuseSecretKey ||
+			oldOpts.LangfuseProjectID != newOpts.LangfuseProjectID {
+			configureLangfuse(newOpts)
+			changed = true
+		}
+		return changed
+	})
 
 	app := app_common.InitApp(&opts.BaseOptions, false)
 
