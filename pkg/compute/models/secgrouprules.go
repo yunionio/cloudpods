@@ -326,6 +326,18 @@ func (manager *SSecurityGroupRuleManager) ValidateCreateData(ctx context.Context
 		return nil, err
 	}
 
+	input.Ports = api.NormalizeSecurityGroupPorts(input.Ports)
+	if !driver.IsSecurityGroupRulePortsCommaSupported() {
+		parts, err := api.SplitSecurityGroupPorts(input.Ports)
+		if err != nil {
+			return nil, httperrors.NewInputParameterError("%s", err)
+		}
+		if len(parts) > 1 {
+			input.Ports = parts[0]
+			input.SplitPorts = parts[1:]
+		}
+	}
+
 	input, err = driver.ValidateCreateSecurityGroupRuleInput(ctx, userCred, input)
 	if err != nil {
 		return nil, err
@@ -483,9 +495,53 @@ func (self *SSecurityGroupRule) PostCreate(ctx context.Context, userCred mcclien
 		if len(secgroup.ManagerId) == 0 {
 			self.SetStatus(ctx, userCred, apis.STATUS_AVAILABLE, "")
 			secgroup.DoSync(ctx, userCred)
-			return
+		} else {
+			secgroup.StartSecurityGroupRuleCreateTask(ctx, userCred, self.Id, "")
 		}
-		secgroup.StartSecurityGroupRuleCreateTask(ctx, userCred, self.Id, "")
+	}
+
+	self.createSplitPortRules(ctx, userCred, ownerId, data)
+}
+
+func (self *SSecurityGroupRule) createSplitPortRules(ctx context.Context, userCred mcclient.TokenCredential, ownerId mcclient.IIdentityProvider, data jsonutils.JSONObject) {
+	if data == nil {
+		return
+	}
+	input := api.SSecgroupRuleCreateInput{}
+	if err := data.Unmarshal(&input); err != nil {
+		log.Errorf("unmarshal split ports for rule %s: %v", self.Id, err)
+		return
+	}
+	if len(input.SplitPorts) == 0 {
+		return
+	}
+	if ownerId == nil {
+		if secgroup, _ := self.GetSecGroup(); secgroup != nil {
+			ownerId = secgroup.GetOwnerId()
+		}
+	}
+	for _, ports := range input.SplitPorts {
+		rule := &SSecurityGroupRule{
+			Priority:    self.Priority,
+			Protocol:    self.Protocol,
+			Ports:       ports,
+			Direction:   self.Direction,
+			CIDR:        self.CIDR,
+			Action:      self.Action,
+			Description: self.Description,
+			TargetType:  self.TargetType,
+		}
+		rule.SetModelManager(SecurityGroupRuleManager, rule)
+		rule.SecgroupId = self.SecgroupId
+		rule.SStatusResourceBase.Status = apis.STATUS_CREATING
+		if err := SecurityGroupRuleManager.TableSpec().Insert(ctx, rule); err != nil {
+			log.Errorf("insert split security group rule ports %s for %s: %v", ports, self.SecgroupId, err)
+			continue
+		}
+		rule.PostCreate(ctx, userCred, ownerId, nil, jsonutils.Marshal(map[string]string{
+			"ports":       ports,
+			"secgroup_id": self.SecgroupId,
+		}))
 	}
 }
 

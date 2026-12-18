@@ -103,6 +103,12 @@ type SSecgroupRuleCreateInput struct {
 	// 安全组ID
 	// required: true
 	SecgroupId string `json:"secgroup_id"`
+
+	// swagger:ignore
+	// SplitPorts holds remaining discontinuous ports after the first item is
+	// stored on this create request. Used internally when the cloud cannot keep
+	// comma-separated ports in a single rule.
+	SplitPorts []string `json:"split_ports"`
 }
 
 type SSecgroupRuleUpdateInput struct {
