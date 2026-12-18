@@ -73,6 +73,10 @@ func (self *SKVMRegionDriver) GetProvider() string {
 	return api.CLOUD_PROVIDER_ONECLOUD
 }
 
+func (self *SKVMRegionDriver) IsSecurityGroupRulePortsCommaSupported() bool {
+	return true
+}
+
 func (self *SKVMRegionDriver) ValidateCreateSecurityGroupInput(ctx context.Context, userCred mcclient.TokenCredential, input *api.SSecgroupCreateInput) (*api.SSecgroupCreateInput, error) {
 	for i := range input.Rules {
 		err := input.Rules[i].Check()
