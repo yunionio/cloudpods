@@ -1998,5 +1998,5 @@ yunion.io/x/structarg v0.0.0-20260917033311-96c7653334ac h1:hJAthswj6YfWd3GCOBl9
 yunion.io/x/structarg v0.0.0-20260917033311-96c7653334ac/go.mod h1:DyMCdRyfV5PdEe/BDz2vBbemnmALUF3Rj1JmUUlu3KY=
 zombiezen.com/go/sqlite v0.13.1 h1:qDzxyWWmMtSSEH5qxamqBFmqA2BLSSbtODi3ojaE02o=
 zombiezen.com/go/sqlite v0.13.1/go.mod h1:Ht/5Rg3Ae2hoyh1I7gbWtWAl89CNocfqeb/aAMTkJr4=
-yunion.io/x/cloudmux v0.3.10-0-alpha.1.0.20261217082839-2bbfeb0d4185 h1:3lzmC+riOK/HHY3rHXih3C+H3Hxq5WEUFACJqtysWx4=
-yunion.io/x/cloudmux v0.3.10-0-alpha.1.0.20261217082839-2bbfeb0d4185/go.mod h1:IwmeqVkld+4XylS80cyVBXyN8fJ5ynAspd/6tcvqJuc=
+yunion.io/x/cloudmux v0.3.10-0-alpha.1.0.20261218081038-3df693fbc05a h1:ueba1MS3EpeX6jb6gnZoraCB6ANBFtX/7TKF9Ou/6l0=
+yunion.io/x/cloudmux v0.3.10-0-alpha.1.0.20261218081038-3df693fbc05a/go.mod h1:IwmeqVkld+4XylS80cyVBXyN8fJ5ynAspd/6tcvqJuc=

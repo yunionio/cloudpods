@@ -108,6 +108,9 @@ type ISecurityGroupDriver interface {
 	ValidateCreateSecurityGroupInput(ctx context.Context, userCred mcclient.TokenCredential, input *api.SSecgroupCreateInput) (*api.SSecgroupCreateInput, error)
 	ValidateCreateSecurityGroupRuleInput(ctx context.Context, userCred mcclient.TokenCredential, input *api.SSecgroupRuleCreateInput) (*api.SSecgroupRuleCreateInput, error)
 	ValidateUpdateSecurityGroupRuleInput(ctx context.Context, userCred mcclient.TokenCredential, input *api.SSecgroupRuleUpdateInput) (*api.SSecgroupRuleUpdateInput, error)
+	// IsSecurityGroupRulePortsCommaSupported reports whether a rule can keep
+	// discontinuous ports such as "80,443" in a single stored/cloud rule.
+	IsSecurityGroupRulePortsCommaSupported() bool
 }
 
 type IEipDriver interface {

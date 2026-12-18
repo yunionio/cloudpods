@@ -218,6 +218,10 @@ func (self *SBaseRegionDriver) ValidateCreateSecurityGroupRuleInput(ctx context.
 	return nil, errors.Wrapf(cloudprovider.ErrNotImplemented, "ValidateCreateSecurityGroupRuleInput")
 }
 
+func (self *SBaseRegionDriver) IsSecurityGroupRulePortsCommaSupported() bool {
+	return false
+}
+
 func (self *SBaseRegionDriver) GetDefaultSecurityGroupNamePrefix() string {
 	return "default-auto"
 }
