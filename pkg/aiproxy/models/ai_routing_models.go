@@ -15,22 +15,17 @@
 package models
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	stderrors "errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"yunion.io/x/jsonutils"
+	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/pkg/tristate"
-	"yunion.io/x/pkg/util/httputils"
 	"yunion.io/x/sqlchemy"
 
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
@@ -50,8 +45,11 @@ type SAiRoutingModel struct {
 	// Priority orders models within the same ai_routing (lower value = higher priority).
 	Priority int `default:"100" nullable:"false" list:"user" create:"optional" update:"user"`
 	// ModelPattern optionally matches the client request "model" (same rules as ai_routing.model_pattern).
-	ModelPattern string            `width:"256" charset:"utf8" nullable:"true" list:"user" create:"optional" update:"user"`
-	Enabled      tristate.TriState `default:"true" nullable:"false" list:"user" create:"optional" update:"user"`
+	ModelPattern string `width:"256" charset:"utf8" nullable:"true" list:"user" create:"optional" update:"user"`
+	// CostTier / CapabilityTier label candidates for decision preference (low|medium|high).
+	CostTier       string            `width:"16" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	CapabilityTier string            `width:"16" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	Enabled        tristate.TriState `default:"true" nullable:"false" list:"user" create:"optional" update:"user"`
 }
 
 type SAiRoutingModelManager struct {
@@ -138,6 +136,8 @@ func (manager *SAiRoutingModelManager) FetchCustomizeColumns(
 		rows[i].AiModelId = rm.AiModelId
 		rows[i].Priority = rm.Priority
 		rows[i].ModelPattern = rm.ModelPattern
+		rows[i].CostTier = rm.CostTier
+		rows[i].CapabilityTier = rm.CapabilityTier
 		rows[i].Enabled = rm.Enabled.IsTrue()
 	}
 	return rows
@@ -177,6 +177,16 @@ func (manager *SAiRoutingModelManager) ValidateCreateData(
 	if strings.TrimSpace(input.Name) == "" {
 		input.Name = fmt.Sprintf("%s-%s-%d", routing.Name, modelId, input.Priority)
 	}
+	costTier, err := normalizeAiRoutingRouterTier(input.CostTier)
+	if err != nil {
+		return input, errors.Wrap(err, "cost_tier")
+	}
+	capTier, err := normalizeAiRoutingRouterTier(input.CapabilityTier)
+	if err != nil {
+		return input, errors.Wrap(err, "capability_tier")
+	}
+	input.CostTier = costTier
+	input.CapabilityTier = capTier
 
 	if input.Enabled == nil {
 		enabled := true
@@ -274,6 +284,16 @@ func validateAiRoutingModelItems(
 		item.AiModelId = modelId
 		item.Priority = routingModelItemPriority(item.Priority, item.Weight)
 		item.Weight = 0
+		costTier, err := normalizeAiRoutingRouterTier(item.CostTier)
+		if err != nil {
+			return nil, errors.Wrapf(err, "models[%d].cost_tier", i)
+		}
+		capTier, err := normalizeAiRoutingRouterTier(item.CapabilityTier)
+		if err != nil {
+			return nil, errors.Wrapf(err, "models[%d].capability_tier", i)
+		}
+		item.CostTier = costTier
+		item.CapabilityTier = capTier
 		if item.Enabled == nil {
 			enabled := true
 			item.Enabled = &enabled
@@ -337,6 +357,12 @@ func createAiRoutingModels(
 		dataDict.Set("priority", jsonutils.NewInt(int64(item.Priority)))
 		if mp := strings.TrimSpace(item.ModelPattern); mp != "" {
 			dataDict.Set("model_pattern", jsonutils.NewString(mp))
+		}
+		if ct := strings.TrimSpace(item.CostTier); ct != "" {
+			dataDict.Set("cost_tier", jsonutils.NewString(ct))
+		}
+		if ct := strings.TrimSpace(item.CapabilityTier); ct != "" {
+			dataDict.Set("capability_tier", jsonutils.NewString(ct))
 		}
 		dataDict.Set("enabled", jsonutils.JSONTrue)
 		if !enabled {
@@ -501,7 +527,7 @@ func pickAiRoutingModel(
 	catalogReq := catalogRequestPart(ref, matchedByModelKey)
 	routerModel := routerRequestModel(ref)
 	strictCatalog := ref.hierarchical && ref.catalogPart != ""
-	selected, routingLog, err := pickAiRoutingModelFromEntriesWithLog(ctx, routing, catalogReq, routerModel, strictCatalog, body, entries, modelsById)
+	selected, routingLog, err := pickAiRoutingModelFromEntriesWithLog(ctx, userCred, routing, catalogReq, routerModel, strictCatalog, body, entries, modelsById)
 	if err != nil {
 		return "", "", routingLog, err
 	}
@@ -572,12 +598,13 @@ func pickAiRoutingModelFromEntries(
 	entries []SAiRoutingModel,
 	modelsById map[string]*SAiModel,
 ) (*SAiRoutingModel, error) {
-	selected, _, err := pickAiRoutingModelFromEntriesWithLog(ctx, routing, catalogReq, routerModel, strictCatalog, body, entries, modelsById)
+	selected, _, err := pickAiRoutingModelFromEntriesWithLog(ctx, nil, routing, catalogReq, routerModel, strictCatalog, body, entries, modelsById)
 	return selected, err
 }
 
 func pickAiRoutingModelFromEntriesWithLog(
 	ctx context.Context,
+	userCred mcclient.TokenCredential,
 	routing *SAiRouting,
 	catalogReq string,
 	routerModel string,
@@ -614,23 +641,66 @@ func pickAiRoutingModelFromEntriesWithLog(
 			candidateNames = append(candidateNames, candidates[i].modelName)
 		}
 		rlog.Candidates = candidateNames
+		circuitKey := decisionCircuitKey(routing)
+		if open, class, msg, remaining := decisionBreakerCheck(circuitKey); open {
+			err := errors.Errorf("decision circuit open (%s, remaining=%s): %s", class, remaining.Round(time.Second), msg)
+			selected, ferr := routerFallbackPick(routing, firstEntryByPriority(allEntries), err)
+			rlog.Error = err.Error()
+			rlog.LatencyMs = 0
+			if ferr == nil && selected != nil {
+				rlog.Method = "circuit_open"
+				rlog.SelectedModel = clientFacingModelID(routing, selected, modelsById[selected.AiModelId])
+				rlog.Reason = "circuit_open:" + class
+			} else {
+				rlog.Reason = "fail_closed:circuit_open:" + class
+			}
+			return selected, rlog, ferr
+		}
 		start := time.Now()
-		out, err := callAiRoutingRouter(ctx, routing, routerModel, body, candidateNames)
+		out, err := callAiRoutingRouter(ctx, userCred, routing, routerModel, body, candidates)
 		rlog.LatencyMs = time.Since(start).Milliseconds()
+		if out == nil {
+			out = decisionResultFromError(err)
+		}
+		if out != nil {
+			rlog.DecisionModel = out.DecisionModel
+			rlog.DecisionRequest = out.RequestBody
+			rlog.DecisionResponse = out.ResponseBody
+			if strings.TrimSpace(rlog.Reason) == "" {
+				rlog.Reason = out.Reason
+			}
+			if rlog.Scores == nil {
+				rlog.Scores = out.Scores
+			}
+			if rlog.Confidence == nil {
+				rlog.Confidence = out.Confidence
+			}
+		}
 		if err != nil {
+			errClass := classifyDecisionError(err)
+			decisionBreakerTrip(circuitKey, errClass, err.Error())
 			selected, ferr := routerFallbackPick(routing, firstEntryByPriority(allEntries), err)
 			rlog.Error = err.Error()
 			if ferr == nil && selected != nil {
 				rlog.Method = "priority_fallback"
 				rlog.SelectedModel = clientFacingModelID(routing, selected, modelsById[selected.AiModelId])
+				rlog.Reason = "priority_fallback:" + errClass
+				log.Warningf("ai_routing decision failed; priority_fallback model=%s class=%s err=%v", rlog.SelectedModel, errClass, err)
+			} else {
+				rlog.Reason = "fail_closed:" + errClass
+				log.Errorf("ai_routing decision failed; fail_closed class=%s err=%v", errClass, err)
 			}
 			return selected, rlog, ferr
 		}
+		decisionBreakerReset(circuitKey)
 		selected := strings.TrimSpace(out.Model)
 		rlog.SelectedModel = selected
 		rlog.Scores = out.Scores
 		rlog.Confidence = out.Confidence
 		rlog.Reason = out.Reason
+		rlog.DecisionModel = out.DecisionModel
+		rlog.DecisionRequest = out.RequestBody
+		rlog.DecisionResponse = out.ResponseBody
 		for i := range candidates {
 			if strings.EqualFold(candidates[i].modelName, selected) {
 				return candidates[i].entry, rlog, nil
@@ -646,6 +716,10 @@ func pickAiRoutingModelFromEntriesWithLog(
 		if ferr == nil {
 			rlog.Method = "priority_fallback"
 			rlog.SelectedModel = clientFacingModelID(routing, selectedEntry, modelsById[selectedEntry.AiModelId])
+			rlog.Reason = "priority_fallback:invalid_selection"
+			log.Warningf("ai_routing decision selected unknown model %q; priority_fallback model=%s", selected, rlog.SelectedModel)
+		} else {
+			rlog.Reason = "fail_closed:invalid_selection"
 		}
 		return selectedEntry, rlog, ferr
 	}
@@ -727,105 +801,44 @@ func routerFallbackPick(routing *SAiRouting, first *SAiRoutingModel, err error) 
 	return nil, err
 }
 
-type aiRoutingRouterResult struct {
-	Model      string
-	Scores     map[string]interface{}
-	Confidence *float64
-	Reason     string
-}
-
-func callAiRoutingRouter(ctx context.Context, routing *SAiRouting, routerModel string, body *jsonutils.JSONDict, candidates []string) (*aiRoutingRouterResult, error) {
-	if routing == nil {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "nil ai_routing")
-	}
-	endpoint, err := aiRoutingRouterEndpoint(routing.RouterUrl, routing.RouterRoutePath)
+func callAiRoutingRouter(ctx context.Context, userCred mcclient.TokenCredential, routing *SAiRouting, routerModel string, body *jsonutils.JSONDict, candidates []aiRoutingModelCandidate) (*DecisionResult, error) {
+	router, err := newDecisionRouterForRouting(ctx, userCred, routing)
 	if err != nil {
 		return nil, err
 	}
-	payload := jsonutils.NewDict()
-	if strings.TrimSpace(routerModel) != "" {
-		payload.Set("model", jsonutils.NewString(routerModel))
-	} else if body != nil {
-		if model, _ := body.GetString("model"); model != "" {
-			payload.Set("model", jsonutils.NewString(model))
+	pref := api.AiRoutingRouterPreferenceBalanced
+	if routing != nil {
+		if p, err := normalizeAiRoutingRouterPreference(routing.RouterPreference); err == nil {
+			pref = p
 		}
+	}
+	decisionCands := make([]DecisionCandidate, 0, len(candidates))
+	for i := range candidates {
+		c := candidates[i]
+		dc := DecisionCandidate{Name: c.modelName}
+		if c.entry != nil {
+			dc.Priority = c.entry.Priority
+			dc.CostTier = c.entry.CostTier
+			dc.CapabilityTier = c.entry.CapabilityTier
+		}
+		decisionCands = append(decisionCands, dc)
+	}
+	fillDecisionCandidateTiers(decisionCands)
+	in := DecisionInput{
+		Model:      routerModel,
+		Candidates: decisionCands,
+		Preference: pref,
+		TimeoutSec: routing.RouterTimeoutSeconds,
 	}
 	if body != nil {
+		if strings.TrimSpace(in.Model) == "" {
+			if model, _ := body.GetString("model"); model != "" {
+				in.Model = model
+			}
+		}
 		if messages, err := body.Get("messages"); err == nil {
-			payload.Set("messages", messages)
+			in.Messages = messages
 		}
 	}
-	payload.Set("candidates", jsonutils.Marshal(candidates))
-
-	timeout := routing.RouterTimeoutSeconds
-	if timeout <= 0 {
-		timeout = api.AiRoutingRouterDefaultTimeoutSeconds
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader([]byte(payload.String())))
-	if err != nil {
-		return nil, errors.Wrap(err, "new router request")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := httputils.GetTimeoutClient(time.Duration(timeout) * time.Second).Do(req)
-	if err != nil {
-		return nil, errors.Wrap(err, "call ai routing router")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, errors.Errorf("router status %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
-	}
-	var out struct {
-		Model         string                 `json:"model"`
-		SelectedModel string                 `json:"selected_model"`
-		Scores        map[string]interface{} `json:"scores"`
-		Confidence    *float64               `json:"confidence"`
-		Reason        string                 `json:"reason"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, errors.Wrap(err, "decode router response")
-	}
-	model := strings.TrimSpace(out.Model)
-	if model == "" {
-		model = strings.TrimSpace(out.SelectedModel)
-	}
-	if model == "" {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "router response missing model")
-	}
-	return &aiRoutingRouterResult{
-		Model:      model,
-		Scores:     out.Scores,
-		Confidence: out.Confidence,
-		Reason:     out.Reason,
-	}, nil
-}
-
-func aiRoutingRouterEndpoint(routerUrl, routePath string) (string, error) {
-	routerUrl = strings.TrimSpace(routerUrl)
-	if routerUrl == "" {
-		return "", errors.Wrap(httperrors.ErrInvalidStatus, "router_url is required when router is enabled")
-	}
-	u, err := url.Parse(routerUrl)
-	if err != nil {
-		return "", errors.Wrap(err, "parse router_url")
-	}
-	if u.Scheme == "" || u.Host == "" {
-		return "", errors.Wrap(httperrors.ErrInputParameter, "router_url must be absolute")
-	}
-	routePath = strings.TrimSpace(routePath)
-	if routePath == "" {
-		routePath = api.AiRoutingRouterDefaultRoutePath
-	}
-	if !strings.HasPrefix(routePath, "/") {
-		routePath = "/" + routePath
-	}
-	basePath := strings.TrimRight(u.Path, "/")
-	cleanRoutePath := strings.TrimRight(routePath, "/")
-	if basePath == cleanRoutePath {
-		return u.String(), nil
-	}
-	u.Path = basePath + routePath
-	return u.String(), nil
+	return router.Select(ctx, in)
 }

@@ -22,6 +22,7 @@ import (
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/anthropic" // "yunion.io/x/onecloud/pkg/aiproxy/providers/azure" // uncommon
 	// "yunion.io/x/onecloud/pkg/aiproxy/providers/baidu" // uncommon
 	// "yunion.io/x/onecloud/pkg/aiproxy/providers/cohere" // uncommon
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/deepseek"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/gemini"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/openai"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/vllm"
@@ -43,6 +44,7 @@ func init() {
 	// register(cohere.New()) // uncommon
 	// register(aliyun.New()) // uncommon
 	// register(baidu.New()) // uncommon
+	register(deepseek.New()) // overrides openai-compat deepseek with thinking-mode patches
 	register(anthropic.New())
 	register(gemini.New())
 	// register(azure.New()) // uncommon

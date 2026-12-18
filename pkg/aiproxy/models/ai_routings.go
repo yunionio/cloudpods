@@ -45,12 +45,18 @@ type SAiRouting struct {
 	// AiProxyNodeId optionally binds the rule to one aiproxy instance (ai_proxy_node id).
 	AiProxyNodeId string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
 
-	// Router fields optionally call an external model router before selecting an ai_routing_model.
+	// Router fields optionally call a decision backend before selecting an ai_routing_model.
 	RouterEnabled        bool   `default:"false" nullable:"false" list:"user" create:"optional" update:"user"`
+	RouterBackend        string `width:"32" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	RouterAiProviderId   string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	RouterAiModelId      string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	RouterOnUnmatched    bool   `default:"false" nullable:"false" list:"user" create:"optional" update:"user"`
 	RouterUrl            string `width:"512" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
 	RouterRoutePath      string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
 	RouterTimeoutSeconds int    `default:"0" nullable:"false" list:"user" create:"optional" update:"user"`
 	RouterFallbackPolicy string `width:"32" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	// RouterPreference guides decision selection: balanced | capability | cost.
+	RouterPreference string `width:"32" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
 }
 
 type SAiRoutingManager struct {
@@ -94,6 +100,18 @@ func (manager *SAiRoutingManager) ListItemFilter(
 	if query.RouterEnabled != nil {
 		q = q.Equals("router_enabled", *query.RouterEnabled)
 	}
+	if query.RouterOnUnmatched != nil {
+		q = q.Equals("router_on_unmatched", *query.RouterOnUnmatched)
+	}
+	if v := strings.TrimSpace(query.RouterBackend); v != "" {
+		q = q.Equals("router_backend", v)
+	}
+	if v := strings.TrimSpace(query.RouterAiProviderId); v != "" {
+		q = q.Equals("router_ai_provider_id", v)
+	}
+	if v := strings.TrimSpace(query.RouterAiModelId); v != "" {
+		q = q.Equals("router_ai_model_id", v)
+	}
 	q, err = manager.SEnabledResourceBaseManager.ListItemFilter(ctx, q, userCred, query.EnabledResourceBaseListInput)
 	if err != nil {
 		return nil, errors.Wrap(err, "SEnabledResourceBaseManager.ListItemFilter")
@@ -120,10 +138,18 @@ func (manager *SAiRoutingManager) FetchCustomizeColumns(
 		rows[i].ModelPattern = routing.ModelPattern
 		rows[i].AiProxyNodeId = routing.AiProxyNodeId
 		rows[i].RouterEnabled = routing.RouterEnabled
+		rows[i].RouterBackend = routing.RouterBackend
+		rows[i].RouterAiProviderId = routing.RouterAiProviderId
+		rows[i].RouterAiModelId = routing.RouterAiModelId
+		rows[i].RouterOnUnmatched = routing.RouterOnUnmatched
 		rows[i].RouterUrl = routing.RouterUrl
 		rows[i].RouterRoutePath = routing.RouterRoutePath
 		rows[i].RouterTimeoutSeconds = routing.RouterTimeoutSeconds
 		rows[i].RouterFallbackPolicy = routing.RouterFallbackPolicy
+		rows[i].RouterPreference = routing.RouterPreference
+		if rows[i].RouterPreference == "" {
+			rows[i].RouterPreference = api.AiRoutingRouterPreferenceBalanced
+		}
 		rows[i].Enabled = routing.GetEnabled()
 		routingIds[i] = routing.Id
 	}
@@ -145,14 +171,16 @@ func (manager *SAiRoutingManager) FetchCustomizeColumns(
 				for j := range entries {
 					e := entries[j]
 					rows[i].RoutingModels[j] = api.AiRoutingModelDetails{
-						Id:           e.Id,
-						Name:         e.Name,
-						AiRoutingId:  e.AiRoutingId,
-						AiProviderId: e.AiProviderId,
-						AiModelId:    e.AiModelId,
-						Priority:     e.Priority,
-						ModelPattern: e.ModelPattern,
-						Enabled:      e.Enabled.IsTrue(),
+						Id:             e.Id,
+						Name:           e.Name,
+						AiRoutingId:    e.AiRoutingId,
+						AiProviderId:   e.AiProviderId,
+						AiModelId:      e.AiModelId,
+						Priority:       e.Priority,
+						ModelPattern:   e.ModelPattern,
+						CostTier:       e.CostTier,
+						CapabilityTier: e.CapabilityTier,
+						Enabled:        e.Enabled.IsTrue(),
 					}
 				}
 			}
@@ -234,6 +262,28 @@ func (routing *SAiRouting) PerformEnable(ctx context.Context, userCred mcclient.
 	return nil, nil
 }
 
+func normalizeAiRoutingRouterPreference(pref string) (string, error) {
+	pref = strings.ToLower(strings.TrimSpace(pref))
+	switch pref {
+	case "":
+		return api.AiRoutingRouterPreferenceBalanced, nil
+	case api.AiRoutingRouterPreferenceBalanced, api.AiRoutingRouterPreferenceCapability, api.AiRoutingRouterPreferenceCost:
+		return pref, nil
+	default:
+		return "", errors.Wrapf(httperrors.ErrInputParameter, "unsupported router_preference %q", pref)
+	}
+}
+
+func normalizeAiRoutingRouterTier(tier string) (string, error) {
+	tier = strings.ToLower(strings.TrimSpace(tier))
+	switch tier {
+	case "", api.AiRoutingRouterTierLow, api.AiRoutingRouterTierMedium, api.AiRoutingRouterTierHigh:
+		return tier, nil
+	default:
+		return "", errors.Wrapf(httperrors.ErrInputParameter, "unsupported router tier %q", tier)
+	}
+}
+
 func normalizeAiRoutingRouterFallbackPolicy(policy string) (string, error) {
 	policy = strings.ToLower(strings.TrimSpace(policy))
 	switch policy {
@@ -281,7 +331,35 @@ func normalizeAiRoutingModelKey(key string) (string, error) {
 	return key, nil
 }
 
-func normalizeAiRoutingRouterCreate(input *api.AiRoutingCreateInput) error {
+func validateAiRoutingRouterConfig(enabled bool, backend, routerUrl, providerId, modelId string) error {
+	if !enabled {
+		return nil
+	}
+	switch backend {
+	case api.AiRoutingRouterBackendHTTP:
+		if strings.TrimSpace(routerUrl) == "" {
+			return errors.Wrap(httperrors.ErrInputParameter, "router_url is required when router_backend is http")
+		}
+	case api.AiRoutingRouterBackendDecisions:
+		hasURL := strings.TrimSpace(routerUrl) != ""
+		hasBound := strings.TrimSpace(providerId) != "" && strings.TrimSpace(modelId) != ""
+		if !hasURL && !hasBound {
+			return errors.Wrap(httperrors.ErrInputParameter, "router_url or router_ai_provider_id+router_ai_model_id is required when router_backend is decisions")
+		}
+		if (strings.TrimSpace(providerId) != "") != (strings.TrimSpace(modelId) != "") {
+			return errors.Wrap(httperrors.ErrInputParameter, "router_ai_provider_id and router_ai_model_id must be set together")
+		}
+	case api.AiRoutingRouterBackendSystemOne, api.AiRoutingRouterBackendChat:
+		if strings.TrimSpace(providerId) == "" || strings.TrimSpace(modelId) == "" {
+			return errors.Wrapf(httperrors.ErrInputParameter, "router_ai_provider_id and router_ai_model_id are required when router_backend is %s", backend)
+		}
+	default:
+		return errors.Wrapf(httperrors.ErrInputParameter, "unsupported router_backend %q", backend)
+	}
+	return nil
+}
+
+func normalizeAiRoutingRouterCreate(ctx context.Context, userCred mcclient.TokenCredential, input *api.AiRoutingCreateInput) error {
 	input.RouterUrl = strings.TrimSpace(input.RouterUrl)
 	input.RouterRoutePath = normalizeAiRoutingRouterRoutePath(input.RouterRoutePath)
 	input.RouterTimeoutSeconds = normalizeAiRoutingRouterTimeoutSeconds(input.RouterTimeoutSeconds)
@@ -290,39 +368,128 @@ func normalizeAiRoutingRouterCreate(input *api.AiRoutingCreateInput) error {
 		return err
 	}
 	input.RouterFallbackPolicy = policy
-	if input.RouterEnabled && input.RouterUrl == "" {
-		return errors.Wrap(httperrors.ErrInputParameter, "router_url is required when router_enabled is true")
+	pref, err := normalizeAiRoutingRouterPreference(input.RouterPreference)
+	if err != nil {
+		return err
 	}
-	return nil
+	input.RouterPreference = pref
+
+	input.RouterAiProviderId = strings.TrimSpace(input.RouterAiProviderId)
+	input.RouterAiModelId = strings.TrimSpace(input.RouterAiModelId)
+	if input.RouterAiProviderId != "" || input.RouterAiModelId != "" {
+		providerId, modelId, err := resolveAiRoutingModelRefs(ctx, userCred, input.RouterAiProviderId, input.RouterAiModelId)
+		if err != nil {
+			return errors.Wrap(err, "resolve router decision model")
+		}
+		input.RouterAiProviderId = providerId
+		input.RouterAiModelId = modelId
+	}
+
+	modelKeyHint := ""
+	if input.RouterAiModelId != "" {
+		if mObj, err := AiModelManager.FetchById(input.RouterAiModelId); err == nil {
+			modelKeyHint = mObj.(*SAiModel).ModelKey
+		}
+	}
+	// Do not stamp a default backend on routings that do not configure a router
+	// at all; otherwise every plain routing would persist router_backend="chat".
+	if !input.RouterEnabled && strings.TrimSpace(input.RouterBackend) == "" &&
+		input.RouterUrl == "" && input.RouterAiProviderId == "" && input.RouterAiModelId == "" {
+		return nil
+	}
+	backend, err := normalizeAiRoutingRouterBackend(input.RouterBackend, input.RouterUrl, modelKeyHint)
+	if err != nil {
+		return err
+	}
+	input.RouterBackend = backend
+	return validateAiRoutingRouterConfig(input.RouterEnabled, input.RouterBackend, input.RouterUrl, input.RouterAiProviderId, input.RouterAiModelId)
 }
 
-func normalizeAiRoutingRouterUpdate(routing *SAiRouting, query jsonutils.JSONObject, input *api.AiRoutingUpdateInput) error {
+func normalizeAiRoutingRouterUpdate(ctx context.Context, userCred mcclient.TokenCredential, routing *SAiRouting, input *api.AiRoutingUpdateInput) error {
+	// ValidateUpdateData's "query" is the URL query string, not the JSON body, so
+	// router fields arrive only on input (unmarshaled from the body). Their pointer
+	// type distinguishes "omitted" (nil, keep the stored value) from an explicit
+	// empty value (clear it).
 	effectiveEnabled := routing.RouterEnabled
 	if input.RouterEnabled != nil {
 		effectiveEnabled = *input.RouterEnabled
 	}
+
 	effectiveUrl := strings.TrimSpace(routing.RouterUrl)
-	if query.Contains("router_url") {
-		input.RouterUrl = strings.TrimSpace(input.RouterUrl)
-		effectiveUrl = input.RouterUrl
+	effectiveProviderId := strings.TrimSpace(routing.RouterAiProviderId)
+	effectiveModelId := strings.TrimSpace(routing.RouterAiModelId)
+	effectiveBackend := strings.TrimSpace(routing.RouterBackend)
+
+	if input.RouterUrl != nil {
+		v := strings.TrimSpace(*input.RouterUrl)
+		input.RouterUrl = &v
+		effectiveUrl = v
 	}
-	if query.Contains("router_route_path") {
-		input.RouterRoutePath = normalizeAiRoutingRouterRoutePath(input.RouterRoutePath)
+	if input.RouterAiProviderId != nil {
+		v := strings.TrimSpace(*input.RouterAiProviderId)
+		input.RouterAiProviderId = &v
+		effectiveProviderId = v
 	}
-	if query.Contains("router_timeout_seconds") {
-		input.RouterTimeoutSeconds = normalizeAiRoutingRouterTimeoutSeconds(input.RouterTimeoutSeconds)
+	if input.RouterAiModelId != nil {
+		v := strings.TrimSpace(*input.RouterAiModelId)
+		input.RouterAiModelId = &v
+		effectiveModelId = v
 	}
-	if query.Contains("router_fallback_policy") {
-		policy, err := normalizeAiRoutingRouterFallbackPolicy(input.RouterFallbackPolicy)
+	if input.RouterBackend != nil {
+		v := strings.TrimSpace(*input.RouterBackend)
+		input.RouterBackend = &v
+		effectiveBackend = v
+	}
+	if input.RouterRoutePath != nil {
+		v := normalizeAiRoutingRouterRoutePath(*input.RouterRoutePath)
+		input.RouterRoutePath = &v
+	}
+	if input.RouterTimeoutSeconds != nil {
+		v := normalizeAiRoutingRouterTimeoutSeconds(*input.RouterTimeoutSeconds)
+		input.RouterTimeoutSeconds = &v
+	}
+	if input.RouterFallbackPolicy != nil {
+		v, err := normalizeAiRoutingRouterFallbackPolicy(*input.RouterFallbackPolicy)
 		if err != nil {
 			return err
 		}
-		input.RouterFallbackPolicy = policy
+		input.RouterFallbackPolicy = &v
 	}
-	if effectiveEnabled && effectiveUrl == "" {
-		return errors.Wrap(httperrors.ErrInputParameter, "router_url is required when router_enabled is true")
+	if input.RouterPreference != nil {
+		v, err := normalizeAiRoutingRouterPreference(*input.RouterPreference)
+		if err != nil {
+			return err
+		}
+		input.RouterPreference = &v
 	}
-	return nil
+
+	if effectiveProviderId != "" || effectiveModelId != "" {
+		providerId, modelId, err := resolveAiRoutingModelRefs(ctx, userCred, effectiveProviderId, effectiveModelId)
+		if err != nil {
+			return errors.Wrap(err, "resolve router decision model")
+		}
+		if input.RouterAiProviderId != nil || input.RouterAiModelId != nil {
+			input.RouterAiProviderId = &providerId
+			input.RouterAiModelId = &modelId
+		}
+		effectiveProviderId = providerId
+		effectiveModelId = modelId
+	}
+
+	modelKeyHint := ""
+	if effectiveModelId != "" {
+		if mObj, err := AiModelManager.FetchById(effectiveModelId); err == nil {
+			modelKeyHint = mObj.(*SAiModel).ModelKey
+		}
+	}
+	backend, err := normalizeAiRoutingRouterBackend(effectiveBackend, effectiveUrl, modelKeyHint)
+	if err != nil {
+		return err
+	}
+	if input.RouterBackend != nil || strings.TrimSpace(routing.RouterBackend) == "" {
+		input.RouterBackend = &backend
+	}
+	return validateAiRoutingRouterConfig(effectiveEnabled, backend, effectiveUrl, effectiveProviderId, effectiveModelId)
 }
 
 func (routing *SAiRouting) PerformDisable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformDisableInput) (jsonutils.JSONObject, error) {
@@ -351,14 +518,14 @@ func (routing *SAiRouting) ValidateUpdateData(
 	} else if query.Contains("ai_proxy_node_id") {
 		input.AiProxyNodeId = ""
 	}
-	if query.Contains("model_key") {
+	if input.ModelKey != "" || query.Contains("model_key") {
 		var err error
 		input.ModelKey, err = normalizeAiRoutingModelKey(input.ModelKey)
 		if err != nil {
 			return input, err
 		}
 	}
-	if err := normalizeAiRoutingRouterUpdate(routing, query, input); err != nil {
+	if err := normalizeAiRoutingRouterUpdate(ctx, userCred, routing, input); err != nil {
 		return input, err
 	}
 	return input, nil
@@ -391,7 +558,7 @@ func (manager *SAiRoutingManager) ValidateCreateData(
 	if err != nil {
 		return input, err
 	}
-	if err := normalizeAiRoutingRouterCreate(&input); err != nil {
+	if err := normalizeAiRoutingRouterCreate(ctx, userCred, &input); err != nil {
 		return input, err
 	}
 

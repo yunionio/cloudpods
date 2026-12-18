@@ -36,6 +36,13 @@ type SAiProxyOptions struct {
 	APILogS3Bucket              string `help:"S3 bucket for API log upload" default:"aiproxy-log"`
 	APILogS3Secure              bool   `help:"Use HTTPS for S3 endpoint without scheme" default:"false"`
 	APILogS3Prefix              string `help:"S3 object key prefix for API logs" default:""`
+
+	// Langfuse OTLP export (Langfuse v4 events_only requires /api/public/otel).
+	LangfuseEnabled   bool   `help:"Export aiproxy request logs to Langfuse via OTLP" default:"false"`
+	LangfuseBaseURL   string `help:"Langfuse base URL, e.g. http://192.168.123.99:3000" default:""`
+	LangfusePublicKey string `help:"Langfuse public key (pk-lf-...) or project id used as Basic Auth username" default:""`
+	LangfuseSecretKey string `help:"Langfuse secret key (sk-lf-...)" default:""`
+	LangfuseProjectID string `help:"Langfuse project id for OTEL header langfuse-project-id; defaults to public key when it is not pk-lf-*" default:""`
 }
 
 var (

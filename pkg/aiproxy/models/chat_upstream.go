@@ -95,6 +95,10 @@ type AiRoutingLog struct {
 	Reason        string
 	LatencyMs     int64
 	Error         string
+	// Decision* captures the router-backend call for Langfuse / chatlog.
+	DecisionModel    string
+	DecisionRequest  string
+	DecisionResponse string
 }
 
 // Model kind constants used by ChatUpstream.AllowsKind.
@@ -338,6 +342,24 @@ func pickRoutingByMatch(routings []SAiRouting, reqModel, currentNodeId string, m
 	return nil, nil
 }
 
+// pickUnmatchedDecisionRouting returns the best router_on_unmatched routing on this node.
+func pickUnmatchedDecisionRouting(routings []SAiRouting, currentNodeId string) *SAiRouting {
+	var best *SAiRouting
+	for i := range routings {
+		r := &routings[i]
+		if !r.RouterEnabled || !r.RouterOnUnmatched {
+			continue
+		}
+		if !proxyNodeScopeMatches(r.AiProxyNodeId, currentNodeId) {
+			continue
+		}
+		if best == nil || r.Priority < best.Priority {
+			best = r
+		}
+	}
+	return best
+}
+
 func pickRoutingById(routings []SAiRouting, routingId, currentNodeId string) (*SAiRouting, error) {
 	routingId = strings.TrimSpace(routingId)
 	if routingId == "" {
@@ -448,6 +470,9 @@ func ResolveChatUpstream(ctx context.Context, userCred mcclient.TokenCredential,
 	}
 	if err != nil {
 		return fail(err)
+	}
+	if routing == nil {
+		routing = pickUnmatchedDecisionRouting(routings, CurrentProxyNodeId())
 	}
 	if routing == nil {
 		return fail(errors.Wrap(httperrors.ErrNotFound, "no ai_routing matched for virtual key project on this aiproxy node"))
