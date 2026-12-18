@@ -140,7 +140,7 @@ func (self *SFirewall) Update(opts *cloudprovider.SecurityGroupRuleUpdateOptions
 	switch opts.Protocol {
 	case secrules.PROTO_TCP, secrules.PROTO_UDP:
 		if len(opts.Ports) > 0 {
-			action.Ports = []string{opts.Ports}
+			action.Ports = gcpFirewallPorts(opts.Ports)
 		}
 	case secrules.PROTO_ANY:
 		action.IPProtocol = "all"
