@@ -51,6 +51,10 @@ func (self *SGoogleRegionDriver) GetProvider() string {
 	return api.CLOUD_PROVIDER_GOOGLE
 }
 
+func (self *SGoogleRegionDriver) IsSecurityGroupRulePortsCommaSupported() bool {
+	return true
+}
+
 func (self *SGoogleRegionDriver) RequestCreateVpc(ctx context.Context, userCred mcclient.TokenCredential, region *models.SCloudregion, vpc *models.SVpc, task taskman.ITask) error {
 	taskman.LocalTaskRun(task, func() (jsonutils.JSONObject, error) {
 		provider := vpc.GetCloudprovider()
@@ -238,10 +242,6 @@ func (self *SGoogleRegionDriver) ValidateCreateSecurityGroupInput(ctx context.Co
 		if *rule.Priority < 0 || *rule.Priority > 65535 {
 			return nil, httperrors.NewInputParameterError("invalid priority %d, range 0-65535", *rule.Priority)
 		}
-
-		if len(rule.Ports) > 0 && strings.Contains(input.Rules[i].Ports, ",") {
-			return nil, httperrors.NewInputParameterError("invalid ports %s", input.Rules[i].Ports)
-		}
 	}
 	return input, nil
 }
@@ -253,10 +253,6 @@ func (self *SGoogleRegionDriver) ValidateCreateSecurityGroupRuleInput(ctx contex
 	}
 	if *rule.Priority < 0 || *rule.Priority > 65535 {
 		return nil, httperrors.NewInputParameterError("invalid priority %d, range 0-65535", *rule.Priority)
-	}
-
-	if len(rule.Ports) > 0 && strings.Contains(rule.Ports, ",") {
-		return nil, httperrors.NewInputParameterError("invalid ports %s", rule.Ports)
 	}
 
 	return input, nil
@@ -331,10 +327,6 @@ func (self *SGoogleRegionDriver) RequestCreateSecurityGroup(
 func (self *SGoogleRegionDriver) ValidateUpdateSecurityGroupRuleInput(ctx context.Context, userCred mcclient.TokenCredential, input *api.SSecgroupRuleUpdateInput) (*api.SSecgroupRuleUpdateInput, error) {
 	if input.Priority != nil && (*input.Priority < 0 || *input.Priority > 65535) {
 		return nil, httperrors.NewInputParameterError("invalid priority %d, range 0-65535", *input.Priority)
-	}
-
-	if input.Ports != nil && strings.Contains(*input.Ports, ",") {
-		return nil, httperrors.NewInputParameterError("invalid ports %s", *input.Ports)
 	}
 
 	return self.SManagedVirtualizationRegionDriver.ValidateUpdateSecurityGroupRuleInput(ctx, userCred, input)
