@@ -20,8 +20,14 @@ var netstat = SMeasurement{
 	Context: []SMonitorContext{
 		{
 			Name:         "netstat",
-			DisplayName:  "netstat",
+			DisplayName:  "Kernel network connection statistics",
 			ResourceType: monitor.METRIC_RES_TYPE_HOST,
+			Database:     monitor.METRIC_DATABASE_TELE,
+		},
+		{
+			Name:         "agent_netstat",
+			DisplayName:  "Kernel network connection statistics",
+			ResourceType: monitor.METRIC_RES_TYPE_AGENT,
 			Database:     monitor.METRIC_DATABASE_TELE,
 		},
 	},

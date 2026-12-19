@@ -93,6 +93,7 @@ var All = []SMeasurement{
 	mysql,
 
 	netstat,
+	nstat,
 
 	ntpq,
 
