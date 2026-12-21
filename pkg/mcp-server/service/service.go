@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	serviceType    = "mcpserver"
+	serviceType    = "mcp-server"
 	serviceVersion = ""
 )
 
@@ -46,7 +46,7 @@ func StartService() {
 
 func StartServiceWithOptions(startOpt *StartOptions) {
 	opts := &options.Options
-	common_options.ParseOptions(opts, os.Args, "mcpserver.conf", serviceType)
+	common_options.ParseOptions(opts, os.Args, "mcp-server.conf", serviceType)
 
 	commonOpts := &opts.CommonOptions
 	if len(commonOpts.AuthURL) > 0 && len(commonOpts.AdminUser) > 0 &&
