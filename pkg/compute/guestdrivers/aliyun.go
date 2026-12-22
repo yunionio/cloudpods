@@ -50,6 +50,10 @@ func (self *SAliyunGuestDriver) GetProvider() string {
 	return api.CLOUD_PROVIDER_ALIYUN
 }
 
+func (self *SAliyunGuestDriver) GetMaxSecurityGroupCount() int {
+	return 10
+}
+
 func (self *SAliyunGuestDriver) GetComputeQuotaKeys(scope rbacscope.TRbacScope, ownerId mcclient.IIdentityProvider, brand string) models.SComputeResourceKeys {
 	keys := models.SComputeResourceKeys{}
 	keys.SBaseProjectQuotaKeys = quotas.OwnerIdProjectQuotaKeys(scope, ownerId)
