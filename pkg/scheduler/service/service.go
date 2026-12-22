@@ -27,7 +27,7 @@ import (
 	"yunion.io/x/pkg/utils"
 	_ "yunion.io/x/sqlchemy/backends"
 
-	compute_api "yunion.io/x/onecloud/pkg/apis/scheduler"
+	schedapi "yunion.io/x/onecloud/pkg/apis/scheduler"
 	"yunion.io/x/onecloud/pkg/appsrv"
 	"yunion.io/x/onecloud/pkg/cloudcommon"
 	app_common "yunion.io/x/onecloud/pkg/cloudcommon/app"
@@ -106,7 +106,7 @@ func StartService() error {
 	o.Options.DBChecksumSkipInit = true
 
 	return StartServiceWrapper(&dbOpts, commonOpts, func(app *appsrv.Application) error {
-		common_options.StartOptionManager(&o.Options, o.Options.ConfigSyncPeriodSeconds, compute_api.SERVICE_TYPE, compute_api.SERVICE_VERSION, o.OnOptionsChange)
+		common_options.StartOptionManager(&o.Options, o.Options.ConfigSyncPeriodSeconds, schedapi.SERVICE_TYPE, schedapi.SERVICE_VERSION, o.OnOptionsChange)
 
 		// gin http framework mode configuration
 		ginMode := "release"
