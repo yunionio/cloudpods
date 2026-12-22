@@ -43,6 +43,10 @@ func (self *SApsaraGuestDriver) GetProvider() string {
 	return api.CLOUD_PROVIDER_APSARA
 }
 
+func (self *SApsaraGuestDriver) GetMaxSecurityGroupCount() int {
+	return 5
+}
+
 func (self *SApsaraGuestDriver) GetComputeQuotaKeys(scope rbacscope.TRbacScope, ownerId mcclient.IIdentityProvider, brand string) models.SComputeResourceKeys {
 	keys := models.SComputeResourceKeys{}
 	keys.SBaseProjectQuotaKeys = quotas.OwnerIdProjectQuotaKeys(scope, ownerId)
