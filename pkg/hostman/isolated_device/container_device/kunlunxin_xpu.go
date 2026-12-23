@@ -148,7 +148,7 @@ func runXpuSmi(args ...string) (string, error) {
 	return runXpuSmiAt(smiPath, args...)
 }
 
-func lookupKunlunxinPCIDevice(busId, modelName string) *isolated_device.PCIDevice {
+func lookupKunlunxinPCIDevice(busId, modelName string, memSizeMB int) *isolated_device.PCIDevice {
 	cands := kunlunxinXpuPCIAddrCandidates(busId)
 	for _, addr := range cands {
 		pciOutput, err := isolated_device.GetPCIStrByAddr(addr)
@@ -156,7 +156,7 @@ func lookupKunlunxinPCIDevice(busId, modelName string) *isolated_device.PCIDevic
 			log.Warningf("kunlunxin xpu GetPCIStrByAddr %s: %v", addr, err)
 			continue
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0])
+		dev := isolated_device.NewPCIDevice2(pciOutput[0], memSizeMB, 1)
 		if modelName != "" {
 			dev.ModelName = modelName
 		}
@@ -214,7 +214,7 @@ func getKunlunxinXPUs(manager isolated_device.IContainerDeviceManager) ([]isolat
 
 	devs := make([]isolated_device.IDevice, 0, len(parsed))
 	for _, gpu := range parsed {
-		pciDev := lookupKunlunxinPCIDevice(gpu.BusId, gpu.Name)
+		pciDev := lookupKunlunxinPCIDevice(gpu.BusId, gpu.Name, gpu.MemorySizeMB)
 		indexStr := strconv.Itoa(gpu.Index)
 		node := kunlunxinXpuDevNode(gpu.Index)
 		if !hygonPathExists(node) {
