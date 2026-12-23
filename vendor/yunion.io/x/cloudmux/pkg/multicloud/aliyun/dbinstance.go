@@ -144,7 +144,7 @@ func (rds *SDBInstance) GetStatus() string {
 		return api.DBINSTANCE_CHANGE_CONFIG
 	case "Running":
 		return api.DBINSTANCE_RUNNING
-	case "Deleting":
+	case "Deleting", "DELETING":
 		return api.DBINSTANCE_DELETING
 	case "Rebooting":
 		return api.DBINSTANCE_REBOOTING
@@ -156,6 +156,13 @@ func (rds *SDBInstance) GetStatus() string {
 		return api.DBINSTANCE_IMPORTING
 	case "INS_CLONING":
 		return api.DBINSTANCE_CLONING
+	// 阿里云SelectDB(selectdb/2023-05-22)实例状态
+	case "CREATING", "ORDER_PREPARING":
+		return api.DBINSTANCE_DEPLOYING
+	case "ACTIVATION", "ACTIVE":
+		return api.DBINSTANCE_RUNNING
+	case "RESOURCE_CHANGING", "READONLY_RESOURCE_CHANGING":
+		return api.DBINSTANCE_CHANGE_CONFIG
 	default:
 		log.Errorf("Unknown dbinstance status %s", rds.DBInstanceStatus)
 		return api.DBINSTANCE_UNKNOWN
@@ -246,7 +253,27 @@ func (rds *SDBInstance) GetDiskSizeUsedMB() int {
 
 func (rds *SDBInstance) GetPort() int {
 	if rds.Port == 0 {
-		rds.Refresh()
+		if isSelectDBInstanceId(rds.DBInstanceId) {
+			// SelectDB 详情无 Port 字段,需从 DescribeDBInstanceNetInfo 的 MySQLPort 取值
+			if err := rds.fetchNetInfo(); err == nil {
+				for _, net := range rds.netInfo {
+					if net.IPType == "Private" && net.Port > 0 {
+						rds.Port = net.Port
+						break
+					}
+				}
+				if rds.Port == 0 {
+					for _, net := range rds.netInfo {
+						if net.Port > 0 {
+							rds.Port = net.Port
+							break
+						}
+					}
+				}
+			}
+		} else {
+			rds.Refresh()
+		}
 	}
 	return rds.Port
 }
@@ -373,12 +400,23 @@ func (rds *SDBInstance) GetConnectionStr() string {
 		return ""
 	}
 
+	fallback := ""
 	for _, net := range rds.netInfo {
-		if net.IPType == "Public" {
+		if net.IPType != "Public" {
+			continue
+		}
+		// 优先带端口的公网(SelectDB MySQL 公网); 跳过无端口的 webui PUBLIC
+		if net.Port > 0 {
 			return net.ConnectionString
 		}
+		if len(fallback) == 0 {
+			fallback = net.ConnectionString
+		}
 	}
-	return ""
+	if isSelectDBInstanceId(rds.DBInstanceId) {
+		return ""
+	}
+	return fallback
 }
 
 func (region *SRegion) GetDBInstances(ids []string, offset int, limit int) ([]SDBInstance, int, error) {
@@ -424,6 +462,14 @@ func (region *SRegion) GetIDBInstances() ([]cloudprovider.ICloudDBInstance, erro
 			break
 		}
 	}
+	// 阿里云SelectDB为独立OpenAPI产品(selectdb/2023-05-22),复用DBInstance资源模型合并返回;
+	// 查询失败(如未开通服务/权限不足)仅记录日志,不阻断RDS实例同步
+	selectDBs, err := region.GetSelectDBInstances(nil)
+	if err != nil {
+		log.Errorf("GetSelectDBInstances error: %v", err)
+	} else {
+		instances = append(instances, selectDBs...)
+	}
 	idbinstances := []cloudprovider.ICloudDBInstance{}
 	for i := 0; i < len(instances); i++ {
 		instances[i].region = region
@@ -435,6 +481,10 @@ func (region *SRegion) GetIDBInstances() ([]cloudprovider.ICloudDBInstance, erro
 func (region *SRegion) GetDBInstanceDetail(instanceId string) (*SDBInstance, error) {
 	if len(instanceId) == 0 {
 		return nil, cloudprovider.ErrNotFound
+	}
+	// SelectDB实例走独立的SelectDB OpenAPI(selectdb/2023-05-22)
+	if isSelectDBInstanceId(instanceId) {
+		return region.GetSelectDBInstance(instanceId)
 	}
 	params := map[string]string{}
 	params["RegionId"] = region.RegionId
@@ -506,6 +556,10 @@ func (network *SDBInstanceNetwork) GetIP() string {
 }
 
 func (region *SRegion) GetDBInstanceNetInfo(instanceId string) ([]SDBInstanceNetwork, error) {
+	// SelectDB实例走独立的SelectDB OpenAPI(selectdb/2023-05-22)
+	if isSelectDBInstanceId(instanceId) {
+		return region.GetSelectDBInstanceNetInfo(instanceId)
+	}
 	params := map[string]string{}
 	params["RegionId"] = region.RegionId
 	params["DBInstanceId"] = instanceId
@@ -522,6 +576,10 @@ func (region *SRegion) GetDBInstanceNetInfo(instanceId string) ([]SDBInstanceNet
 }
 
 func (rds *SDBInstance) GetIDBInstanceParameters() ([]cloudprovider.ICloudDBInstanceParameter, error) {
+	// SelectDB 无 RDS 参数组接口,同步时直接返回空避免误打 RDS API
+	if isSelectDBInstanceId(rds.DBInstanceId) {
+		return []cloudprovider.ICloudDBInstanceParameter{}, nil
+	}
 	parameters, err := rds.region.GetDBInstanceParameters(rds.DBInstanceId)
 	if err != nil {
 		return nil, err
@@ -534,10 +592,17 @@ func (rds *SDBInstance) GetIDBInstanceParameters() ([]cloudprovider.ICloudDBInst
 }
 
 func (self *SDBInstance) GetSecurityGroupIds() ([]string, error) {
+	// SelectDB 使用白名单而非 RDS 安全组
+	if isSelectDBInstanceId(self.DBInstanceId) {
+		return []string{}, nil
+	}
 	return self.region.GetRdsSecgroupIds(self.DBInstanceId)
 }
 
 func (self *SDBInstance) SetSecurityGroups(ids []string) error {
+	if isSelectDBInstanceId(self.DBInstanceId) {
+		return errors.Wrap(cloudprovider.ErrNotSupported, "SelectDB security groups")
+	}
 	return self.region.SetRdsSecgroups(self.DBInstanceId, ids)
 }
 
@@ -578,10 +643,16 @@ func (self *SRegion) GetRdsSecgroupIds(rdsId string) ([]string, error) {
 }
 
 func (rds *SDBInstance) Reboot() error {
+	if isSelectDBInstanceId(rds.DBInstanceId) {
+		return errors.Wrap(cloudprovider.ErrNotSupported, "SelectDB reboot")
+	}
 	return rds.region.RebootDBInstance(rds.DBInstanceId)
 }
 
 func (rds *SDBInstance) Delete() error {
+	if isSelectDBInstanceId(rds.DBInstanceId) {
+		return rds.region.DeleteSelectDBInstance(rds.DBInstanceId)
+	}
 	return rds.region.DeleteDBInstance(rds.DBInstanceId)
 }
 
@@ -594,6 +665,9 @@ func (region *SRegion) RebootDBInstance(instanceId string) error {
 }
 
 func (rds *SDBInstance) GetIDBInstanceDatabases() ([]cloudprovider.ICloudDBInstanceDatabase, error) {
+	if isSelectDBInstanceId(rds.DBInstanceId) {
+		return []cloudprovider.ICloudDBInstanceDatabase{}, nil
+	}
 	databases := []SDBInstanceDatabase{}
 	for {
 		parts, total, err := rds.region.GetDBInstanceDatabases(rds.DBInstanceId, "", len(databases), 500)
@@ -615,6 +689,9 @@ func (rds *SDBInstance) GetIDBInstanceDatabases() ([]cloudprovider.ICloudDBInsta
 }
 
 func (rds *SDBInstance) GetIDBInstanceAccounts() ([]cloudprovider.ICloudDBInstanceAccount, error) {
+	if isSelectDBInstanceId(rds.DBInstanceId) {
+		return []cloudprovider.ICloudDBInstanceAccount{}, nil
+	}
 	accounts := []SDBInstanceAccount{}
 	for {
 		parts, total, err := rds.region.GetDBInstanceAccounts(rds.DBInstanceId, len(accounts), 50)
@@ -636,6 +713,9 @@ func (rds *SDBInstance) GetIDBInstanceAccounts() ([]cloudprovider.ICloudDBInstan
 }
 
 func (rds *SDBInstance) ChangeConfig(cxt context.Context, desc *cloudprovider.SManagedDBInstanceChangeConfig) error {
+	if isSelectDBInstanceId(rds.DBInstanceId) {
+		return errors.Wrap(cloudprovider.ErrNotSupported, "SelectDB change config")
+	}
 	return rds.region.ChangeDBInstanceConfig(rds.DBInstanceId, string(rds.PayType), desc)
 }
 
