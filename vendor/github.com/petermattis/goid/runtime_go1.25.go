@@ -1,5 +1,5 @@
-//go:build gc && go1.25
-// +build gc,go1.25
+//go:build gc && go1.25 && !go1.28
+// +build gc,go1.25,!go1.28
 
 package goid
 
