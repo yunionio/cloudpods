@@ -289,13 +289,18 @@ func getHygonDCUs(manager isolated_device.IContainerDeviceManager, sharingMode s
 			log.Warningf("==== getHygonDCUs: no pci addr for render path %s (HCU idx=%d)", renderPath, idx)
 		}
 
+		memSize := memMap[idx]
+		if memSize == 0 {
+			memSize = memMap[i]
+		}
+
 		var pciDev *isolated_device.PCIDevice
 		if pciAddr != "" {
 			pciOutput, err := isolated_device.GetPCIStrByAddr(pciAddr)
 			if err != nil {
 				return nil, errors.Wrapf(err, "GetPCIStrByAddr %s", pciAddr)
 			}
-			pciDev = isolated_device.NewPCIDevice2(pciOutput[0])
+			pciDev = isolated_device.NewPCIDevice2(pciOutput[0], memSize, 1)
 		} else {
 			pciDev = &isolated_device.PCIDevice{
 				VendorId: computeapi.HYGON_VENDOR_ID,
@@ -303,10 +308,6 @@ func getHygonDCUs(manager isolated_device.IContainerDeviceManager, sharingMode s
 			}
 		}
 
-		memSize := memMap[idx]
-		if memSize == 0 {
-			memSize = memMap[i]
-		}
 		gpuInfo := hygonGPUInfoFromPCIDevice(pciDev, memSize)
 		modelName := resolveHygonModelName(cardSeriesMap[idx], pciDev, gpuInfo)
 
@@ -427,7 +428,7 @@ func getHygonRenderPathMap() (map[string]string, error) {
 		if err != nil {
 			continue
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0])
+		dev := isolated_device.NewPCIDevice2(pciOutput[0], 0, 1)
 		pciAddr = dev.Addr
 
 		fp := path.Join(byPathDir, entryName)
