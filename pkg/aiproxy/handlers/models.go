@@ -40,7 +40,7 @@ func modelsHandler(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 	items, err := models.ListModelsForVirtualKey(ctx, userCred, vk)
 	if err != nil {
 		dbg.Error("list models: %v", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 	if items == nil {
@@ -85,7 +85,7 @@ func modelRetrieveHandler(ctx context.Context, w http.ResponseWriter, r *http.Re
 	items, err := models.ListModelsForVirtualKey(ctx, userCred, vk)
 	if err != nil {
 		dbg.Error("list models: %v", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 	for _, item := range items {

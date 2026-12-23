@@ -1,8 +1,10 @@
 package models
 
 import (
+	"reflect"
 	"testing"
 
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 )
 
@@ -15,9 +17,10 @@ func TestCatalogSeedModelsForPublicProviders(t *testing.T) {
 		api.ProviderKeyMoonshot,
 		api.ProviderKeyXiaomi,
 		api.ProviderKeyZhipu,
+		api.ProviderKeyOpencodeGo,
 	}
 	for _, pk := range publicKeys {
-		if !api.HasDefaultPublicBaseURL(pk) {
+		if spec.Get(pk).DefaultBaseURL() == "" {
 			t.Fatalf("%q should have default public base URL", pk)
 		}
 		entries := catalogSeedModelsForProvider(pk)
@@ -30,7 +33,7 @@ func TestCatalogSeedModelsForPublicProviders(t *testing.T) {
 func TestCatalogSeedModelsSkippedForSelfHostedProviders(t *testing.T) {
 	selfHosted := []string{api.ProviderKeyOllama, api.ProviderKeyVLLM, api.ProviderKeySGLang}
 	for _, pk := range selfHosted {
-		if api.HasDefaultPublicBaseURL(pk) {
+		if spec.Get(pk).DefaultBaseURL() != "" {
 			t.Fatalf("%q should not be treated as public SaaS provider", pk)
 		}
 	}
@@ -43,6 +46,7 @@ func TestCatalogContextWindow(t *testing.T) {
 	}{
 		{modelKey: "deepseek-v4-pro", want: 1_000_000},
 		{modelKey: "deepseek-v4-flash", want: 1_000_000},
+		{modelKey: "deepseek-flash", want: 1_000_000},
 		{modelKey: "deepseek-chat", want: 1_000_000},
 		{modelKey: "glm-5.2", want: 1_000_000},
 		{modelKey: "glm-5.3", want: 1_000_000},
@@ -71,6 +75,66 @@ func TestCatalogContextWindow(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("CatalogContextWindow(%q) = %d, want %d", tc.modelKey, got, tc.want)
 		}
+	}
+}
+
+func TestCatalogSeedInputModalities(t *testing.T) {
+	cases := []struct {
+		modelKey string
+		want     []string
+	}{
+		{"deepseek-flash", []string{"text", "image"}},
+		{"deepseek-v4-flash", []string{"text", "image"}},
+		{"deepseek/deepseek-flash", []string{"text", "image"}},
+		{"deepseek-v4-pro", nil},
+		{"deepseek-chat", nil},
+		{"unknown-model", nil},
+	}
+	for _, tc := range cases {
+		got := CatalogSeedInputModalities(tc.modelKey)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("CatalogSeedInputModalities(%q) = %v, want %v", tc.modelKey, got, tc.want)
+		}
+	}
+}
+
+func TestWithCatalogInputModalities(t *testing.T) {
+	cfg, changed := withCatalogInputModalities("deepseek-flash", nil)
+	if !changed || cfg == nil {
+		t.Fatal("expected nil config to receive catalog modalities")
+	}
+	if cfg.Version != api.AiModelConfigVersion {
+		t.Fatalf("version = %d", cfg.Version)
+	}
+	if !reflect.DeepEqual(cfg.InputModalities, []string{"text", "image"}) {
+		t.Fatalf("modalities = %v", cfg.InputModalities)
+	}
+
+	textOnly := &api.SAiModelConfig{Category: api.ModelCategoryLLM, InputModalities: []string{"text"}}
+	cfg, changed = withCatalogInputModalities("deepseek-v4-flash", textOnly)
+	if !changed || !reflect.DeepEqual(cfg.InputModalities, []string{"text", "image"}) {
+		t.Fatalf("default text-only config = %+v changed=%v", cfg, changed)
+	}
+	if !reflect.DeepEqual(textOnly.InputModalities, []string{"text"}) {
+		t.Fatalf("input config mutated: %v", textOnly.InputModalities)
+	}
+
+	explicit := &api.SAiModelConfig{Category: api.ModelCategoryLLM, InputModalities: []string{"text", "file"}}
+	cfg, changed = withCatalogInputModalities("deepseek-flash", explicit)
+	if changed || cfg != explicit {
+		t.Fatalf("explicit modalities should be preserved: %+v changed=%v", cfg, changed)
+	}
+
+	embedding := &api.SAiModelConfig{Category: api.ModelCategoryEmbedding}
+	cfg, changed = withCatalogInputModalities("deepseek-flash", embedding)
+	if changed || cfg != embedding {
+		t.Fatalf("non-llm category should not receive image: %+v changed=%v", cfg, changed)
+	}
+
+	pro := &api.SAiModelConfig{Category: api.ModelCategoryLLM}
+	cfg, changed = withCatalogInputModalities("deepseek-v4-pro", pro)
+	if changed || cfg != pro {
+		t.Fatalf("text-only model should not change: %+v changed=%v", cfg, changed)
 	}
 }
 

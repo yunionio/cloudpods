@@ -26,6 +26,7 @@ import (
 	"yunion.io/x/onecloud/pkg/aiproxy/providers"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/openai"
 	"yunion.io/x/onecloud/pkg/aiproxy/upstream"
+	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 )
@@ -79,7 +80,7 @@ func embeddingsHandler(ctx context.Context, w http.ResponseWriter, r *http.Reque
 
 	vk := extractVirtualKey(r)
 	userCred := auth.AdminCredential()
-	up, err := models.ResolveChatUpstream(ctx, userCred, vk, dict, extractRoutingId(r))
+	up, err := models.ResolveChatUpstreamForProtocol(ctx, userCred, vk, dict, extractRoutingId(r), api.ProviderAPIModeOpenAI)
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
 		fillAPILogFromUpstream(rec, up)
@@ -89,6 +90,7 @@ func embeddingsHandler(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 	dbg.RoutingResolved(dict, up)
 	fillAPILogFromUpstream(rec, up)
+	markAPILogForwardMode(rec, true, "")
 
 	if err := up.AllowsKind(models.UpstreamKindEmbeddings); err != nil {
 		dbg.Error("capability check: %v", err)
@@ -97,10 +99,10 @@ func embeddingsHandler(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := models.TakeVirtualKeyRequestsPerMinute(up.VirtualKeyId, up.RequestsPerMinute); err != nil {
+	if err := models.AdmitVirtualKeyRequest(ctx, up.VirtualKeyId, time.Now().UTC()); err != nil {
 		dbg.Error("rate limit: %v", err)
-		failAPILogRecord(rec, http.StatusInternalServerError, "rate_limit", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		failAPILogRecord(rec, aiProxyErrorStatus(err), aiProxyErrorCode(err), err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 
@@ -114,6 +116,8 @@ func embeddingsHandler(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 
 	resp, uerr := upstreamWithKeyFailover(ctx, up, embeddingsUpstreamTimeout, buildUpstream)
+	fillAPILogFromUpstream(rec, up)
+	embProv = providers.GetEmbeddings(up.ProviderKey)
 	if uerr != nil {
 		dbg.Error("upstream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 		recordUpstreamError(rec, uerr)
@@ -134,12 +138,7 @@ func embeddingsHandler(ctx context.Context, w http.ResponseWriter, r *http.Reque
 
 func buildEmbeddingsUpstream(up *models.ChatUpstream, dict *jsonutils.JSONDict) (*upstream.Request, error) {
 	embProv := providers.GetEmbeddings(up.ProviderKey)
-	httpReq, err := embProv.BuildEmbeddingsRequest(&providers.ChatContext{
-		ProviderKey:   up.ProviderKey,
-		BaseURL:       up.BaseURL,
-		APIKey:        up.APIKey,
-		UpstreamModel: up.UpstreamModel,
-	}, dict)
+	httpReq, err := embProv.BuildEmbeddingsRequest(up.ProviderContext(), dict)
 	if err != nil {
 		return nil, err
 	}

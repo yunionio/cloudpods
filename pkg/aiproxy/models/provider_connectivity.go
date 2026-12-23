@@ -25,6 +25,7 @@ import (
 
 	"yunion.io/x/onecloud/pkg/aiproxy/ft"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 	"yunion.io/x/onecloud/pkg/aiproxy/upstream"
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
@@ -32,26 +33,9 @@ import (
 )
 
 const (
-	providerCreateConnectivityTimeout = 15 * time.Second
-	providerTestConnectivityTimeout   = 60 * time.Second
+	providerDefaultConnectivityTimeout = 15 * time.Second
+	providerTestConnectivityTimeout    = 60 * time.Second
 )
-
-func normalizeProviderModelKeys(modelKeys []string) ([]string, error) {
-	seen := make(map[string]struct{}, len(modelKeys))
-	out := make([]string, 0, len(modelKeys))
-	for _, key := range modelKeys {
-		mk, err := validateAiModelKey(key)
-		if err != nil {
-			return nil, err
-		}
-		if _, ok := seen[mk]; ok {
-			continue
-		}
-		seen[mk] = struct{}{}
-		out = append(out, mk)
-	}
-	return out, nil
-}
 
 func catalogModelKeysForConnectivity(providerKey string) []string {
 	entries := catalogSeedModelsForProvider(providerKey)
@@ -76,6 +60,37 @@ func probeModelForConnectivity(providerKey string) string {
 	return placeholderCatalogModelKey
 }
 
+func filterProviderModelEntries(providerKey string, entries []upstream.ModelListEntry) []upstream.ModelListEntry {
+	providerSpec := spec.Get(providerKey)
+	out := make([]upstream.ModelListEntry, 0, len(entries))
+	for _, entry := range entries {
+		if !providerSpec.AcceptModelEntry(entry.ID, entry.Type) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func providerModelCategoryFromType(rawType string) string {
+	switch strings.ToLower(strings.TrimSpace(rawType)) {
+	case "chat":
+		return api.ModelCategoryLLM
+	case "embedding":
+		return api.ModelCategoryEmbedding
+	case "rerank", "reranker":
+		return api.ModelCategoryReranker
+	case "image":
+		return api.ModelCategoryImage
+	case "transcription", "speech_to_text", "speech-to-text":
+		return api.ModelCategorySpeechToText
+	case "speech", "text_to_speech", "text-to-speech":
+		return api.ModelCategoryTextToSpeech
+	default:
+		return ""
+	}
+}
+
 func shouldFallbackToChatFromListModels(uerr *upstream.Error) bool {
 	if uerr == nil {
 		return true
@@ -92,11 +107,15 @@ func probeChatConnectivity(ctx context.Context, providerKey, secret string, cfg 
 	if cfg == nil {
 		cfg = &api.SAiProviderConfig{}
 	}
-	effectiveURL := cfg.EffectiveBaseURL(providerKey)
+	effectiveURL := spec.Get(providerKey).EffectiveBaseURL(cfg)
 	if effectiveURL == "" {
 		return errors.Wrap(httperrors.ErrInputParameter, "config.base_url is required (no default for this provider_key)")
 	}
-	apiMode := cfg.ResolvedAPIMode()
+	apiMode := spec.Get(providerKey).ResolveUpstreamMode(cfg)
+	return probeChatConnectivityWith(ctx, providerKey, secret, effectiveURL, apiMode)
+}
+
+func probeChatConnectivityWith(ctx context.Context, providerKey, secret, baseURL, apiMode string) error {
 	probeModel := probeModelForConnectivity(providerKey)
 
 	userMsg := jsonutils.NewDict()
@@ -107,10 +126,12 @@ func probeChatConnectivity(ctx context.Context, providerKey, secret string, cfg 
 	body.Set("max_tokens", jsonutils.NewInt(1))
 	body.Set("messages", jsonutils.NewArray(userMsg))
 
+	chatCtx := providers.ChatContextFromUpstream(providerKey, baseURL, secret, probeModel, apiMode)
+	if spec.Get(providerKey).NeedsSessionID() {
+		chatCtx.SessionID = "aiproxy-connectivity-probe"
+	}
 	prov := providers.ChatProviderForUpstream(providerKey, apiMode)
-	httpReq, err := prov.BuildUpstreamRequest(providers.ChatContextFromUpstream(
-		providerKey, effectiveURL, secret, probeModel, apiMode,
-	), body, false)
+	httpReq, err := prov.BuildUpstreamRequest(chatCtx, body, false)
 	if err != nil {
 		return httperrors.NewInputParameterError("failed to build chat probe request: %s", err.Error())
 	}
@@ -119,6 +140,110 @@ func probeChatConnectivity(ctx context.Context, providerKey, secret string, cfg 
 		return connectivityErrorFromUpstream(uerr)
 	}
 	return nil
+}
+
+func probeGeminiConnectivity(ctx context.Context, providerKey, secret, baseURL string) error {
+	probeModel := probeModelForConnectivity(providerKey)
+	url := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/models/" + probeModel + ":generateContent"
+	body := jsonutils.NewDict()
+	part := jsonutils.NewDict()
+	part.Set("text", jsonutils.NewString("ping"))
+	content := jsonutils.NewDict()
+	content.Set("parts", jsonutils.NewArray(part))
+	body.Set("contents", jsonutils.NewArray(content))
+	_, uerr := upstream.HTTPDo(ctx, http.MethodPost, &upstream.Request{
+		URL:     url,
+		APIKey:  secret,
+		Headers: map[string]string{"x-goog-api-key": secret},
+		Body:    []byte(body.String()),
+	})
+	if uerr != nil {
+		return connectivityErrorFromUpstream(uerr)
+	}
+	return nil
+}
+
+func customCatalogModels(providerKey string) []api.AiProviderUpstreamModel {
+	entries := catalogSeedModelsForProvider(providerKey)
+	if len(entries) == 0 {
+		return providerUpstreamModels(catalogModelKeysForConnectivity(providerKey))
+	}
+	models := make([]api.AiProviderUpstreamModel, 0, len(entries))
+	for _, entry := range entries {
+		models = append(models, enrichProviderUpstreamModel(api.AiProviderUpstreamModel{
+			ModelKey:        entry.ModelKey,
+			Description:     entry.Description,
+			ContextWindow:   entry.ContextWindow,
+			InputModalities: entry.InputModalities,
+		}))
+	}
+	return models
+}
+
+func probeCustomProtocolConnectivity(ctx context.Context, providerKey, secret, protocol, baseURL string) ([]api.AiProviderUpstreamModel, bool, error) {
+	switch protocol {
+	case api.ProviderAPIModeOpenAI:
+		resp, uerr := upstream.ListModels(ctx, baseURL, secret)
+		if uerr == nil {
+			if entries, err := upstream.ParseModelsListEntries(resp.Body); err == nil && len(entries) > 0 {
+				return providerUpstreamModelsFromEntries(entries), false, nil
+			}
+		} else if !shouldFallbackToChatFromListModels(uerr) {
+			return nil, false, connectivityErrorFromUpstream(uerr)
+		}
+		if err := probeChatConnectivityWith(ctx, providerKey, secret, baseURL, api.ProviderAPIModeOpenAI); err != nil {
+			return nil, false, err
+		}
+		return customCatalogModels(providerKey), true, nil
+	case api.ProviderAPIModeAnthropic:
+		if err := probeChatConnectivityWith(ctx, providerKey, secret, baseURL, api.ProviderAPIModeAnthropic); err != nil {
+			return nil, false, err
+		}
+		return customCatalogModels(providerKey), true, nil
+	case api.ProviderAPIModeGemini:
+		resp, uerr := upstream.ListModelsWithHeaders(ctx, baseURL, secret, map[string]string{"x-goog-api-key": secret})
+		if uerr == nil {
+			if entries, err := upstream.ParseModelsListEntries(resp.Body); err == nil && len(entries) > 0 {
+				return providerUpstreamModelsFromEntries(entries), false, nil
+			}
+		} else if !shouldFallbackToChatFromListModels(uerr) {
+			return nil, false, connectivityErrorFromUpstream(uerr)
+		}
+		if err := probeGeminiConnectivity(ctx, providerKey, secret, baseURL); err != nil {
+			return nil, false, err
+		}
+		return customCatalogModels(providerKey), true, nil
+	default:
+		return nil, false, errors.Wrapf(httperrors.ErrInputParameter, "unsupported custom protocol %q", protocol)
+	}
+}
+
+func listCustomProviderModels(ctx context.Context, providerKey, secret string, cfg *api.SAiProviderConfig, timeout time.Duration) ([]api.AiProviderUpstreamModel, bool, error) {
+	urls := cfg.CustomProtocolBaseURLs()
+	if len(urls) == 0 {
+		return nil, false, errors.Wrap(httperrors.ErrInputParameter, "config.base_url or protocol base urls are required for provider_key custom")
+	}
+	if timeout <= 0 {
+		timeout = providerDefaultConnectivityTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for _, protocol := range []string{api.ProviderAPIModeOpenAI, api.ProviderAPIModeAnthropic, api.ProviderAPIModeGemini} {
+		baseURL := strings.TrimSpace(urls[protocol])
+		if baseURL == "" {
+			continue
+		}
+		models, fromCatalog, err := probeCustomProtocolConnectivity(ctx, providerKey, secret, protocol, baseURL)
+		if err != nil {
+			return nil, false, errors.Wrapf(err, "%s connectivity", protocol)
+		}
+		if len(models) == 0 {
+			models = customCatalogModels(providerKey)
+			fromCatalog = true
+		}
+		return models, fromCatalog, nil
+	}
+	return customCatalogModels(providerKey), true, nil
 }
 
 func listProviderModels(ctx context.Context, providerKey, secret string, cfg *api.SAiProviderConfig, timeout time.Duration) ([]api.AiProviderUpstreamModel, bool, error) {
@@ -137,21 +262,27 @@ func listProviderModels(ctx context.Context, providerKey, secret string, cfg *ap
 	if cfg == nil {
 		cfg = &api.SAiProviderConfig{}
 	}
-	effectiveURL := cfg.EffectiveBaseURL(pk)
+	if spec.Get(pk).IsCustom() {
+		return listCustomProviderModels(ctx, pk, secret, cfg, timeout)
+	}
+	effectiveURL := spec.Get(pk).EffectiveBaseURL(cfg)
 	if effectiveURL == "" {
 		return nil, false, errors.Wrap(httperrors.ErrInputParameter, "config.base_url is required (no default for this provider_key)")
 	}
 	if timeout <= 0 {
-		timeout = providerCreateConnectivityTimeout
+		timeout = providerDefaultConnectivityTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	resp, uerr := upstream.ListModels(ctx, effectiveURL, secret)
+	resp, uerr := upstream.ListModels(ctx, spec.Get(pk).ModelsListBaseURL(cfg), secret)
 	if uerr == nil {
 		entries, err := upstream.ParseModelsListEntries(resp.Body)
 		if err == nil && len(entries) > 0 {
-			return providerUpstreamModelsFromEntries(entries), false, nil
+			entries = filterProviderModelEntries(pk, entries)
+			if len(entries) > 0 {
+				return providerUpstreamModelsFromEntries(entries), false, nil
+			}
 		}
 	} else if !shouldFallbackToChatFromListModels(uerr) {
 		return nil, false, connectivityErrorFromUpstream(uerr)
@@ -160,12 +291,7 @@ func listProviderModels(ctx context.Context, providerKey, secret string, cfg *ap
 	if err := probeChatConnectivity(ctx, pk, secret, cfg); err != nil {
 		return nil, false, err
 	}
-	return providerUpstreamModels(catalogModelKeysForConnectivity(pk)), true, nil
-}
-
-func probeProviderConnectivity(ctx context.Context, providerKey, secret string, cfg *api.SAiProviderConfig) error {
-	_, _, err := listProviderModels(ctx, providerKey, secret, cfg, providerCreateConnectivityTimeout)
-	return err
+	return customCatalogModels(pk), true, nil
 }
 
 func connectivityErrorFromUpstream(uerr *upstream.Error) error {
@@ -186,6 +312,66 @@ func connectivityErrorFromUpstream(uerr *upstream.Error) error {
 	}
 }
 
+func inferUpstreamModelCategory(modelKey, description string) string {
+	text := strings.ToLower(strings.TrimSpace(modelKey + " " + description))
+	switch {
+	case strings.Contains(text, "embed"):
+		return api.ModelCategoryEmbedding
+	case strings.Contains(text, "rerank"):
+		return api.ModelCategoryReranker
+	case strings.Contains(text, "whisper"), strings.Contains(text, "transcribe"),
+		strings.Contains(text, "speech-to-text"), strings.Contains(text, "speech_to_text"),
+		strings.Contains(text, "automatic-speech-recognition"):
+		return api.ModelCategorySpeechToText
+	case strings.Contains(text, "text-to-speech"), strings.Contains(text, "text_to_speech"),
+		strings.Contains(text, "elevenlabs"), strings.Contains(text, "tts"):
+		return api.ModelCategoryTextToSpeech
+	case strings.Contains(text, "dall-e"), strings.Contains(text, "imagen"),
+		strings.Contains(text, "stable-diffusion"), strings.Contains(text, "flux"),
+		strings.Contains(text, "text-to-image"), strings.Contains(text, "image-generation"):
+		return api.ModelCategoryImage
+	default:
+		return api.ModelCategoryLLM
+	}
+}
+
+func inferUpstreamModelModalities(category, modelKey, description string) []string {
+	switch category {
+	case api.ModelCategoryEmbedding, api.ModelCategoryReranker:
+		return []string{"text"}
+	}
+	text := strings.ToLower(strings.TrimSpace(modelKey + " " + description))
+	if strings.Contains(text, "vision") || strings.Contains(text, "multimodal") ||
+		strings.Contains(text, "omni") || strings.Contains(text, "-vl") ||
+		strings.Contains(text, "pixtral") || strings.Contains(text, "gemini") {
+		return []string{"text", "image"}
+	}
+	return []string{"text"}
+}
+
+func enrichProviderUpstreamModel(m api.AiProviderUpstreamModel) api.AiProviderUpstreamModel {
+	m.ModelKey = strings.TrimSpace(m.ModelKey)
+	if m.Description == "" {
+		m.Description = CatalogSeedDescription(m.ModelKey)
+	}
+	if m.ContextWindow <= 0 {
+		m.ContextWindow = CatalogContextWindow(m.ModelKey)
+	}
+	if strings.TrimSpace(m.Category) == "" {
+		m.Category = inferUpstreamModelCategory(m.ModelKey, m.Description)
+	}
+	if len(m.InputModalities) == 0 {
+		if m.Category == api.ModelCategoryLLM {
+			if mods := CatalogSeedInputModalities(m.ModelKey); len(mods) > 0 {
+				m.InputModalities = mods
+				return m
+			}
+		}
+		m.InputModalities = inferUpstreamModelModalities(m.Category, m.ModelKey, m.Description)
+	}
+	return m
+}
+
 func providerUpstreamModels(modelKeys []string) []api.AiProviderUpstreamModel {
 	out := make([]api.AiProviderUpstreamModel, 0, len(modelKeys))
 	for _, mk := range modelKeys {
@@ -193,10 +379,11 @@ func providerUpstreamModels(modelKeys []string) []api.AiProviderUpstreamModel {
 		if mk == "" {
 			continue
 		}
-		out = append(out, api.AiProviderUpstreamModel{
+		out = append(out, enrichProviderUpstreamModel(api.AiProviderUpstreamModel{
 			ModelKey:      mk,
+			Description:   CatalogSeedDescription(mk),
 			ContextWindow: CatalogContextWindow(mk),
-		})
+		}))
 	}
 	return out
 }
@@ -212,10 +399,14 @@ func providerUpstreamModelsFromEntries(entries []upstream.ModelListEntry) []api.
 		if cw <= 0 {
 			cw = CatalogContextWindow(mk)
 		}
-		out = append(out, api.AiProviderUpstreamModel{
-			ModelKey:      mk,
-			ContextWindow: cw,
-		})
+		modalities := e.InputModalities
+		out = append(out, enrichProviderUpstreamModel(api.AiProviderUpstreamModel{
+			ModelKey:        mk,
+			Description:     strings.TrimSpace(e.Description),
+			Category:        providerModelCategoryFromType(e.Type),
+			ContextWindow:   cw,
+			InputModalities: modalities,
+		}))
 	}
 	return out
 }
@@ -253,7 +444,7 @@ func resolveProviderSecretForConnectivity(prov *SAiProvider) (string, error) {
 		if strings.TrimSpace(k.GetSecret()) == "" {
 			continue
 		}
-		if baseAiKeyWeight(k) <= 0 {
+		if k.Weight <= 0 {
 			continue
 		}
 		candidates = append(candidates, k)
@@ -261,7 +452,7 @@ func resolveProviderSecretForConnectivity(prov *SAiProvider) (string, error) {
 	if len(candidates) == 0 {
 		return "", errors.Wrap(httperrors.ErrInvalidStatus, "add an enabled ai_key with secret for this provider")
 	}
-	chosen := pickWeightedAiKey(candidates)
+	chosen := pickAiKeyByPriority(candidates, aiKeyRandIntn)
 	if chosen == nil {
 		return "", errors.Wrap(httperrors.ErrInvalidStatus, "failed to pick ai_key")
 	}

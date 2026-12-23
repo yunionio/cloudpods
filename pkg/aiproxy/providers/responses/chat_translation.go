@@ -56,6 +56,7 @@ func (a chatTranslationAdapter) BuildUpstreamRequest(ctx *providerapi.ChatContex
 		APIKey:        ctx.APIKey,
 		UpstreamModel: ctx.UpstreamModel,
 		APIMode:       a.apiMode,
+		SessionID:     ctx.SessionID,
 	}, chatBody, stream)
 }
 

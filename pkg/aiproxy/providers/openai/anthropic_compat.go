@@ -453,10 +453,7 @@ func ChatCompletionToAnthropic(body []byte) ([]byte, error) {
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-		} `json:"usage"`
+		Usage UsagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("invalid OpenAI response: %w", err)
@@ -496,10 +493,7 @@ func ChatCompletionToAnthropic(body []byte) ([]byte, error) {
 		"model":       resp.Model,
 		"content":     blocks,
 		"stop_reason": stopReason,
-		"usage": map[string]interface{}{
-			"input_tokens":  resp.Usage.PromptTokens,
-			"output_tokens": resp.Usage.CompletionTokens,
-		},
+		"usage":       OpenAIUsageToAnthropic(resp.Usage),
 	}
 	return json.Marshal(out)
 }

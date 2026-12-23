@@ -33,27 +33,29 @@ type ResponsesStreamEvent struct {
 
 // ResponsesStreamConverter converts OpenAI chat.completion.chunk SSE to Responses SSE events.
 type ResponsesStreamConverter struct {
-	requestModel      string
-	toolMap           CodexToolMap
-	created           bool
-	completed         bool
-	seq               int64
-	responseID        string
-	model             string
-	outputIndex       int
-	textItemID        string
-	reasonItemID      string
-	textOutputIndex   int
-	reasonOutputIndex int
-	textStarted       bool
-	reasonStarted     bool
-	textDone          bool
-	reasonDone        bool
-	textBuf           strings.Builder
-	reasonBuf         strings.Builder
-	inputTokens       int
-	outputTokens      int
-	activeTools       map[int]*responsesStreamToolState
+	requestModel        string
+	toolMap             CodexToolMap
+	created             bool
+	completed           bool
+	seq                 int64
+	responseID          string
+	model               string
+	outputIndex         int
+	textItemID          string
+	reasonItemID        string
+	textOutputIndex     int
+	reasonOutputIndex   int
+	textStarted         bool
+	reasonStarted       bool
+	textDone            bool
+	reasonDone          bool
+	textBuf             strings.Builder
+	reasonBuf           strings.Builder
+	inputTokens         int
+	outputTokens        int
+	cacheReadTokens     int
+	cacheCreationTokens int
+	activeTools         map[int]*responsesStreamToolState
 }
 
 type responsesStreamToolState struct {
@@ -101,11 +103,7 @@ func (s *ResponsesStreamConverter) Feed(payload []byte, endOfStream bool) ([]Res
 			} `json:"delta"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
+		Usage *UsagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(payload, &chunk); err != nil {
 		return nil, nil
@@ -130,8 +128,19 @@ func (s *ResponsesStreamConverter) Feed(payload []byte, endOfStream bool) ([]Res
 		out = append(out, created)
 	}
 	if chunk.Usage != nil {
-		s.inputTokens = chunk.Usage.PromptTokens
-		s.outputTokens = chunk.Usage.CompletionTokens
+		promptTotal := chunk.Usage.ChatPromptTokens()
+		if promptTotal > 0 || s.inputTokens == 0 {
+			s.inputTokens = promptTotal
+		}
+		if completion := chunk.Usage.ChatCompletionTokens(); completion > 0 || s.outputTokens == 0 {
+			s.outputTokens = completion
+		}
+		if cached := chunk.Usage.CacheReadTokens(); cached > 0 {
+			s.cacheReadTokens = cached
+		}
+		if creation := chunk.Usage.CacheCreationTokens(); creation > 0 {
+			s.cacheCreationTokens = creation
+		}
 	}
 	if len(chunk.Choices) == 0 {
 		return out, nil
@@ -609,11 +618,7 @@ func (s *ResponsesStreamConverter) emitCompleted() ([]ResponsesStreamEvent, erro
 			"model":       s.model,
 			"output":      output,
 			"output_text": s.textBuf.String(),
-			"usage": map[string]interface{}{
-				"input_tokens":  s.inputTokens,
-				"output_tokens": s.outputTokens,
-				"total_tokens":  s.inputTokens + s.outputTokens,
-			},
+			"usage":       NewResponsesUsage(s.inputTokens, s.outputTokens, 0, s.cacheReadTokens, s.cacheCreationTokens),
 		},
 	}
 	b, err := json.Marshal(data)
@@ -648,11 +653,7 @@ type syntheticChatChunkPayload struct {
 	ID      string                     `json:"id,omitempty"`
 	Model   string                     `json:"model,omitempty"`
 	Choices []syntheticChatChunkChoice `json:"choices,omitempty"`
-	Usage   *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
-	} `json:"usage,omitempty"`
+	Usage   *UsagePayload              `json:"usage,omitempty"`
 }
 
 // NonStreamChatCompletionToStreamPayloads converts a chat.completion JSON body into
@@ -669,11 +670,7 @@ func NonStreamChatCompletionToStreamPayloads(body []byte) ([][]byte, error) {
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
+		Usage *UsagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("invalid chat completion: %w", err)

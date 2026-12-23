@@ -17,10 +17,12 @@ package ft
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/pkg/errors"
 
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 	"yunion.io/x/onecloud/pkg/mcclient"
 	apmodules "yunion.io/x/onecloud/pkg/mcclient/modules/aiproxy"
 )
@@ -44,7 +46,7 @@ func DefaultAdminNames(providerKey string, suffix string) AdminNames {
 }
 
 func DefaultAnthropicAdminNames(providerKey string) AdminNames {
-	if providerKey == "anthropic" {
+	if spec.Get(providerKey).IsAnthropicNative() {
 		return AdminNames{
 			KeyName:     "aiproxy-test-anthropic",
 			VkName:      "aiproxy-test-anthropic-vk",
@@ -136,24 +138,26 @@ func VerifyAiKeyForProvider(session *mcclient.ClientSession, providerKey string)
 
 func ensureVirtualKey(session *mcclient.ClientSession, tracker *ResourceTracker, vkName string) (string, error) {
 	if _, err := apmodules.AiVirtualKeys.Get(session, vkName, nil); err != nil {
-		params := jsonutils.NewDict()
-		params.Set("name", jsonutils.NewString(vkName))
-		if _, err := apmodules.AiVirtualKeys.Create(session, params); err != nil {
-			return "", errors.Wrap(err, "ai-virtual-key-create")
-		}
-		if tracker != nil {
-			tracker.createdVirtualKey = vkName
-		}
-	} else {
-		fmt.Printf("virtual key %s already exists\n", vkName)
+		return createVirtualKeyWithSecret(session, tracker, vkName)
 	}
-	obj, err := apmodules.AiVirtualKeys.Get(session, vkName, nil)
+	// Plaintext is only returned once at create time; an existing key cannot be re-read.
+	fmt.Printf("virtual key %s already exists; creating a fresh test key\n", vkName)
+	return createVirtualKeyWithSecret(session, tracker, fmt.Sprintf("%s-%d", vkName, time.Now().UnixNano()))
+}
+
+func createVirtualKeyWithSecret(session *mcclient.ClientSession, tracker *ResourceTracker, name string) (string, error) {
+	params := jsonutils.NewDict()
+	params.Set("name", jsonutils.NewString(name))
+	obj, err := apmodules.AiVirtualKeys.Create(session, params)
 	if err != nil {
-		return "", err
+		return "", errors.Wrap(err, "ai-virtual-key-create")
+	}
+	if tracker != nil {
+		tracker.createdVirtualKey = name
 	}
 	vk, _ := obj.GetString("virtual_key")
 	if vk == "" {
-		return "", errors.Error("empty virtual_key from ai-virtual-key-show")
+		return "", errors.Error("empty virtual_key from ai-virtual-key-create")
 	}
 	return vk, nil
 }

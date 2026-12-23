@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +30,7 @@ import (
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/pkg/util/httputils"
 
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 	"yunion.io/x/onecloud/pkg/aiproxy/upstream"
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
@@ -43,8 +43,11 @@ type DecisionRouter interface {
 }
 
 // DecisionCandidate is one selectable upstream model with optional cost/capability labels.
+// Name is the unique human-readable label sent to the decision backend; TargetID is
+// the stable route-target identity used to resolve the selection.
 type DecisionCandidate struct {
 	Name           string
+	TargetID       string
 	Priority       int
 	CostTier       string
 	CapabilityTier string
@@ -187,17 +190,12 @@ func decisionCircuitKey(routing *SAiRouting) string {
 	if id := strings.TrimSpace(routing.Id); id != "" {
 		return id
 	}
-	parts := []string{
-		strings.TrimSpace(routing.RouterBackend),
-		strings.TrimSpace(routing.RouterAiProviderId),
-		strings.TrimSpace(routing.RouterAiModelId),
-		strings.TrimSpace(routing.RouterUrl),
+	if strategy := EffectiveRouteStrategy(routing); strategy != nil {
+		if id := strings.TrimSpace(strategy.ModelID); id != "" {
+			return "model:" + id
+		}
 	}
-	key := strings.Join(parts, "|")
-	if strings.Trim(key, "|") == "" {
-		return "default"
-	}
-	return key
+	return "default"
 }
 
 func decisionCircuitCooldown(class string) (time.Duration, bool) {
@@ -499,133 +497,58 @@ func compactDecisionStateJSON(state *compactDecisionState) jsonutils.JSONObject 
 	return jsonutils.Marshal(state)
 }
 
+const (
+	decisionBackendChat      = "chat"
+	decisionBackendSystemOne = "systemone"
+	decisionBackendDecisions = "decisions"
+)
+
+func decisionBackendKind(providerKey string) string {
+	return spec.Get(providerKey).DecisionBackend()
+}
+
 type decisionBoundProvider struct {
-	BaseURL string
-	APIKey  string
-	Model   string
-}
-
-func normalizeAiRoutingRouterBackend(backend, routerUrl, routerAiModelKey string) (string, error) {
-	backend = strings.ToLower(strings.TrimSpace(backend))
-	switch backend {
-	case api.AiRoutingRouterBackendSystemOne, api.AiRoutingRouterBackendDecisions, api.AiRoutingRouterBackendChat, api.AiRoutingRouterBackendHTTP:
-		return backend, nil
-	case "":
-		url := strings.ToLower(strings.TrimSpace(routerUrl))
-		if strings.Contains(url, "/decisions") {
-			return api.AiRoutingRouterBackendDecisions, nil
-		}
-		if strings.TrimSpace(routerUrl) != "" {
-			return api.AiRoutingRouterBackendHTTP, nil
-		}
-		key := strings.ToLower(strings.TrimSpace(routerAiModelKey))
-		if key == "decision-model" || key == "decision-model-preview" || strings.Contains(key, "decision") {
-			return api.AiRoutingRouterBackendSystemOne, nil
-		}
-		return api.AiRoutingRouterBackendChat, nil
-	default:
-		return "", errors.Wrapf(httperrors.ErrInputParameter, "unsupported router_backend %q", backend)
-	}
-}
-
-func newDecisionRouterForRouting(ctx context.Context, userCred mcclient.TokenCredential, routing *SAiRouting) (DecisionRouter, error) {
-	if routing == nil {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "nil ai_routing")
-	}
-	backendHint, _ := normalizeAiRoutingRouterBackend(routing.RouterBackend, routing.RouterUrl, "")
-	allowEmptyKey := backendHint == api.AiRoutingRouterBackendDecisions
-	bound, err := resolveDecisionBoundProvider(ctx, userCred, routing, allowEmptyKey)
-	if err != nil {
-		return nil, err
-	}
-	modelKey := ""
-	if bound != nil {
-		modelKey = bound.Model
-	}
-	backend, err := normalizeAiRoutingRouterBackend(routing.RouterBackend, routing.RouterUrl, modelKey)
-	if err != nil {
-		return nil, err
-	}
-	switch backend {
-	case api.AiRoutingRouterBackendHTTP:
-		return &httpDecisionRouter{
-			routerURL:  routing.RouterUrl,
-			routePath:  routing.RouterRoutePath,
-			timeoutSec: routing.RouterTimeoutSeconds,
-		}, nil
-	case api.AiRoutingRouterBackendSystemOne:
-		if bound == nil {
-			return nil, errors.Wrap(httperrors.ErrInputParameter, "router_ai_provider_id and router_ai_model_id are required for systemone backend")
-		}
-		return &systemOneDecisionRouter{bound: *bound, timeoutSec: routing.RouterTimeoutSeconds}, nil
-	case api.AiRoutingRouterBackendDecisions:
-		endpoint := strings.TrimSpace(routing.RouterUrl)
-		label := "decisions"
-		apiKey := ""
-		if bound != nil {
-			if endpoint == "" {
-				endpoint = decisionsURL(bound.BaseURL)
-			}
-			apiKey = bound.APIKey
-			if strings.TrimSpace(bound.Model) != "" {
-				label = bound.Model
-			}
-		}
-		if endpoint == "" {
-			return nil, errors.Wrap(httperrors.ErrInputParameter, "router_url or router_ai_provider_id+router_ai_model_id are required for decisions backend")
-		}
-		if u, err := url.Parse(endpoint); err != nil || u.Scheme == "" || u.Host == "" {
-			return nil, errors.Wrap(httperrors.ErrInputParameter, "decisions router endpoint must be an absolute URL")
-		}
-		return &decisionsDecisionRouter{
-			endpoint:   endpoint,
-			apiKey:     apiKey,
-			label:      label,
-			timeoutSec: routing.RouterTimeoutSeconds,
-		}, nil
-	case api.AiRoutingRouterBackendChat:
-		if bound == nil {
-			return nil, errors.Wrap(httperrors.ErrInputParameter, "router_ai_provider_id and router_ai_model_id are required for chat backend")
-		}
-		return &chatDecisionRouter{bound: *bound, timeoutSec: routing.RouterTimeoutSeconds}, nil
-	default:
-		return nil, errors.Wrapf(httperrors.ErrInputParameter, "unsupported router_backend %q", backend)
-	}
+	ProviderKey string
+	BaseURL     string
+	APIKey      string
+	Model       string
 }
 
 func resolveDecisionBoundProvider(ctx context.Context, userCred mcclient.TokenCredential, routing *SAiRouting, allowEmptyKey bool) (*decisionBoundProvider, error) {
 	if routing == nil {
 		return nil, nil
 	}
-	providerId := strings.TrimSpace(routing.RouterAiProviderId)
-	modelId := strings.TrimSpace(routing.RouterAiModelId)
-	if providerId == "" && modelId == "" {
-		return nil, nil
+	strategy := EffectiveRouteStrategy(routing)
+	if strategy == nil || strategy.EffectiveType() != api.AiRouteStrategyTypeDecision {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "route strategy is not decision")
 	}
-	if providerId == "" || modelId == "" {
-		return nil, errors.Wrap(httperrors.ErrInputParameter, "router_ai_provider_id and router_ai_model_id must be set together")
+	modelRef := strings.TrimSpace(strategy.ModelID)
+	if modelRef == "" {
+		return nil, errors.Wrap(httperrors.ErrInputParameter, "strategy.model_id is required")
 	}
-	provId, mdlId, err := resolveAiRoutingModelRefs(ctx, userCred, providerId, modelId)
+	mdl, err := fetchAiModelRef(ctx, userCred, "", modelRef)
 	if err != nil {
-		return nil, errors.Wrap(err, "resolve decision ai_provider/ai_model")
+		return nil, errors.Wrap(err, "resolve decision ai_model")
 	}
-	pObj, err := AiProviderManager.FetchById(provId)
+	if !mdl.GetEnabled() {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision ai_model disabled")
+	}
+	pObj, err := AiProviderManager.FetchById(mdl.AiProviderId)
 	if err != nil {
 		return nil, errors.Wrap(err, "fetch decision ai_provider")
 	}
 	prov := pObj.(*SAiProvider)
-	if prov.Config == nil {
+	if !prov.GetEnabled() {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision ai_provider disabled")
+	}
+	cfg := prov.EffectiveConfig()
+	if cfg == nil {
 		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision ai_provider.config is empty")
 	}
-	baseURL := prov.Config.EffectiveBaseURL(prov.ProviderKey)
+	baseURL := spec.Get(prov.ProviderKey).EffectiveBaseURL(cfg)
 	if baseURL == "" {
 		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision ai_provider.config must include base_url")
 	}
-	mObj, err := AiModelManager.FetchById(mdlId)
-	if err != nil {
-		return nil, errors.Wrap(err, "fetch decision ai_model")
-	}
-	mdl := mObj.(*SAiModel)
 	modelKey := strings.TrimSpace(mdl.ModelKey)
 	if modelKey == "" {
 		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision ai_model.model_key is empty")
@@ -642,98 +565,72 @@ func resolveDecisionBoundProvider(ctx context.Context, userCred mcclient.TokenCr
 		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "add an enabled ai_key with secret for the decision provider")
 	}
 	return &decisionBoundProvider{
-		BaseURL: baseURL,
-		APIKey:  secret,
-		Model:   modelKey,
+		ProviderKey: prov.ProviderKey,
+		BaseURL:     baseURL,
+		APIKey:      secret,
+		Model:       modelKey,
 	}, nil
+}
+
+func decisionBackendLabel(ctx context.Context, userCred mcclient.TokenCredential, routing *SAiRouting) string {
+	bound, err := resolveDecisionBoundProvider(ctx, userCred, routing, true)
+	if err != nil || bound == nil {
+		return ""
+	}
+	return decisionBackendKind(bound.ProviderKey)
+}
+
+func newDecisionRouterForRouting(ctx context.Context, userCred mcclient.TokenCredential, routing *SAiRouting) (DecisionRouter, error) {
+	if routing == nil {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "nil ai_routing")
+	}
+	strategy := EffectiveRouteStrategy(routing)
+	if strategy == nil || strategy.EffectiveType() != api.AiRouteStrategyTypeDecision {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "route strategy is not decision")
+	}
+	bound, err := resolveDecisionBoundProvider(ctx, userCred, routing, true)
+	if err != nil {
+		return nil, err
+	}
+	if bound == nil {
+		return nil, errors.Wrap(httperrors.ErrInputParameter, "decision backend requires strategy.model_id")
+	}
+	backend := decisionBackendKind(bound.ProviderKey)
+	timeoutSec := strategy.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = api.AiRouteStrategyDefaultTimeoutSeconds
+	}
+	switch backend {
+	case decisionBackendSystemOne:
+		if strings.TrimSpace(bound.APIKey) == "" {
+			return nil, errors.Wrap(httperrors.ErrInvalidStatus, "add an enabled ai_key with secret for the decision provider")
+		}
+		return &systemOneDecisionRouter{bound: *bound, timeoutSec: timeoutSec}, nil
+	case decisionBackendDecisions:
+		endpoint := decisionsURL(bound.BaseURL)
+		return &decisionsDecisionRouter{
+			endpoint:   endpoint,
+			apiKey:     bound.APIKey,
+			label:      bound.Model,
+			timeoutSec: timeoutSec,
+		}, nil
+	default:
+		if strings.TrimSpace(bound.APIKey) == "" {
+			return nil, errors.Wrap(httperrors.ErrInvalidStatus, "add an enabled ai_key with secret for the decision provider")
+		}
+		return &chatDecisionRouter{bound: *bound, timeoutSec: timeoutSec}, nil
+	}
 }
 
 func decisionTimeout(timeoutSec int) time.Duration {
 	if timeoutSec <= 0 {
-		timeoutSec = api.AiRoutingRouterDefaultTimeoutSeconds
+		timeoutSec = api.AiRouteStrategyDefaultTimeoutSeconds
 	}
 	return time.Duration(timeoutSec) * time.Second
 }
 
 func decisionHTTPClient(timeout time.Duration) *http.Client {
 	return httputils.GetTimeoutClient(timeout)
-}
-
-type httpDecisionRouter struct {
-	routerURL  string
-	routePath  string
-	timeoutSec int
-}
-
-func (r *httpDecisionRouter) Select(ctx context.Context, in DecisionInput) (*DecisionResult, error) {
-	endpoint, err := aiRoutingRouterEndpoint(r.routerURL, r.routePath)
-	if err != nil {
-		return nil, err
-	}
-	pref := firstNonEmpty(in.Preference, api.AiRoutingRouterPreferenceBalanced)
-	state := buildCompactDecisionState(in.Messages, pref)
-	payload := jsonutils.NewDict()
-	if strings.TrimSpace(in.Model) != "" {
-		payload.Set("model", jsonutils.NewString(in.Model))
-	}
-	payload.Set("state", compactDecisionStateJSON(state))
-	payload.Set("candidates", jsonutils.Marshal(decisionCandidateNames(in.Candidates)))
-	payload.Set("preference", jsonutils.NewString(pref))
-	payload.Set("candidate_meta", jsonutils.Marshal(in.Candidates))
-	reqBody := payload.String()
-
-	timeout := decisionTimeout(in.TimeoutSec)
-	if r.timeoutSec > 0 {
-		timeout = decisionTimeout(r.timeoutSec)
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader([]byte(reqBody)))
-	if err != nil {
-		return decisionSelectFail(attachDecisionIO(nil, "http-router", reqBody, ""), errors.Wrap(err, "new router request"))
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := decisionHTTPClient(timeout).Do(req)
-	if err != nil {
-		return decisionSelectFail(attachDecisionIO(nil, "http-router", reqBody, ""), errors.Wrap(err, "call ai routing router"))
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return decisionSelectFail(
-			attachDecisionIO(nil, "http-router", reqBody, string(data)),
-			errors.Errorf("router status %d: %s", resp.StatusCode, strings.TrimSpace(string(data))),
-		)
-	}
-	var out struct {
-		Model         string                 `json:"model"`
-		SelectedModel string                 `json:"selected_model"`
-		Scores        map[string]interface{} `json:"scores"`
-		Confidence    *float64               `json:"confidence"`
-		Reason        string                 `json:"reason"`
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return decisionSelectFail(
-			attachDecisionIO(nil, "http-router", reqBody, string(data)),
-			errors.Wrap(err, "decode router response"),
-		)
-	}
-	model := strings.TrimSpace(out.Model)
-	if model == "" {
-		model = strings.TrimSpace(out.SelectedModel)
-	}
-	if model == "" {
-		return decisionSelectFail(
-			attachDecisionIO(nil, "http-router", reqBody, string(data)),
-			errors.Wrap(httperrors.ErrInvalidStatus, "router response missing model"),
-		)
-	}
-	return attachDecisionIO(&DecisionResult{
-		Model:      model,
-		Scores:     out.Scores,
-		Confidence: out.Confidence,
-		Reason:     out.Reason,
-	}, "http-router", reqBody, string(data)), nil
 }
 
 type systemOneDecisionRouter struct {
@@ -773,55 +670,6 @@ func decisionCandidateNames(cands []DecisionCandidate) []string {
 		out = append(out, name)
 	}
 	return out
-}
-
-func fillDecisionCandidateTiers(cands []DecisionCandidate) {
-	n := len(cands)
-	if n == 0 {
-		return
-	}
-	idxs := make([]int, n)
-	for i := range idxs {
-		idxs[i] = i
-	}
-	// Lower Priority number = preferred fallback; use as relative rank when tiers are unset.
-	for i := 0; i < n; i++ {
-		for j := i + 1; j < n; j++ {
-			if cands[idxs[j]].Priority < cands[idxs[i]].Priority {
-				idxs[i], idxs[j] = idxs[j], idxs[i]
-			}
-		}
-	}
-	for rank, idx := range idxs {
-		cost := strings.TrimSpace(cands[idx].CostTier)
-		cap := strings.TrimSpace(cands[idx].CapabilityTier)
-		if cost == "" || cap == "" {
-			inferredCost, inferredCap := inferRouterTiersByRank(rank, n)
-			if cost == "" {
-				cost = inferredCost
-			}
-			if cap == "" {
-				cap = inferredCap
-			}
-		}
-		cands[idx].CostTier = cost
-		cands[idx].CapabilityTier = cap
-	}
-}
-
-func inferRouterTiersByRank(rank, n int) (costTier, capabilityTier string) {
-	if n <= 1 {
-		return api.AiRoutingRouterTierMedium, api.AiRoutingRouterTierMedium
-	}
-	// rank 0 (highest priority): cheaper + stronger defaults; last: expensive + weaker.
-	switch {
-	case rank == 0:
-		return api.AiRoutingRouterTierLow, api.AiRoutingRouterTierHigh
-	case rank == n-1:
-		return api.AiRoutingRouterTierHigh, api.AiRoutingRouterTierLow
-	default:
-		return api.AiRoutingRouterTierMedium, api.AiRoutingRouterTierMedium
-	}
 }
 
 func buildRouterPreferenceInstructions(preference string) string {
@@ -914,7 +762,6 @@ func parseChoiceDecision(body []byte, reason string) (*DecisionResult, error) {
 
 func buildChoiceDecisionPayload(in DecisionInput, includeModel string) (map[string]interface{}, error) {
 	cands := append([]DecisionCandidate(nil), in.Candidates...)
-	fillDecisionCandidateTiers(cands)
 	criteria := buildSystemOneCriteria(cands)
 	if len(criteria) == 0 {
 		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision has no candidate models")
@@ -1058,7 +905,6 @@ type chatDecisionRouter struct {
 
 func buildChatDecisionPrompt(candidates []DecisionCandidate, preference string, messages jsonutils.JSONObject) string {
 	cands := append([]DecisionCandidate(nil), candidates...)
-	fillDecisionCandidateTiers(cands)
 	pref := firstNonEmpty(preference, api.AiRoutingRouterPreferenceBalanced)
 	compact := buildCompactDecisionState(messages, pref)
 	var b strings.Builder
@@ -1194,32 +1040,4 @@ func (r *chatDecisionRouter) Select(ctx context.Context, in DecisionInput) (*Dec
 		return decisionSelectFail(attachDecisionIO(nil, r.bound.Model, reqBody, string(data)), err)
 	}
 	return attachDecisionIO(parsed, r.bound.Model, reqBody, string(data)), nil
-}
-
-func aiRoutingRouterEndpoint(routerUrl, routePath string) (string, error) {
-	routerUrl = strings.TrimSpace(routerUrl)
-	if routerUrl == "" {
-		return "", errors.Wrap(httperrors.ErrInvalidStatus, "router_url is required when router is enabled")
-	}
-	u, err := url.Parse(routerUrl)
-	if err != nil {
-		return "", errors.Wrap(err, "parse router_url")
-	}
-	if u.Scheme == "" || u.Host == "" {
-		return "", errors.Wrap(httperrors.ErrInputParameter, "router_url must be absolute")
-	}
-	routePath = strings.TrimSpace(routePath)
-	if routePath == "" {
-		routePath = api.AiRoutingRouterDefaultRoutePath
-	}
-	if !strings.HasPrefix(routePath, "/") {
-		routePath = "/" + routePath
-	}
-	basePath := strings.TrimRight(u.Path, "/")
-	cleanRoutePath := strings.TrimRight(routePath, "/")
-	if basePath == cleanRoutePath {
-		return u.String(), nil
-	}
-	u.Path = basePath + routePath
-	return u.String(), nil
 }

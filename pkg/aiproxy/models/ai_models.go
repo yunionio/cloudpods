@@ -16,8 +16,10 @@ package models
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/log"
@@ -42,20 +44,20 @@ type SAiModel struct {
 	ModelKey string `width:"256" charset:"utf8" nullable:"false" list:"user" create:"required" update:"user"`
 	// ContextWindow is the model context size in tokens. 0 means unknown / use catalog fallback in details.
 	ContextWindow int `nullable:"true" list:"user" create:"optional" update:"user" json:"context_window"`
-	// VisualProviderId is the ai_provider used for tool-delegated image analysis.
-	VisualProviderId string `width:"128" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
-	// VisualModelKey is the upstream model id for visual analysis.
-	VisualModelKey string `width:"256" charset:"utf8" nullable:"true" list:"user" create:"optional" update:"user"`
-	// Config stores per-model extension settings (e.g. visual delegation).
+	// Config stores typed per-model defaults (category, modalities, limits).
 	Config *api.SAiModelConfig `length:"long" charset:"utf8" list:"user" create:"optional" update:"user"`
-}
-
-// VisualActive reports whether visual extension is enabled and columns are set.
-func (m *SAiModel) VisualActive() bool {
-	if m == nil || !m.Config.VisualEnabled() {
-		return false
-	}
-	return strings.TrimSpace(m.VisualProviderId) != "" && strings.TrimSpace(m.VisualModelKey) != ""
+	// SupportedEndpoints lists protocol-neutral entrypoints this model can serve.
+	SupportedEndpoints []string `charset:"utf8" length:"medium" nullable:"true" list:"user" create:"optional" update:"user"`
+	// Pricing holds typed per-model unit prices with currency.
+	Pricing *api.SAiModelPricing `length:"medium" charset:"utf8" list:"user" create:"optional" update:"user"`
+	// CostTier is an explicit low/medium/high override; empty derives from Pricing.
+	CostTier string `width:"16" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	// CapabilityTier is the declared capability tier (low/medium/high).
+	CapabilityTier string `width:"16" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	// Source records where the model row originated (catalog/upstream/manual).
+	Source string `width:"16" charset:"ascii" nullable:"true" list:"user" create:"optional" update:"user"`
+	// LastSyncedAt is set by deployment sync jobs.
+	LastSyncedAt time.Time `nullable:"true" list:"user"`
 }
 
 // EffectiveContextWindow returns the persisted context window, or catalog lookup when unset.
@@ -89,7 +91,111 @@ func init() {
 }
 
 func (manager *SAiModelManager) InitializeData() error {
-	return backfillEmptyTenantId(manager)
+	if err := backfillEmptyTenantId(manager); err != nil {
+		return err
+	}
+	if err := backfillAiModelTypedFields(); err != nil {
+		return err
+	}
+	manager.reportLegacyVisualConfig()
+	return nil
+}
+
+// reportLegacyVisualConfig records a non-destructive report for models that still have
+// legacy visual proxy columns populated. The columns remain in the database but are no
+// longer read or written by the application.
+func (manager *SAiModelManager) reportLegacyVisualConfig() {
+	table := manager.TableSpec().Name()
+	rows, err := sqlchemy.GetDB().Query(
+		fmt.Sprintf("select id, name, tenant_id, visual_provider_id, visual_model_key, coalesce(config, '') from %s "+
+			"where coalesce(visual_provider_id, '') <> '' or coalesce(visual_model_key, '') <> '' or lower(coalesce(config, '')) like '%%visual%%'", table),
+	)
+	if err != nil {
+		// Fresh databases do not have the removed legacy columns.
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, tenantId, providerId, modelKey, config sql.NullString
+		if err := rows.Scan(&id, &name, &tenantId, &providerId, &modelKey, &config); err != nil {
+			return
+		}
+		log.Warningf("ai_model legacy visual migration report: id=%s name=%s project_id=%s visual_provider_id=%s visual_model_key=%s visual_config=%t; legacy columns/config retained and ignored",
+			id.String, name.String, tenantId.String, providerId.String, modelKey.String, strings.Contains(strings.ToLower(config.String), "visual"))
+	}
+}
+
+func aiProviderMissing(providerID, providerName string) bool {
+	return strings.TrimSpace(providerID) != "" && strings.TrimSpace(providerName) == ""
+}
+
+func withCatalogInputModalities(modelKey string, cfg *api.SAiModelConfig) (*api.SAiModelConfig, bool) {
+	category := ""
+	var explicit []string
+	if cfg != nil {
+		category = cfg.NormalizedCategory()
+		explicit = cfg.InputModalities
+	}
+	if category != "" && category != api.ModelCategoryLLM {
+		return cfg, false
+	}
+	seedMods := CatalogSeedInputModalities(modelKey)
+	if len(seedMods) == 0 {
+		return cfg, false
+	}
+	normalized := (&api.SAiModelConfig{InputModalities: explicit}).NormalizedInputModalities()
+	if len(normalized) > 0 && !(len(normalized) == 1 && normalized[0] == "text") {
+		return cfg, false
+	}
+	next := &api.SAiModelConfig{}
+	if cfg != nil {
+		*next = *cfg
+	}
+	if next.Version == 0 {
+		next.Version = api.AiModelConfigVersion
+	}
+	next.InputModalities = seedMods
+	return next, true
+}
+
+func backfillAiModelTypedFields() error {
+	models := make([]SAiModel, 0)
+	if err := AiModelManager.Query().All(&models); err != nil {
+		return errors.Wrap(err, "list ai_models for typed fields backfill")
+	}
+	for i := range models {
+		m := &models[i]
+		category := ""
+		if m.Config != nil {
+			category = m.Config.NormalizedCategory()
+		}
+		endpoints := m.SupportedEndpoints
+		if len(endpoints) == 0 {
+			endpoints, _ = api.NormalizeModelEndpoints(nil, category)
+		}
+		source := strings.TrimSpace(m.Source)
+		if source == "" {
+			source = api.AiModelSourceManual
+		}
+		needTypedFields := len(m.SupportedEndpoints) == 0 || strings.TrimSpace(m.Source) == ""
+		nextConfig, modalitiesChanged := withCatalogInputModalities(m.ModelKey, m.Config)
+		if !needTypedFields && !modalitiesChanged {
+			continue
+		}
+		m.SetModelManager(AiModelManager, m)
+		_, err := db.Update(m, func() error {
+			m.SupportedEndpoints = endpoints
+			m.Source = source
+			if modalitiesChanged {
+				m.Config = nextConfig
+			}
+			return nil
+		})
+		if err != nil {
+			return errors.Wrapf(err, "backfill ai_model %s typed fields", m.Id)
+		}
+	}
+	return nil
 }
 
 func (m *SAiModel) PostCreate(
@@ -105,15 +211,27 @@ func (m *SAiModel) PostCreate(
 	}
 }
 
-// CustomizeDelete removes ai_routing_model bindings that point at this model so
-// routings do not keep stale ai_model_id references after delete.
-func (m *SAiModel) CustomizeDelete(
-	ctx context.Context,
-	userCred mcclient.TokenCredential,
-	query jsonutils.JSONObject,
-	data jsonutils.JSONObject,
-) error {
-	return deleteAiRoutingModelsByModelId(ctx, m.Id)
+// ValidateDeleteCondition refuses to delete a model still used as a route target.
+// Disable the model (or remove the target) first so routes never silently change.
+func (m *SAiModel) ValidateDeleteCondition(ctx context.Context, info jsonutils.JSONObject) error {
+	n, err := AiRoutingModelManager.Query().Equals("ai_model_id", m.Id).CountWithError()
+	if err != nil {
+		return httperrors.NewInternalServerError("count ai_routing_models for ai_model %s: %s", m.Id, err)
+	}
+	if n > 0 {
+		return httperrors.NewResourceBusyError("ai_model %s is still referred to by %d ai_routing_models", m.Name, n)
+	}
+	routes := make([]SAiRouting, 0)
+	if err := AiRoutingManager.Query().IsNotNull("strategy").All(&routes); err != nil {
+		return httperrors.NewInternalServerError("list ai_routings for ai_model %s: %s", m.Id, err)
+	}
+	for i := range routes {
+		strategy := EffectiveRouteStrategy(&routes[i])
+		if strategy != nil && strategy.EffectiveType() == api.AiRouteStrategyTypeDecision && strategy.ModelID == m.Id {
+			return httperrors.NewResourceBusyError("ai_model %s is still referred to by route %s strategy", m.Name, routes[i].Name)
+		}
+	}
+	return m.SVirtualResourceBase.ValidateDeleteCondition(ctx, info)
 }
 
 func (manager *SAiModelManager) ListItemFilter(
@@ -239,45 +357,69 @@ func (manager *SAiModelManager) FetchCustomizeColumns(
 	rows := make([]api.AiModelDetails, len(objs))
 	baseRows := manager.SVirtualResourceBaseManager.FetchCustomizeColumns(ctx, userCred, query, objs, fields, isList)
 	providerIds := make([]string, len(objs))
-	visualProviderIds := make([]string, 0, len(objs))
 	for i := range objs {
 		rows[i].VirtualResourceDetails = baseRows[i]
 		m := objs[i].(*SAiModel)
+		suggestion := CatalogContextWindow(m.ModelKey)
 		rows[i].ContextWindow = m.EffectiveContextWindow()
+		rows[i].ContextWindowSuggestion = suggestion
+		switch {
+		case m.ContextWindow <= 0:
+			if suggestion > 0 {
+				rows[i].ContextWindowSource = "catalog"
+			} else {
+				rows[i].ContextWindowSource = "unknown"
+			}
+		case suggestion > 0 && m.ContextWindow == suggestion:
+			rows[i].ContextWindowSource = "catalog"
+		default:
+			rows[i].ContextWindowSource = "custom"
+		}
 		rows[i].InputModalities = m.Config.InputModalitiesForCatalog()
 		providerIds[i] = m.AiProviderId
-		if vid := strings.TrimSpace(m.VisualProviderId); vid != "" {
-			visualProviderIds = append(visualProviderIds, vid)
-		}
 	}
 	providerNames, err := db.FetchIdNameMap2(AiProviderManager, providerIds)
 	if err != nil {
 		log.Errorf("FetchIdNameMap2 ai_provider: %v", err)
 		return rows
 	}
-	visualProviderNames, err := db.FetchIdNameMap2(AiProviderManager, visualProviderIds)
-	if err != nil {
-		log.Errorf("FetchIdNameMap2 visual ai_provider: %v", err)
-		visualProviderNames = nil
+	readiness, readinessErr := buildAiProviderReadinessMap(providerIds)
+	if readinessErr != nil {
+		log.Errorf("buildAiProviderReadinessMap: %v", readinessErr)
+		readiness = map[string]*aiProviderReadiness{}
 	}
-	visualProviderKeys, err := db.FetchIdFieldMap2(AiProviderManager, "provider_key", visualProviderIds)
-	if err != nil {
-		log.Errorf("FetchIdFieldMap2 visual ai_provider provider_key: %v", err)
-		visualProviderKeys = nil
-	}
+	now := time.Now().UTC()
 	for i := range rows {
 		rows[i].AiProviderName, _ = providerNames[providerIds[i]]
+		rows[i].AiProviderMissing = aiProviderMissing(providerIds[i], rows[i].AiProviderName)
 		m := objs[i].(*SAiModel)
-		rows[i].VisualProviderId = m.VisualProviderId
-		rows[i].VisualModelKey = m.VisualModelKey
-		rows[i].VisualActive = m.VisualActive()
+		if r := readiness[m.AiProviderId]; r != nil {
+			rows[i].ProviderEnabled = r.Enabled
+			rows[i].ProviderHasCredential = providerHasUsableCredentialFromKeys(r.Keys, m.ModelKey, now)
+		}
 		rows[i].Config = m.Config
-		if visualProviderNames != nil {
-			rows[i].VisualProviderName, _ = visualProviderNames[m.VisualProviderId]
+		rows[i].SupportedEndpoints = m.SupportedEndpoints
+		if len(rows[i].SupportedEndpoints) == 0 {
+			category := ""
+			if m.Config != nil {
+				category = m.Config.NormalizedCategory()
+			}
+			rows[i].SupportedEndpoints, _ = api.NormalizeModelEndpoints(nil, category)
 		}
-		if visualProviderKeys != nil {
-			rows[i].VisualProviderKey, _ = visualProviderKeys[m.VisualProviderId]
+		rows[i].Pricing = m.Pricing
+		rows[i].Unpriced = m.Pricing.Unpriced()
+		tier := m.CostTier
+		if tier == "" {
+			tier = api.DeriveModelCostTier(m.Pricing)
 		}
+		rows[i].CostTier = tier
+		rows[i].CapabilityTier = m.CapabilityTier
+		source := strings.TrimSpace(m.Source)
+		if source == "" {
+			source = api.AiModelSourceManual
+		}
+		rows[i].Source = source
+		rows[i].LastSyncedAt = m.LastSyncedAt
 	}
 	return rows
 }
@@ -322,17 +464,10 @@ func (manager *SAiModelManager) ValidateCreateData(
 		input.Name = defaultAiModelName(prov.Name, mk)
 	}
 
-	vpid, vmk, err := normalizeAiModelVisualFields(ctx, userCred, input.VisualProviderId, input.VisualModelKey)
-	if err != nil {
-		return input, err
-	}
-	input.VisualProviderId = vpid
-	input.VisualModelKey = vmk
-	if err := validateAiModelVisualSettings(input.Config, vpid, vmk); err != nil {
-		return input, err
-	}
-
 	if err := normalizeAiModelConfigCategory(input.Config); err != nil {
+		return input, err
+	}
+	if err := normalizeAiModelTypedFields(prov, &input); err != nil {
 		return input, err
 	}
 
@@ -380,35 +515,119 @@ func (m *SAiModel) ValidateUpdateData(
 		return input, errors.Wrap(httperrors.ErrInputParameter, "context_window must be >= 0")
 	}
 
-	cfg := m.Config
-	if input.Config != nil {
-		cfg = input.Config
-	}
-	vpid := m.VisualProviderId
-	vmk := m.VisualModelKey
-	if strings.TrimSpace(input.VisualProviderId) != "" || strings.TrimSpace(input.VisualModelKey) != "" {
-		nvpid, nvmk, err := normalizeAiModelVisualFields(ctx, userCred, input.VisualProviderId, input.VisualModelKey)
-		if err != nil {
-			return input, err
-		}
-		if strings.TrimSpace(input.VisualProviderId) != "" {
-			vpid = nvpid
-			input.VisualProviderId = nvpid
-		}
-		if strings.TrimSpace(input.VisualModelKey) != "" {
-			vmk = nvmk
-			input.VisualModelKey = nvmk
-		}
-	}
-	if err := validateAiModelVisualSettings(cfg, vpid, vmk); err != nil {
+	if err := normalizeAiModelConfigCategory(input.Config); err != nil {
 		return input, err
 	}
-
-	if err := normalizeAiModelConfigCategory(input.Config); err != nil {
+	if err := normalizeAiModelUpdateTypedFields(providerId, m, input); err != nil {
 		return input, err
 	}
 
 	return input, nil
+}
+
+func currentDeploymentCurrency() string {
+	// Deployment currency is configured by options in service wiring; default USD.
+	return "USD"
+}
+
+func normalizeAiModelTypedFields(prov *SAiProvider, input *api.AiModelCreateInput) error {
+	if input.Config != nil {
+		if input.Config.Version == 0 {
+			input.Config.Version = api.AiModelConfigVersion
+		}
+		if input.Config.Version != api.AiModelConfigVersion {
+			return errors.Wrapf(httperrors.ErrInputParameter, "config.version must be %d, got %d", api.AiModelConfigVersion, input.Config.Version)
+		}
+	}
+	category := ""
+	if input.Config != nil {
+		category = input.Config.NormalizedCategory()
+	}
+	endpoints, err := api.NormalizeModelEndpoints(input.SupportedEndpoints, category)
+	if err != nil {
+		return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+	}
+	input.SupportedEndpoints = endpoints
+	if err := api.NormalizeAiModelPricing(input.Pricing, currentDeploymentCurrency()); err != nil {
+		return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+	}
+	costTier, err := api.NormalizeModelTier(input.CostTier)
+	if err != nil {
+		return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+	}
+	input.CostTier = costTier
+	capTier, err := api.NormalizeModelTier(input.CapabilityTier)
+	if err != nil {
+		return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+	}
+	input.CapabilityTier = capTier
+	source := strings.ToLower(strings.TrimSpace(input.Source))
+	if source == "" {
+		source = api.AiModelSourceManual
+	}
+	switch source {
+	case api.AiModelSourceCatalog, api.AiModelSourceUpstream, api.AiModelSourceManual:
+	default:
+		return errors.Wrapf(httperrors.ErrInputParameter, "invalid model source %q", input.Source)
+	}
+	input.Source = source
+	_ = prov
+	return nil
+}
+
+func normalizeAiModelUpdateTypedFields(providerId string, m *SAiModel, input *api.AiModelUpdateInput) error {
+	_ = providerId
+	if input.Config != nil {
+		if input.Config.Version == 0 {
+			input.Config.Version = api.AiModelConfigVersion
+		}
+		if input.Config.Version != api.AiModelConfigVersion {
+			return errors.Wrapf(httperrors.ErrInputParameter, "config.version must be %d, got %d", api.AiModelConfigVersion, input.Config.Version)
+		}
+	}
+	cfg := m.Config
+	if input.Config != nil {
+		cfg = input.Config
+	}
+	category := ""
+	if cfg != nil {
+		category = cfg.NormalizedCategory()
+	}
+	if input.SupportedEndpoints != nil {
+		endpoints, err := api.NormalizeModelEndpoints(input.SupportedEndpoints, category)
+		if err != nil {
+			return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+		}
+		input.SupportedEndpoints = endpoints
+	}
+	if input.Pricing != nil {
+		if err := api.NormalizeAiModelPricing(input.Pricing, currentDeploymentCurrency()); err != nil {
+			return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+		}
+	}
+	if strings.TrimSpace(input.CostTier) != "" {
+		tier, err := api.NormalizeModelTier(input.CostTier)
+		if err != nil {
+			return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+		}
+		input.CostTier = tier
+	}
+	if strings.TrimSpace(input.CapabilityTier) != "" {
+		tier, err := api.NormalizeModelTier(input.CapabilityTier)
+		if err != nil {
+			return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+		}
+		input.CapabilityTier = tier
+	}
+	if source := strings.ToLower(strings.TrimSpace(input.Source)); source != "" {
+		switch source {
+		case api.AiModelSourceCatalog, api.AiModelSourceUpstream, api.AiModelSourceManual:
+			input.Source = source
+		default:
+			return errors.Wrapf(httperrors.ErrInputParameter, "invalid model source %q", input.Source)
+		}
+	}
+	return nil
 }
 
 // normalizeAiModelConfigCategory lowercases and validates config.category in place.
@@ -420,31 +639,5 @@ func normalizeAiModelConfigCategory(cfg *api.SAiModelConfig) error {
 		return errors.Wrap(httperrors.ErrInputParameter, err.Error())
 	}
 	cfg.Category = api.NormalizeModelCategory(cfg.Category)
-	return nil
-}
-
-func normalizeAiModelVisualFields(
-	ctx context.Context,
-	userCred mcclient.TokenCredential,
-	visualProviderId, visualModelKey string,
-) (string, string, error) {
-	vpid := strings.TrimSpace(visualProviderId)
-	vmk := strings.TrimSpace(visualModelKey)
-	if vpid != "" {
-		prov, err := fetchEnabledAiProvider(ctx, userCred, vpid)
-		if err != nil {
-			return "", "", errors.Wrap(err, "visual_provider_id")
-		}
-		vpid = prov.Id
-	}
-	return vpid, vmk, nil
-}
-
-func validateAiModelVisualSettings(cfg *api.SAiModelConfig, visualProviderId, visualModelKey string) error {
-	vpid := strings.TrimSpace(visualProviderId)
-	vmk := strings.TrimSpace(visualModelKey)
-	if cfg.VisualEnabled() && (vpid == "" || vmk == "") {
-		return errors.Wrap(httperrors.ErrInputParameter, "visual_provider_id and visual_model_key are required when visual is enabled")
-	}
 	return nil
 }

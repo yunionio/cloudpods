@@ -21,36 +21,29 @@ import (
 type AiRoutingModelListInput struct {
 	apis.VirtualResourceListInput
 
-	AiRoutingId  string `json:"ai_routing_id"`
-	AiProviderId string `json:"ai_provider_id"`
-	AiModelId    string `json:"ai_model_id"`
-	Enabled      *bool  `json:"enabled"`
+	AiRoutingId string `json:"ai_routing_id"`
+	AiModelId   string `json:"ai_model_id"`
+	Enabled     *bool  `json:"enabled"`
 }
 
 type AiRoutingModelCreateInput struct {
 	apis.VirtualResourceCreateInput
 
-	AiRoutingId    string `json:"ai_routing_id"`
-	AiProviderId   string `json:"ai_provider_id"`
-	AiModelId      string `json:"ai_model_id"`
-	Priority       int    `json:"priority"`
-	ModelPattern   string `json:"model_pattern"`
-	CostTier       string `json:"cost_tier"`
-	CapabilityTier string `json:"capability_tier"`
-	Enabled        *bool  `json:"enabled"`
+	AiRoutingId string `json:"ai_routing_id"`
+	AiModelId   string `json:"ai_model_id"`
+	Priority    int    `json:"priority"`
+	Weight      *int   `json:"weight,omitempty"`
+	Enabled     *bool  `json:"enabled"`
 }
 
 type AiRoutingModelUpdateInput struct {
 	apis.VirtualResourceBaseUpdateInput
 
-	AiRoutingId    string `json:"ai_routing_id,omitempty"`
-	AiProviderId   string `json:"ai_provider_id,omitempty"`
-	AiModelId      string `json:"ai_model_id,omitempty"`
-	Priority       int    `json:"priority,omitzero"`
-	ModelPattern   string `json:"model_pattern,omitempty"`
-	CostTier       string `json:"cost_tier,omitempty"`
-	CapabilityTier string `json:"capability_tier,omitempty"`
-	Enabled        *bool  `json:"enabled,omitempty"`
+	AiRoutingId string `json:"ai_routing_id,omitempty"`
+	AiModelId   string `json:"ai_model_id,omitempty"`
+	Priority    int    `json:"priority,omitzero"`
+	Weight      *int   `json:"weight,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
 }
 
 type AiRoutingModelDetails struct {
@@ -61,12 +54,9 @@ type AiRoutingModelDetails struct {
 	Id   string `json:"id"`
 	Name string `json:"name"`
 
-	AiRoutingId    string `json:"ai_routing_id"`
-	AiProviderId   string `json:"ai_provider_id"`
-	AiModelId      string `json:"ai_model_id"`
-	Priority       int    `json:"priority"`
-	ModelPattern   string `json:"model_pattern"`
-	CostTier       string `json:"cost_tier"`
-	CapabilityTier string `json:"capability_tier"`
-	Enabled        bool   `json:"enabled"`
+	AiRoutingId string `json:"ai_routing_id"`
+	AiModelId   string `json:"ai_model_id"`
+	Priority    int    `json:"priority"`
+	Weight      int    `json:"weight"`
+	Enabled     bool   `json:"enabled"`
 }

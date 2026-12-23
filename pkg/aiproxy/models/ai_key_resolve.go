@@ -19,23 +19,25 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"time"
 
 	"yunion.io/x/pkg/errors"
 
-	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
 )
 
 const maxAiKeySkipReasonsInError = 8
 
-func effectiveAiKeyRoutingWeight(r *api.SAiKeyRouting) int {
-	if r == nil || r.Weight <= 0 {
-		return 0
+// baseAiKeyPriority returns the configured credential failover tier within one
+// provider (smaller = higher priority, default 100).
+func baseAiKeyPriority(k *SAiKey) int {
+	if k == nil || k.Priority <= 0 {
+		return AiKeyDefaultPriority
 	}
-	return r.Weight
+	return k.Priority
 }
 
-// baseAiKeyWeight returns configured weight (column, else routing.weight, else 1).
+// baseAiKeyWeight returns configured weight (column only, default 1).
 func baseAiKeyWeight(k *SAiKey) int {
 	if k == nil {
 		return 1
@@ -43,52 +45,36 @@ func baseAiKeyWeight(k *SAiKey) int {
 	if k.Weight > 0 {
 		return k.Weight
 	}
-	if w := effectiveAiKeyRoutingWeight(k.Routing); w > 0 {
-		return w
-	}
 	return 1
 }
 
-// effectiveAiKeyWeight returns load-balance weight including dynamic penalty (差 key 降权).
-// When mul > 0 the result is at least 1 so weight=1 keys are not permanently excluded by
-// integer truncation (e.g. 1*50/100=0 after cooldown recovery).
+// effectiveAiKeyWeight returns the configured weight used for same-tier load
+// balancing. Health is a hard filter only and never dynamically penalizes weight.
 func effectiveAiKeyWeight(k *SAiKey) int {
-	base := baseAiKeyWeight(k)
-	if k == nil || base <= 0 {
+	if k == nil || k.Weight <= 0 {
 		return 0
 	}
-	mul := dynamicAiKeyWeightMultiplier(k.Id)
-	if mul <= 0 {
-		return 0
-	}
-	w := base * mul / aiKeyHealthMaxScore
-	if w < 1 {
-		return 1
-	}
-	return w
+	return k.Weight
 }
 
-func aiKeyRoutingAcceptsModel(r *api.SAiKeyRouting, reqModel string) bool {
-	rm := strings.TrimSpace(reqModel)
-	if r == nil {
+func aiKeyAcceptsModel(k *SAiKey, reqModel string) bool {
+	if k == nil {
 		return true
 	}
-	for _, block := range r.BlockedModelKeys {
-		if modelPatternMatches(block, rm) {
+	rm := strings.TrimSpace(reqModel)
+	allowed, blocked := k.AllowedModelKeys, k.BlockedModelKeys
+	for _, block := range blocked {
+		if modelKeyMatches(block, rm) {
 			return false
 		}
 	}
-	if len(r.AllowedModelKeys) > 0 {
-		ok := false
-		for _, allow := range r.AllowedModelKeys {
-			if modelPatternMatches(allow, rm) {
-				ok = true
-				break
+	if len(allowed) > 0 {
+		for _, allow := range allowed {
+			if modelKeyMatches(allow, rm) {
+				return true
 			}
 		}
-		if !ok {
-			return false
-		}
+		return false
 	}
 	return true
 }
@@ -118,18 +104,32 @@ func aiKeySkipReason(k *SAiKey, modelKey string, exclude map[string]bool) string
 	if exclude != nil && exclude[k.Id] {
 		return label + ": already tried"
 	}
-	if baseAiKeyWeight(k) <= 0 {
+	if k.Weight <= 0 {
 		return label + ": weight=0"
 	}
-	if effectiveAiKeyWeight(k) <= 0 {
-		info := aiKeyHealthInfo(k.Id)
-		if info.inCooldown {
-			return fmt.Sprintf("%s: cooldown %ds remaining (health_score=%d)", label, info.remainingSec, info.score)
+	health := deriveAiKeyHealth(k)
+	switch health.Status {
+	case HealthStatusInvalid:
+		return label + ": invalid credentials (health_status=invalid)"
+	case HealthStatusQuotaExhausted:
+		return label + ": upstream quota exhausted (health_status=quota_exhausted)"
+	case HealthStatusCooldown:
+		remaining := int(time.Until(health.CooldownUntil).Seconds())
+		if remaining < 1 {
+			remaining = 1
 		}
-		return fmt.Sprintf("%s: health_score=%d", label, info.score)
+		return fmt.Sprintf("%s: cooldown %ds remaining", label, remaining)
 	}
-	if !aiKeyRoutingAcceptsModel(k.Routing, modelKey) {
-		return label + ": model not allowed by routing (allowed_model_keys/blocked_model_keys)"
+	if !healthDBReady() {
+		if info := aiKeyHealthInfo(k.Id); info.inCooldown {
+			return fmt.Sprintf("%s: cooldown %ds remaining", label, info.remainingSec)
+		}
+	}
+	if effectiveAiKeyWeight(k) <= 0 {
+		return label + ": weight=0"
+	}
+	if !aiKeyAcceptsModel(k, modelKey) {
+		return label + ": model not allowed by allowed_model_keys/blocked_model_keys"
 	}
 	return ""
 }
@@ -145,7 +145,19 @@ func formatAiKeySkipReasons(reasons []string) string {
 	return fmt.Sprintf("%s; and %d more", shown, len(reasons)-maxAiKeySkipReasonsInError)
 }
 
-func pickWeightedAiKey(candidates []*SAiKey) *SAiKey {
+// aiKeyRandIntn is injectable so tests can assert deterministic weighted selection.
+var aiKeyRandIntn = func(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		return 0
+	}
+	return int(v.Int64())
+}
+
+func pickWeightedAiKeyWithRand(candidates []*SAiKey, intn func(int) int) *SAiKey {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -159,11 +171,17 @@ func pickWeightedAiKey(candidates []*SAiKey) *SAiKey {
 	if total <= 0 {
 		return candidates[0]
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(total)))
-	if err != nil {
-		return candidates[0]
+	if intn == nil {
+		intn = aiKeyRandIntn
 	}
-	threshold := int(n.Int64()) + 1
+	n := intn(total)
+	if n < 0 || n >= total {
+		n = n % total
+		if n < 0 {
+			n += total
+		}
+	}
+	threshold := n + 1
 	acc := 0
 	for _, k := range candidates {
 		acc += effectiveAiKeyWeight(k)
@@ -174,36 +192,49 @@ func pickWeightedAiKey(candidates []*SAiKey) *SAiKey {
 	return candidates[len(candidates)-1]
 }
 
+func pickWeightedAiKey(candidates []*SAiKey) *SAiKey {
+	return pickWeightedAiKeyWithRand(candidates, aiKeyRandIntn)
+}
+
+// pickAiKeyByPriority picks one key from the highest-priority (lowest numeric
+// priority) tier, using weighted random selection within that tier.
+func pickAiKeyByPriority(candidates []*SAiKey, intn func(int) int) *SAiKey {
+	if len(candidates) == 0 {
+		return nil
+	}
+	minPriority := baseAiKeyPriority(candidates[0])
+	for _, k := range candidates[1:] {
+		if p := baseAiKeyPriority(k); p < minPriority {
+			minPriority = p
+		}
+	}
+	tier := make([]*SAiKey, 0, len(candidates))
+	for _, k := range candidates {
+		if baseAiKeyPriority(k) == minPriority {
+			tier = append(tier, k)
+		}
+	}
+	return pickWeightedAiKeyWithRand(tier, intn)
+}
+
 type resolvedUpstreamAPIKey struct {
-	Secret   string
-	AiKeyId  string
-	FromRows bool
+	Secret    string
+	AiKeyId   string
+	AiKeyName string
+	Priority  int
+	Weight    int
+	FromRows  bool
 }
 
 // MaxAiKeyFailoverAttempts is how many alternate ai_key rows to try per chat request.
 const MaxAiKeyFailoverAttempts = 8
 
-// resolveUpstreamAPIKey picks an enabled ai_key for the provider (weighted + dynamic penalty).
-func resolveUpstreamAPIKey(prov *SAiProvider, modelKey string) (*resolvedUpstreamAPIKey, error) {
-	return resolveUpstreamAPIKeyExcluding(prov, modelKey, nil)
-}
-
-func resolveUpstreamAPIKeyExcluding(prov *SAiProvider, modelKey string, exclude map[string]bool) (*resolvedUpstreamAPIKey, error) {
-	if prov == nil {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_provider is nil")
-	}
-	pid := strings.TrimSpace(prov.Id)
-	if pid == "" {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_provider id is empty")
-	}
-
-	keys := make([]SAiKey, 0, 32)
-	q := AiKeyManager.Query().Equals("ai_provider_id", pid).Equals("enabled", true)
-	err := q.All(&keys)
-	if err != nil {
-		return nil, errors.Wrap(err, "list ai_key for provider")
-	}
-
+func selectUpstreamAPIKeyFromKeys(
+	keys []SAiKey,
+	modelKey string,
+	exclude map[string]bool,
+	intn func(int) int,
+) (*resolvedUpstreamAPIKey, error) {
 	candidates := make([]*SAiKey, 0, len(keys))
 	hasSecretKey := false
 	skipReasons := make([]string, 0, len(keys))
@@ -220,14 +251,17 @@ func resolveUpstreamAPIKeyExcluding(prov *SAiProvider, modelKey string, exclude 
 		candidates = append(candidates, k)
 	}
 	if len(candidates) > 0 {
-		chosen := pickWeightedAiKey(candidates)
+		chosen := pickAiKeyByPriority(candidates, intn)
 		if chosen == nil {
 			return nil, errors.Wrap(httperrors.ErrInvalidStatus, "failed to pick ai_key")
 		}
 		return &resolvedUpstreamAPIKey{
-			Secret:   strings.TrimSpace(chosen.GetSecret()),
-			AiKeyId:  chosen.Id,
-			FromRows: true,
+			Secret:    strings.TrimSpace(chosen.GetSecret()),
+			AiKeyId:   chosen.Id,
+			AiKeyName: strings.TrimSpace(chosen.Name),
+			Priority:  baseAiKeyPriority(chosen),
+			Weight:    effectiveAiKeyWeight(chosen),
+			FromRows:  true,
 		}, nil
 	}
 	if hasSecretKey {
@@ -240,7 +274,36 @@ func resolveUpstreamAPIKeyExcluding(prov *SAiProvider, modelKey string, exclude 
 	return nil, errors.Wrap(httperrors.ErrInvalidStatus, "add an enabled ai_key with secret for this provider")
 }
 
-// RepickUpstreamAPIKey selects another ai_key for the same provider/model, excluding already tried ids.
+// resolveUpstreamAPIKey picks an enabled ai_key for the provider using
+// credential priority tiers, then weighted random selection within a tier.
+func resolveUpstreamAPIKey(prov *SAiProvider, modelKey string) (*resolvedUpstreamAPIKey, error) {
+	return resolveUpstreamAPIKeyExcluding(prov, modelKey, nil)
+}
+
+func resolveUpstreamAPIKeyExcluding(prov *SAiProvider, modelKey string, exclude map[string]bool) (*resolvedUpstreamAPIKey, error) {
+	return resolveUpstreamAPIKeyExcludingWithRand(prov, modelKey, exclude, aiKeyRandIntn)
+}
+
+func resolveUpstreamAPIKeyExcludingWithRand(prov *SAiProvider, modelKey string, exclude map[string]bool, intn func(int) int) (*resolvedUpstreamAPIKey, error) {
+	if prov == nil {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_provider is nil")
+	}
+	pid := strings.TrimSpace(prov.Id)
+	if pid == "" {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_provider id is empty")
+	}
+
+	keys := make([]SAiKey, 0, 32)
+	q := AiKeyManager.Query().Equals("ai_provider_id", pid).Equals("enabled", true)
+	err := q.All(&keys)
+	if err != nil {
+		return nil, errors.Wrap(err, "list ai_key for provider")
+	}
+	return selectUpstreamAPIKeyFromKeys(keys, modelKey, exclude, intn)
+}
+
+// RepickUpstreamAPIKey selects another ai_key for the same provider/model,
+// excluding already tried ids while honoring priority tiers and same-tier weights.
 func RepickUpstreamAPIKey(up *ChatUpstream, tried map[string]bool) error {
 	if up == nil || strings.TrimSpace(up.AiProviderId) == "" {
 		return errors.Wrap(httperrors.ErrInvalidStatus, "missing ai_provider on upstream")
@@ -256,5 +319,31 @@ func RepickUpstreamAPIKey(up *ChatUpstream, tried map[string]bool) error {
 	}
 	up.APIKey = resolved.Secret
 	up.AiKeyId = resolved.AiKeyId
+	up.AiKeyName = resolved.AiKeyName
+	up.AiKeyPriority = resolved.Priority
+	up.AiKeyWeight = resolved.Weight
+	up.FallbackCount++
+	if up.FallbackReason == "" {
+		up.FallbackReason = "key_failover"
+	}
 	return nil
+}
+
+// RepickUpstreamCredentialOrTarget tries another credential in the current
+// target/provider first, then advances to the next ordered route target.
+func RepickUpstreamCredentialOrTarget(up *ChatUpstream, tried map[string]bool) error {
+	if up == nil {
+		return errors.Wrap(httperrors.ErrInvalidStatus, "nil upstream")
+	}
+	if err := RepickUpstreamAPIKey(up, tried); err == nil {
+		return nil
+	}
+	switched, err := up.SwitchToNextTarget(tried)
+	if err != nil {
+		return err
+	}
+	if switched {
+		return nil
+	}
+	return errors.Wrap(httperrors.ErrInvalidStatus, "no available upstream credential or target")
 }
