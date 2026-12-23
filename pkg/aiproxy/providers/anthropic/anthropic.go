@@ -114,8 +114,10 @@ func (p *provider) NormalizeResponse(body []byte) ([]byte, error) {
 		} `json:"content"`
 		StopReason string `json:"stop_reason"`
 		Usage      struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
+			InputTokens              int `json:"input_tokens"`
+			OutputTokens             int `json:"output_tokens"`
+			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
@@ -132,18 +134,27 @@ func (p *provider) NormalizeResponse(body []byte) ([]byte, error) {
 		}
 	}
 	msg := openai.AnthropicBlocksToAssistant(blocks)
-	out, err := openai.MarshalJSON(openai.NewChatCompletionWithTools(
+	promptTokens := resp.Usage.InputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.CacheCreationInputTokens
+	out := openai.NewChatCompletionWithTools(
 		resp.Model,
 		resp.ID,
 		msg,
 		resp.StopReason,
-		resp.Usage.InputTokens,
+		promptTokens,
 		resp.Usage.OutputTokens,
-	))
+	)
+	out["usage"] = openai.NewChatUsage(
+		promptTokens,
+		resp.Usage.OutputTokens,
+		promptTokens+resp.Usage.OutputTokens,
+		resp.Usage.CacheReadInputTokens,
+		resp.Usage.CacheCreationInputTokens,
+	)
+	raw, err := openai.MarshalJSON(out)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return raw, nil
 }
 
 func (p *provider) OpenAIStreamPassthrough() bool {
@@ -164,8 +175,9 @@ func (p *provider) ConvertStreamEvent(eventType string, payload []byte, state *p
 	case "message_start":
 		var start struct {
 			Message struct {
-				ID    string `json:"id"`
-				Model string `json:"model"`
+				ID    string              `json:"id"`
+				Model string              `json:"model"`
+				Usage openai.UsagePayload `json:"usage"`
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(payload, &start); err == nil {
@@ -175,6 +187,7 @@ func (p *provider) ConvertStreamEvent(eventType string, payload []byte, state *p
 			if start.Message.Model != "" {
 				state.Model = start.Message.Model
 			}
+			applyAnthropicStreamUsage(state, start.Message.Usage)
 		}
 		return nil, nil
 	case "content_block_start":
@@ -255,18 +268,78 @@ func (p *provider) ConvertStreamEvent(eventType string, payload []byte, state *p
 			Delta struct {
 				StopReason string `json:"stop_reason"`
 			} `json:"delta"`
+			Usage openai.UsagePayload `json:"usage"`
 		}
 		if err := json.Unmarshal(payload, &end); err != nil {
 			return nil, nil
 		}
+		applyAnthropicStreamUsage(state, end.Usage)
 		chunk, err := openai.MarshalJSON(openai.NewStreamChunk(state.Model, state.ResponseID, 0, "", end.Delta.StopReason))
 		if err != nil {
 			return nil, err
 		}
-		return []providerapi.StreamChunk{{Data: chunk}}, nil
+		out := []providerapi.StreamChunk{{Data: chunk}}
+		usageChunks, err := emitProviderUsageChunk(state)
+		if err != nil {
+			return nil, err
+		}
+		return append(out, usageChunks...), nil
+	case "message_stop":
+		return emitProviderUsageChunk(state)
 	default:
 		return nil, nil
 	}
+}
+
+// applyAnthropicStreamUsage converts Anthropic Messages usage (where input_tokens
+// excludes cache tokens) into the accumulated OpenAI-style totals.
+func applyAnthropicStreamUsage(state *providerapi.StreamState, u openai.UsagePayload) {
+	if state == nil {
+		return
+	}
+	changed := false
+	inputTouched := u.InputTokens > 0 || u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0
+	if inputTouched {
+		if u.CacheReadInputTokens > 0 {
+			state.Usage.CachedReadTokens = u.CacheReadInputTokens
+		}
+		if u.CacheCreationInputTokens > 0 {
+			state.Usage.CacheCreationTokens = u.CacheCreationInputTokens
+		}
+		state.Usage.PromptTokens = u.InputTokens + state.Usage.CachedReadTokens + state.Usage.CacheCreationTokens
+		changed = true
+	}
+	if u.OutputTokens > 0 {
+		state.Usage.CompletionTokens = u.OutputTokens
+		changed = true
+	}
+	if u.TotalTokens > 0 {
+		state.Usage.TotalTokens = u.TotalTokens
+		changed = true
+	}
+	if changed {
+		state.UsageSeen = true
+	}
+}
+
+func emitProviderUsageChunk(state *providerapi.StreamState) ([]providerapi.StreamChunk, error) {
+	if state == nil || !state.UsageSeen || state.UsageEmitted {
+		return nil, nil
+	}
+	state.UsageEmitted = true
+	chunk, err := openai.MarshalJSON(openai.NewUsageStreamChunk(
+		state.Model,
+		state.ResponseID,
+		state.Usage.PromptTokens,
+		state.Usage.CompletionTokens,
+		state.Usage.TotalTokens,
+		state.Usage.CachedReadTokens,
+		state.Usage.CacheCreationTokens,
+	))
+	if err != nil {
+		return nil, err
+	}
+	return []providerapi.StreamChunk{{Data: chunk}}, nil
 }
 
 func (p *provider) BuildEmbeddingsRequest(ctx *providerapi.ChatContext, body *jsonutils.JSONDict) (*providerapi.HTTPRequest, error) {

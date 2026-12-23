@@ -92,6 +92,14 @@ func TestParsePublicDecisionRequestCandidateObjects(t *testing.T) {
 	if got.Candidates[0].Name != "a" || got.Candidates[0].CostTier != api.AiRoutingRouterTierLow {
 		t.Fatalf("cand0=%+v", got.Candidates[0])
 	}
+	raw2 := []byte(`{"candidates":["a","b"]}`)
+	got2, err := parsePublicDecisionRequest(raw2)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got2.Candidates[0].CostTier != "" || got2.Candidates[0].CapabilityTier != "" {
+		t.Fatalf("tiers must not be inferred by priority rank: %+v", got2.Candidates[0])
+	}
 	if got.Candidates[1].Name != "b" {
 		t.Fatalf("cand1=%+v", got.Candidates[1])
 	}
@@ -109,7 +117,7 @@ func TestBuildPublicDecisionResult(t *testing.T) {
 	routing := &SAiRouting{}
 	routing.Id = "rid"
 	routing.Name = "default"
-	res := buildPublicDecisionResult(out, routing, api.AiRoutingRouterBackendSystemOne, api.AiRoutingRouterPreferenceCost, 12)
+	res := buildPublicDecisionResult(out, routing, decisionBackendSystemOne, api.AiRoutingRouterPreferenceCost, 12)
 	if res.Model != "decision-model" {
 		t.Fatalf("model=%q", res.Model)
 	}
@@ -120,7 +128,7 @@ func TestBuildPublicDecisionResult(t *testing.T) {
 	if ans.Probabilities["deepseek-flash"] != 0.7 {
 		t.Fatalf("probs=%v", ans.Probabilities)
 	}
-	if res.Routing == nil || res.Routing.Backend != api.AiRoutingRouterBackendSystemOne || res.Routing.LatencyMs != 12 {
+	if res.Routing == nil || res.Routing.Backend != decisionBackendSystemOne || res.Routing.LatencyMs != 12 {
 		t.Fatalf("routing=%+v", res.Routing)
 	}
 	payload, err := json.Marshal(res)
@@ -133,10 +141,10 @@ func TestBuildPublicDecisionResult(t *testing.T) {
 }
 
 func TestResolvePublicDecisionRoutingPrefersHeader(t *testing.T) {
-	r1 := SAiRouting{Priority: 10, RouterEnabled: true, RouterOnUnmatched: true}
+	r1 := SAiRouting{ModelKey: "other"}
 	r1.Id = "r1"
 	r1.Name = "one"
-	r2 := SAiRouting{Priority: 1, RouterEnabled: true, ModelKey: "auto"}
+	r2 := SAiRouting{ModelKey: "auto"}
 	r2.Id = "r2"
 	r2.Name = "two"
 	got, err := resolvePublicDecisionRouting([]SAiRouting{r1, r2}, "r2", "", "auto")
@@ -145,6 +153,10 @@ func TestResolvePublicDecisionRoutingPrefersHeader(t *testing.T) {
 	}
 	if got == nil || got.Id != "r2" {
 		t.Fatalf("got=%+v", got)
+	}
+	got, err = resolvePublicDecisionRouting([]SAiRouting{r1, r2}, "", "", "auto")
+	if err != nil || got == nil || got.Id != "r2" {
+		t.Fatalf("model_key match got=%+v err=%v", got, err)
 	}
 }
 

@@ -18,14 +18,21 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 )
 
 func resetAiKeyHealthForTest() {
 	aiKeyHealthMu.Lock()
 	aiKeyHealth = map[string]*aiKeyHealthState{}
 	aiKeyHealthMu.Unlock()
+}
+
+func TestIsRetryableAiKeyUpstreamStatusQuota(t *testing.T) {
+	if !IsRetryableAiKeyUpstreamStatus(402) {
+		t.Fatal("402 quota exhaustion must be retryable for failover and health tracking")
+	}
+	if IsRetryableAiKeyUpstreamStatus(400) || IsRetryableAiKeyUpstreamStatus(404) {
+		t.Fatal("upstream client 4xx must not be treated as credential retryable")
+	}
 }
 
 func TestRecordAiKeyFailure_ConsecutiveTriggersCooldown(t *testing.T) {
@@ -169,16 +176,14 @@ func TestAiKeySkipReason(t *testing.T) {
 	t.Run("routing", func(t *testing.T) {
 		resetAiKeyHealthForTest()
 		k := &SAiKey{
-			Secret: "sk-test",
-			Weight: 1,
-			Routing: &api.SAiKeyRouting{
-				AllowedModelKeys: []string{"other-model"},
-			},
+			Secret:           "sk-test",
+			Weight:           1,
+			AllowedModelKeys: []string{"other-model"},
 		}
 		k.Id = "id-route"
 		k.Name = "route-key"
 		reason := aiKeySkipReason(k, "deepseek-v4-pro", nil)
-		if !strings.Contains(reason, "model not allowed by routing") {
+		if !strings.Contains(reason, "model not allowed") {
 			t.Fatalf("got %q", reason)
 		}
 	})

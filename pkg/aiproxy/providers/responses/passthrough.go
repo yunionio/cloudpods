@@ -23,27 +23,46 @@ import (
 	"yunion.io/x/jsonutils"
 
 	"yunion.io/x/onecloud/pkg/aiproxy/providerapi"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/openai"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 )
 
-type passthroughAdapter struct{}
+type passthroughAdapter struct {
+	spec spec.ProviderSpec
+}
 
-func (passthroughAdapter) BuildUpstreamRequest(ctx *providerapi.ChatContext, body *jsonutils.JSONDict, stream bool) (*providerapi.HTTPRequest, error) {
+func newPassthroughAdapter(providerSpec spec.ProviderSpec) passthroughAdapter {
+	return passthroughAdapter{spec: providerSpec}
+}
+
+func (a passthroughAdapter) providerSpec(ctx *providerapi.ChatContext) spec.ProviderSpec {
+	if a.spec != nil {
+		return a.spec
+	}
+	if ctx != nil {
+		return spec.Get(ctx.ProviderKey)
+	}
+	return spec.Get("")
+}
+
+func (a passthroughAdapter) BuildUpstreamRequest(ctx *providerapi.ChatContext, body *jsonutils.JSONDict, stream bool) (*providerapi.HTTPRequest, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("nil chat context")
 	}
 	dup := body.Copy()
 	dup.Set("model", jsonutils.NewString(ctx.UpstreamModel))
-	base := strings.TrimSpace(ctx.BaseURL)
-	return &providerapi.HTTPRequest{
+	req := &providerapi.HTTPRequest{
 		Method: http.MethodPost,
-		URL:    openai.ResponsesURL(base),
+		URL:    a.providerSpec(ctx).ResponsesRequestURL(ctx.BaseURL),
 		Headers: map[string]string{
 			"Authorization": "Bearer " + strings.TrimSpace(ctx.APIKey),
 			"Content-Type":  "application/json",
 		},
 		Body: []byte(dup.String()),
-	}, nil
+	}
+	providers.ApplyHTTPRequestHeaders(ctx.ProviderKey, ctx, req)
+	return req, nil
 }
 
 func (passthroughAdapter) NormalizeResponse(_ providerapi.Provider, body []byte) ([]byte, error) {
@@ -62,20 +81,26 @@ func (passthroughAdapter) ConvertStreamPayload(_ interface{}, _ []byte, _ bool) 
 	return nil, nil
 }
 
-func (passthroughAdapter) BuildSubResourceRequest(ctx *providerapi.ChatContext, method, responseID, subAction string, query url.Values) (*providerapi.HTTPRequest, error) {
+func (a passthroughAdapter) BuildSubResourceRequest(ctx *providerapi.ChatContext, method, responseID, subAction string, query url.Values) (*providerapi.HTTPRequest, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("nil chat context")
 	}
-	rawURL := openai.ResponsesSubResourceURL(ctx.BaseURL, responseID, subAction)
+	providerSpec := a.providerSpec(ctx)
+	if !providerSpec.SupportsResponsesSubResource() {
+		return nil, providerapi.ErrResponsesSubResourceNotSupported
+	}
+	rawURL := providerSpec.ResponsesSubResourceURL(ctx.BaseURL, responseID, subAction)
 	if len(query) > 0 {
 		rawURL = openai.AppendQuery(rawURL, query)
 	}
-	return &providerapi.HTTPRequest{
+	req := &providerapi.HTTPRequest{
 		Method: strings.ToUpper(strings.TrimSpace(method)),
 		URL:    rawURL,
 		Headers: map[string]string{
 			"Authorization": "Bearer " + strings.TrimSpace(ctx.APIKey),
 			"Content-Type":  "application/json",
 		},
-	}, nil
+	}
+	providers.ApplyHTTPRequestHeaders(ctx.ProviderKey, ctx, req)
+	return req, nil
 }
