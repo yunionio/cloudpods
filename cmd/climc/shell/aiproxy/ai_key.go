@@ -17,6 +17,7 @@ package aiproxy
 import (
 	"yunion.io/x/onecloud/cmd/climc/shell"
 	apmodules "yunion.io/x/onecloud/pkg/mcclient/modules/aiproxy"
+	"yunion.io/x/onecloud/pkg/mcclient/options"
 	apoptions "yunion.io/x/onecloud/pkg/mcclient/options/aiproxy"
 )
 
@@ -27,5 +28,7 @@ func init() {
 	cmd.Show(new(apoptions.AiKeyShowOptions))
 	cmd.Update(new(apoptions.AiKeyUpdateOptions))
 	cmd.Delete(new(apoptions.AiKeyDeleteOptions))
+	cmd.Perform("recover", new(apoptions.AiKeyRecoverOptions))
+	cmd.Perform("test-connectivity", new(options.BaseIdOptions))
 	registerEnableDisable(cmd)
 }

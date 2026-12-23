@@ -17,6 +17,7 @@ package models
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"yunion.io/x/pkg/utils"
 )
@@ -153,5 +154,50 @@ func TestMigrateVirtualKeySetsHash(t *testing.T) {
 	}
 	if m.VirtualKeyHash == "" || !strings.EqualFold(m.VirtualKeyHash, virtualKeyDigest(plain)) {
 		t.Fatalf("migrated hash=%q", m.VirtualKeyHash)
+	}
+}
+
+func TestVirtualKeySecretForReveal(t *testing.T) {
+	plain := "sk-0123456789abcdef0123456789abcdef"
+	m := &SAiVirtualKey{VirtualKey: plain}
+	m.Id = "vk-reveal-1"
+	m.Name = "app-key"
+	if err := m.sealVirtualKey(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := virtualKeySecretForReveal(m)
+	if err != nil {
+		t.Fatalf("reveal active key: %v", err)
+	}
+	if got != plain {
+		t.Fatalf("revealed secret = %q want %q", got, plain)
+	}
+	note := virtualKeyRevealAuditNote(m)
+	if strings.Contains(note, plain) || strings.Contains(note, m.VirtualKey) {
+		t.Fatalf("audit note must not include secret/ciphertext: %q", note)
+	}
+
+	revoked := *m
+	revoked.RevokedAt = revoked.CreatedAt.Add(time.Hour)
+	if _, err := virtualKeySecretForReveal(&revoked); err == nil {
+		t.Fatal("revoked key must not reveal")
+	}
+
+	badHash := *m
+	badHash.VirtualKeyHash = virtualKeyDigest("sk-other")
+	if _, err := virtualKeySecretForReveal(&badHash); err == nil {
+		t.Fatal("hash mismatch must not reveal")
+	}
+	if err := func() error { _, err := virtualKeySecretForReveal(&badHash); return err }(); strings.Contains(err.Error(), plain) || strings.Contains(err.Error(), m.VirtualKey) {
+		t.Fatalf("reveal error leaked secret/ciphertext: %v", err)
+	}
+
+	empty := &SAiVirtualKey{}
+	empty.Id = "vk-reveal-empty"
+	if _, err := virtualKeySecretForReveal(empty); err == nil {
+		t.Fatal("empty secret must not reveal")
+	}
+	if _, err := virtualKeySecretForReveal(nil); err == nil {
+		t.Fatal("nil key must not reveal")
 	}
 }

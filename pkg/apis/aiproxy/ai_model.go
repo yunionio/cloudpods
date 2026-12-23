@@ -17,6 +17,7 @@ package aiproxy
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"yunion.io/x/onecloud/pkg/apis"
 )
@@ -36,62 +37,64 @@ type AiModelCreateInput struct {
 	apis.VirtualResourceCreateInput
 	apis.EnabledBaseResourceCreateInput
 
-	AiProviderId     string          `json:"ai_provider_id"`
-	ModelKey         string          `json:"model_key"`
-	ContextWindow    int             `json:"context_window"`
-	VisualProviderId string          `json:"visual_provider_id"`
-	VisualModelKey   string          `json:"visual_model_key"`
-	Config           *SAiModelConfig `json:"config"`
+	AiProviderId       string           `json:"ai_provider_id"`
+	ModelKey           string           `json:"model_key"`
+	ContextWindow      int              `json:"context_window"`
+	Config             *SAiModelConfig  `json:"config"`
+	SupportedEndpoints []string         `json:"supported_endpoints,omitempty"`
+	Pricing            *SAiModelPricing `json:"pricing,omitempty"`
+	CostTier           string           `json:"cost_tier,omitempty"`
+	CapabilityTier     string           `json:"capability_tier,omitempty"`
+	Source             string           `json:"source,omitempty"`
 }
 
 type AiModelUpdateInput struct {
 	apis.VirtualResourceBaseUpdateInput
 
-	AiProviderId     string          `json:"ai_provider_id"`
-	ModelKey         string          `json:"model_key"`
-	ContextWindow    *int            `json:"context_window"`
-	VisualProviderId string          `json:"visual_provider_id"`
-	VisualModelKey   string          `json:"visual_model_key"`
-	Enabled          *bool           `json:"enabled"`
-	Config           *SAiModelConfig `json:"config"`
+	AiProviderId       string           `json:"ai_provider_id"`
+	ModelKey           string           `json:"model_key"`
+	ContextWindow      *int             `json:"context_window"`
+	Enabled            *bool            `json:"enabled"`
+	Config             *SAiModelConfig  `json:"config"`
+	SupportedEndpoints []string         `json:"supported_endpoints,omitempty"`
+	Pricing            *SAiModelPricing `json:"pricing,omitempty"`
+	CostTier           string           `json:"cost_tier,omitempty"`
+	CapabilityTier     string           `json:"capability_tier,omitempty"`
+	Source             string           `json:"source,omitempty"`
 }
 
 type AiModelDetails struct {
 	apis.VirtualResourceDetails
 
-	AiProviderId       string          `json:"ai_provider_id"`
-	AiProviderName     string          `json:"ai_provider_name"`
-	ModelKey           string          `json:"model_key"`
-	VisualProviderId   string          `json:"visual_provider_id"`
-	VisualProviderName string          `json:"visual_provider_name"`
-	VisualProviderKey  string          `json:"visual_provider_key"`
-	VisualModelKey     string          `json:"visual_model_key"`
-	VisualActive       bool            `json:"visual_active"`
-	Config             *SAiModelConfig `json:"config"`
-	ContextWindow      int             `json:"context_window,omitempty"`
-	InputModalities    []string        `json:"input_modalities,omitempty"`
+	AiProviderId            string           `json:"ai_provider_id"`
+	AiProviderName          string           `json:"ai_provider_name"`
+	AiProviderMissing       bool             `json:"ai_provider_missing,omitempty"`
+	ProviderEnabled         bool             `json:"provider_enabled"`
+	ProviderHasCredential   bool             `json:"provider_has_usable_credential"`
+	ModelKey                string           `json:"model_key"`
+	Config                  *SAiModelConfig  `json:"config"`
+	ContextWindow           int              `json:"context_window,omitempty"`
+	ContextWindowSuggestion int              `json:"context_window_suggestion,omitempty"`
+	ContextWindowSource     string           `json:"context_window_source,omitempty"`
+	InputModalities         []string         `json:"input_modalities,omitempty"`
+	SupportedEndpoints      []string         `json:"supported_endpoints,omitempty"`
+	Pricing                 *SAiModelPricing `json:"pricing,omitempty"`
+	Unpriced                bool             `json:"unpriced"`
+	CostTier                string           `json:"cost_tier,omitempty"`
+	CapabilityTier          string           `json:"capability_tier,omitempty"`
+	Source                  string           `json:"source,omitempty"`
+	LastSyncedAt            time.Time        `json:"last_synced_at,omitempty"`
 }
 
 // SAiModelConfig stores per-model capability and extension settings.
 type SAiModelConfig struct {
+	// Version is the config schema version (0/1 accepted; stored as 1).
+	Version int `json:"version,omitempty"`
 	// Category is the model's serving task (llm, embedding, reranker, image, ...).
 	// Empty means chat-like, preserving behavior for legacy rows.
 	Category string `json:"category,omitempty"`
 	// InputModalities declares native model modalities (e.g. text, image).
-	InputModalities []string            `json:"input_modalities,omitempty"`
-	Extensions      *SAiModelExtensions `json:"extensions,omitempty"`
-}
-
-type SAiModelExtensions struct {
-	Visual *SAiModelVisualConfig `json:"visual,omitempty"`
-}
-
-// SAiModelVisualConfig enables tool-delegated vision for text-only upstream models.
-// visual_provider_id / visual_model_key live on ai_model columns, not in this JSON.
-type SAiModelVisualConfig struct {
-	Enabled   bool `json:"enabled"`
-	MaxRounds int  `json:"max_rounds,omitempty"`
-	MaxTokens int  `json:"max_tokens,omitempty"`
+	InputModalities []string `json:"input_modalities,omitempty"`
 }
 
 // String implements gotypes.ISerializable for sqlchemy JSON/compound columns.
@@ -111,10 +114,10 @@ func (c *SAiModelConfig) IsZero() bool {
 	if c == nil {
 		return true
 	}
-	if NormalizeModelCategory(c.Category) != "" || len(c.InputModalities) > 0 {
+	if c.Version != 0 || NormalizeModelCategory(c.Category) != "" || len(c.InputModalities) > 0 {
 		return false
 	}
-	return c.Extensions == nil || c.Extensions.Visual == nil
+	return true
 }
 
 // NormalizedCategory returns the trimmed lowercase category ("" for legacy rows).
@@ -131,11 +134,6 @@ func (cfg *SAiModelConfig) CategoryOrLLM() string {
 		return c
 	}
 	return ModelCategoryLLM
-}
-
-// VisualEnabled reports whether visual extension is configured and enabled.
-func (cfg *SAiModelConfig) VisualEnabled() bool {
-	return cfg != nil && cfg.Extensions != nil && cfg.Extensions.Visual != nil && cfg.Extensions.Visual.Enabled
 }
 
 // HasImageInput reports whether stored input_modalities includes image.
@@ -170,14 +168,10 @@ func (cfg *SAiModelConfig) NormalizedInputModalities() []string {
 }
 
 // InputModalitiesForCatalog returns Codex/OpenAI input_modalities for this model config.
-// Prefers explicit input_modalities; falls back to visual-delegation implying text+image,
-// and to text-only for embedding/reranker models.
+// It uses explicit input_modalities, falling back to text-only for embedding/reranker models.
 func (cfg *SAiModelConfig) InputModalitiesForCatalog() []string {
 	if mods := cfg.NormalizedInputModalities(); len(mods) > 0 {
 		return mods
-	}
-	if cfg.VisualEnabled() {
-		return []string{"text", "image"}
 	}
 	switch cfg.NormalizedCategory() {
 	case ModelCategoryEmbedding, ModelCategoryReranker:

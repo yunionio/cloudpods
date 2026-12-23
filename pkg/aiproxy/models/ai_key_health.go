@@ -15,8 +15,14 @@
 package models
 
 import (
+	"context"
+	"strings"
 	"sync"
 	"time"
+
+	"yunion.io/x/sqlchemy"
+
+	"yunion.io/x/onecloud/pkg/aiproxy/engine"
 )
 
 const (
@@ -85,7 +91,9 @@ func aiKeyHealthInfo(keyId string) aiKeyHealthSnapshot {
 	return info
 }
 
-// dynamicAiKeyWeightMultiplier returns 0-100 applied to configured ai_key.weight (100 = full weight).
+// dynamicAiKeyWeightMultiplier is retained for legacy health diagnostics and
+// tests only. Credential selection treats health strictly as a hard filter and
+// never applies this multiplier to ai_key.weight.
 func dynamicAiKeyWeightMultiplier(keyId string) int {
 	if keyId == "" {
 		return aiKeyHealthMaxScore
@@ -117,11 +125,78 @@ func dynamicAiKeyWeightMultiplier(keyId string) int {
 	return st.score
 }
 
-// RecordAiKeySuccess boosts dynamic weight after a successful upstream call.
-func RecordAiKeySuccess(keyId string) {
+func optionalRequestID(requestID []string) string {
+	if len(requestID) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(requestID[0])
+}
+
+// RecordAiKeySuccess clears persisted credential health after a successful upstream call.
+func RecordAiKeySuccess(keyId string, requestID ...string) {
 	if keyId == "" {
 		return
 	}
+	if !healthDBReady() {
+		recordLegacyAiKeySuccess(keyId)
+		return
+	}
+	if err := markAiKeySuccessDBWithRequest(context.Background(), keyId, time.Now().UTC(), optionalRequestID(requestID)); err != nil {
+		// Legacy in-memory fallback keeps tests without a DB usable; production
+		// reads health from DB columns.
+		recordLegacyAiKeySuccess(keyId)
+	}
+}
+
+// RecordAiKeyFailure updates persisted credential health from a legacy HTTP status.
+func RecordAiKeyFailure(keyId string, statusCode int, requestID ...string) {
+	RecordAiKeyFailureWithReason(keyId, statusCode, optionalRequestID(requestID), "")
+}
+
+// RecordAiKeyFailureWithReason updates persisted credential health and stores
+// the upstream error detail in the health event reason field.
+func RecordAiKeyFailureWithReason(keyId string, statusCode int, requestID, reason string) {
+	if keyId == "" || !IsRetryableAiKeyUpstreamStatus(statusCode) {
+		return
+	}
+	class := classifyAiKeyStatus(statusCode)
+	if !healthDBReady() {
+		recordLegacyAiKeyFailure(keyId, statusCode)
+		return
+	}
+	_, err := markAiKeyFailureDB(context.Background(), keyId, class, time.Time{}, strings.TrimSpace(requestID), statusCode, reason)
+	if err != nil {
+		recordLegacyAiKeyFailure(keyId, statusCode)
+	}
+}
+
+// RecordAiKeyFailureClass updates persisted health with an explicit normalized class.
+func RecordAiKeyFailureClass(keyId string, class engine.ErrorClass, statusCode int, until time.Time, requestID string) error {
+	if keyId == "" {
+		return nil
+	}
+	_, err := markAiKeyFailureDB(context.Background(), keyId, class, until, requestID, statusCode)
+	return err
+}
+
+func classifyAiKeyStatus(statusCode int) engine.ErrorClass {
+	switch {
+	case statusCode == 401 || statusCode == 403:
+		return engine.ErrorClassAuth
+	case statusCode == 429:
+		return engine.ErrorClassRateLimit
+	case statusCode == 402:
+		return engine.ErrorClassQuota
+	case statusCode >= 500 && statusCode <= 599:
+		return engine.ErrorClassServer
+	case statusCode == 0:
+		return engine.ErrorClassTimeout
+	default:
+		return engine.ErrorClassClient
+	}
+}
+
+func recordLegacyAiKeySuccess(keyId string) {
 	st := getAiKeyHealth(keyId)
 	aiKeyHealthMu.Lock()
 	defer aiKeyHealthMu.Unlock()
@@ -133,8 +208,7 @@ func RecordAiKeySuccess(keyId string) {
 	}
 }
 
-// RecordAiKeyFailure reduces dynamic weight when upstream rejects a key (429/401/5xx etc.).
-func RecordAiKeyFailure(keyId string, statusCode int) {
+func recordLegacyAiKeyFailure(keyId string, statusCode int) {
 	if keyId == "" || !IsRetryableAiKeyUpstreamStatus(statusCode) {
 		return
 	}
@@ -146,7 +220,6 @@ func RecordAiKeyFailure(keyId string, statusCode int) {
 	if st.score < 0 {
 		st.score = 0
 	}
-	// Enter cooldown on streak or when score is exhausted (avoids permanent blacklist).
 	if st.consecutiveFails >= aiKeyHealthCooldownAfter || st.score <= 0 {
 		st.cooldownUntil = time.Now().Add(aiKeyHealthCooldownPeriod)
 		st.score = 0
@@ -159,11 +232,20 @@ func IsRetryableAiKeyUpstreamStatus(statusCode int) bool {
 		return true
 	}
 	switch {
-	case statusCode == 401, statusCode == 403, statusCode == 429:
+	case statusCode == 401, statusCode == 402, statusCode == 403, statusCode == 429:
 		return true
 	case statusCode >= 500 && statusCode <= 599:
 		return true
 	default:
 		return false
 	}
+}
+
+func healthDBReady() (ready bool) {
+	defer func() {
+		if recover() != nil {
+			ready = false
+		}
+	}()
+	return sqlchemy.GetDB() != nil
 }

@@ -146,7 +146,7 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 
 	vk := extractVirtualKey(r)
 	userCred := auth.AdminCredential()
-	up, err := models.ResolveChatUpstream(ctx, userCred, vk, dict, extractRoutingId(r))
+	up, err := models.ResolveChatUpstreamForProtocol(ctx, userCred, vk, dict, extractRoutingId(r), api.ProviderAPIModeOpenAI)
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
 		fillAPILogFromUpstream(rec, up)
@@ -164,10 +164,10 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := models.TakeVirtualKeyRequestsPerMinute(up.VirtualKeyId, up.RequestsPerMinute); err != nil {
+	if err := models.AdmitVirtualKeyRequest(ctx, up.VirtualKeyId, time.Now().UTC()); err != nil {
 		dbg.Error("rate limit: %v", err)
-		failAPILogRecord(rec, http.StatusInternalServerError, "rate_limit", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		failAPILogRecord(rec, aiProxyErrorStatus(err), aiProxyErrorCode(err), err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 	var vkLim *api.SAiVirtualKeyLimits
@@ -185,7 +185,8 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 
 	isStream := rec.Stream
 	prov := providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
-	chatCtx := providers.ChatContextFromUpstream(up.ProviderKey, up.BaseURL, up.APIKey, up.UpstreamModel, up.APIMode)
+	chatCtx := up.ProviderContext()
+	markAPILogChatForwardMode(rec, up, prov)
 	if _, err := prov.BuildUpstreamRequest(chatCtx, dict, isStream); err != nil {
 		dbg.Error("provider request: %v", err)
 		failAPILogRecord(rec, http.StatusBadRequest, "provider_request", err)
@@ -206,6 +207,9 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 
 	if !isStream {
 		resp, uerr := upstreamWithKeyFailover(ctx, up, timeout, buildUpstream)
+		fillAPILogFromUpstream(rec, up)
+		prov = providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
+		markAPILogChatForwardMode(rec, up, prov)
 		if uerr != nil {
 			dbg.Error("upstream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 			recordUpstreamError(rec, uerr)
@@ -227,8 +231,12 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 
 	ch, uerr := upstreamStreamWithKeyFailover(ctx, up, timeout, buildUpstream, func(reqCtx context.Context, upReq *upstream.Request) (<-chan upstream.StreamChunk, *upstream.Error) {
-		return providerStreamChunks(reqCtx, up, upReq, prov, dbg)
+		currentProv := providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
+		return providerStreamChunks(reqCtx, up, upReq, currentProv, dbg)
 	})
+	fillAPILogFromUpstream(rec, up)
+	prov = providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
+	markAPILogChatForwardMode(rec, up, prov)
 	if uerr != nil {
 		dbg.Error("upstream stream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 		recordUpstreamError(rec, uerr)
@@ -262,7 +270,7 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 			streamOK = false
 			rec.Success = false
 			rec.ErrorCode, rec.ErrorMessage = parseUpstreamErrorInfo(chunk.Data)
-			models.RecordAiKeyFailure(up.AiKeyId, parseUpstreamErrorStatus(chunk.Data))
+			models.RecordAiKeyFailureWithReason(up.AiKeyId, parseUpstreamErrorStatus(chunk.Data), rec.RequestID, rec.ErrorMessage)
 			clientSeq++
 			dbg.ClientStreamData(clientSeq, chunk.Data)
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk.Data)
@@ -278,7 +286,7 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 	flushIf(w)
 	finishAPILogStream(rec, streamOK, sawUsage)
 	if streamOK {
-		models.RecordAiKeySuccess(up.AiKeyId)
+		models.RecordAiKeySuccess(up.AiKeyId, rec.RequestID)
 	}
 }
 
@@ -293,6 +301,7 @@ func recordUpstreamError(rec *chatlog.Record, uerr *upstream.Error) {
 	rec.Success = false
 	rec.ErrorCode = "upstream_error"
 	if uerr != nil {
+		rec.ErrorClass = strings.TrimSpace(uerr.ErrorClass)
 		rec.ErrorMessage = uerr.Error()
 		if len(uerr.Body) > 0 {
 			if code, msg := parseUpstreamErrorInfo(uerr.Body); code != "" || msg != "" {
@@ -302,6 +311,20 @@ func recordUpstreamError(rec *chatlog.Record, uerr *upstream.Error) {
 				}
 			}
 		}
+	}
+	if last := rec.LastFailedAttempt(); last != nil {
+		if strings.TrimSpace(last.ErrorCode) != "" {
+			rec.ErrorCode = last.ErrorCode
+		}
+		if strings.TrimSpace(last.ErrorClass) != "" {
+			rec.ErrorClass = last.ErrorClass
+		}
+		if strings.TrimSpace(last.ErrorMessage) != "" {
+			rec.ErrorMessage = last.ErrorMessage
+		}
+	}
+	if rec.ErrorCode == "" {
+		rec.ErrorCode = "upstream_error"
 	}
 }
 
@@ -348,11 +371,25 @@ func parseUpstreamErrorStatus(data []byte) int {
 	}
 }
 
+func markAPILogChatForwardMode(rec *chatlog.Record, up *models.ChatUpstream, prov providers.Provider) {
+	if rec == nil || up == nil {
+		return
+	}
+	chatCtx := up.ProviderContext()
+	passthrough := prov != nil && providers.OpenAIStreamPassthrough(prov, chatCtx)
+	adapter := ""
+	if !passthrough {
+		adapter = providers.ChatForwardAdapter(up.ProviderKey, up.APIMode)
+		if adapter == "" {
+			adapter = "provider_" + strings.ToLower(strings.TrimSpace(up.ProviderKey))
+		}
+	}
+	markAPILogForwardMode(rec, passthrough, adapter)
+}
+
 func buildProviderUpstream(up *models.ChatUpstream, dict *jsonutils.JSONDict, isStream bool) (*upstream.Request, error) {
 	prov := providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
-	httpReq, err := prov.BuildUpstreamRequest(providers.ChatContextFromUpstream(
-		up.ProviderKey, up.BaseURL, up.APIKey, up.UpstreamModel, up.APIMode,
-	), dict, isStream)
+	httpReq, err := prov.BuildUpstreamRequest(up.ProviderContext(), dict, isStream)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +403,7 @@ func providerStreamChunks(
 	prov providers.Provider,
 	dbg *ProxyDebugSession,
 ) (<-chan upstream.StreamChunk, *upstream.Error) {
-	chatCtx := providers.ChatContextFromUpstream(up.ProviderKey, up.BaseURL, up.APIKey, up.UpstreamModel, up.APIMode)
+	chatCtx := up.ProviderContext()
 	if providers.OpenAIStreamPassthrough(prov, chatCtx) {
 		ch, uerr := upstream.ChatCompletionStream(ctx, upReq)
 		if uerr != nil {

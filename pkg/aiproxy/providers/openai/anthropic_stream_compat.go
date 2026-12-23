@@ -27,18 +27,20 @@ type AnthropicStreamEvent struct {
 
 // AnthropicStreamConverter converts OpenAI chat.completion.chunk SSE payloads to Anthropic SSE events.
 type AnthropicStreamConverter struct {
-	requestModel   string
-	messageStarted bool
-	hasOpenBlock   bool
-	openBlockIndex int
-	closingEmitted bool
-	messageID      string
-	model          string
-	stopReason     string
-	inputTokens    int
-	outputTokens   int
-	blockIndex     int
-	activeTools    map[int]*streamToolState
+	requestModel        string
+	messageStarted      bool
+	hasOpenBlock        bool
+	openBlockIndex      int
+	closingEmitted      bool
+	messageID           string
+	model               string
+	stopReason          string
+	inputTokens         int
+	outputTokens        int
+	cacheReadTokens     int
+	cacheCreationTokens int
+	blockIndex          int
+	activeTools         map[int]*streamToolState
 }
 
 type streamToolState struct {
@@ -80,10 +82,7 @@ func (s *AnthropicStreamConverter) Feed(payload []byte, endOfStream bool) ([]Ant
 			} `json:"delta"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-		} `json:"usage"`
+		Usage *UsagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(payload, &chunk); err != nil {
 		return nil, nil
@@ -95,8 +94,7 @@ func (s *AnthropicStreamConverter) Feed(payload []byte, endOfStream bool) ([]Ant
 		s.model = chunk.Model
 	}
 	if chunk.Usage != nil {
-		s.inputTokens = chunk.Usage.PromptTokens
-		s.outputTokens = chunk.Usage.CompletionTokens
+		s.applyUsage(*chunk.Usage)
 	}
 	var out []AnthropicStreamEvent
 	if chunk.Usage != nil && len(chunk.Choices) == 0 {
@@ -152,6 +150,24 @@ func (s *AnthropicStreamConverter) Feed(payload []byte, endOfStream bool) ([]Ant
 		out = append(out, closing...)
 	}
 	return out, nil
+}
+
+func (s *AnthropicStreamConverter) applyUsage(u UsagePayload) {
+	promptTotal := u.ChatPromptTokens()
+	cachedRead := u.CacheReadTokens()
+	cacheCreation := u.CacheCreationTokens()
+	if promptTotal > 0 || cachedRead > 0 || cacheCreation > 0 {
+		uncached := promptTotal - cachedRead - cacheCreation
+		if uncached < 0 {
+			uncached = 0
+		}
+		s.inputTokens = uncached
+		s.cacheReadTokens = cachedRead
+		s.cacheCreationTokens = cacheCreation
+	}
+	if completion := u.ChatCompletionTokens(); completion > 0 {
+		s.outputTokens = completion
+	}
 }
 
 func (s *AnthropicStreamConverter) emitMessageStart() ([]AnthropicStreamEvent, error) {
@@ -322,9 +338,7 @@ func (s *AnthropicStreamConverter) emitClosing() ([]AnthropicStreamEvent, error)
 			"stop_reason":   stopReason,
 			"stop_sequence": nil,
 		},
-		"usage": map[string]interface{}{
-			"output_tokens": s.outputTokens,
-		},
+		"usage": NewAnthropicUsage(s.inputTokens, s.outputTokens, s.cacheReadTokens, s.cacheCreationTokens),
 	})
 	if err != nil {
 		return nil, err

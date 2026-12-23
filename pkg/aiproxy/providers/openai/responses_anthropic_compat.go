@@ -261,11 +261,8 @@ func AnthropicMessagesToResponses(body []byte, state *ResponsesConvertState) ([]
 			Name      string          `json:"name"`
 			Input     json.RawMessage `json:"input"`
 		} `json:"content"`
-		StopReason string `json:"stop_reason"`
-		Usage      struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
-		} `json:"usage"`
+		StopReason string       `json:"stop_reason"`
+		Usage      UsagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("invalid anthropic response: %w", err)
@@ -329,11 +326,7 @@ func AnthropicMessagesToResponses(body []byte, state *ResponsesConvertState) ([]
 		"model":       resp.Model,
 		"output":      output,
 		"output_text": strings.Join(textParts, ""),
-		"usage": map[string]interface{}{
-			"input_tokens":  resp.Usage.InputTokens,
-			"output_tokens": resp.Usage.OutputTokens,
-			"total_tokens":  resp.Usage.InputTokens + resp.Usage.OutputTokens,
-		},
+		"usage":       AnthropicUsageToResponses(resp.Usage),
 	}
 	return json.Marshal(out)
 }

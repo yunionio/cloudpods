@@ -16,7 +16,9 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"yunion.io/x/log"
@@ -28,6 +30,8 @@ import (
 	"yunion.io/x/onecloud/pkg/aiproxy/models"
 	"yunion.io/x/onecloud/pkg/aiproxy/options"
 	apolicy "yunion.io/x/onecloud/pkg/aiproxy/policy"
+	"yunion.io/x/onecloud/pkg/aiproxy/requestlog"
+	"yunion.io/x/onecloud/pkg/aiproxy/requestlog/s3jsonl"
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/cloudcommon"
 	app_common "yunion.io/x/onecloud/pkg/cloudcommon/app"
@@ -48,19 +52,13 @@ func StartService() {
 	if err := models.InitLocalProxyNodeId(opts, opts.IsSlaveNode); err != nil {
 		log.Fatalf("init local proxy node id: %v", err)
 	}
-	chatlog.Configure(chatlog.Options{
-		Enabled:               opts.APILogEnabled,
-		LocalDir:              opts.APILogLocalDir,
-		UploadEnabled:         opts.APILogUploadEnabled,
-		UploadIntervalSeconds: opts.APILogUploadIntervalSeconds,
-		SegmentMinutes:        opts.APILogSegmentMinutes,
-		S3Endpoint:            opts.APILogS3Endpoint,
-		S3AccessKey:           opts.APILogS3AccessKey,
-		S3SecretKey:           opts.APILogS3SecretKey,
-		S3Bucket:              opts.APILogS3Bucket,
-		S3Secure:              opts.APILogS3Secure,
-		S3Prefix:              opts.APILogS3Prefix,
-		Instance:              models.CurrentProxyNodeId(),
+	requestLogStore, err := buildRequestLogStore(opts)
+	if err != nil {
+		log.Fatalf("configure request log store: %v", err)
+	}
+	requestlog.Configure(requestLogStore, requestlog.Config{
+		Enabled:       opts.APILogEnabled && opts.APILogUploadEnabled,
+		FlushInterval: time.Duration(opts.APILogUploadIntervalSeconds) * time.Second,
 	})
 	configureLangfuse := func(o *options.SAiProxyOptions) {
 		langfuse.Configure(langfuse.Options{
@@ -76,7 +74,7 @@ func StartService() {
 	defer langfuse.Close()
 	uploadCtx, stopUpload := context.WithCancel(context.Background())
 	defer stopUpload()
-	chatlog.StartUploader(uploadCtx)
+	requestlog.Start(uploadCtx)
 
 	app_common.InitAuth(commonOpts, func() {
 		log.Infof("Auth complete!!")
@@ -133,9 +131,34 @@ func StartService() {
 
 	app_common.ServeForeverWithCleanup(app, baseOpts, func() {
 		stopUpload()
-		if err := chatlog.Flush(); err != nil {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := requestlog.Flush(flushCtx); err != nil {
 			log.Errorf("flush aiproxy chat log: %v", err)
 		}
+		cancel()
 		cloudcommon.CloseDB()
 	})
+}
+
+func buildRequestLogStore(opts *options.SAiProxyOptions) (requestlog.Store, error) {
+	backend := strings.ToLower(strings.TrimSpace(opts.APILogStore))
+	switch backend {
+	case "", "s3", "s3jsonl":
+		return s3jsonl.New(s3jsonl.Options{
+			Enabled:               opts.APILogEnabled,
+			LocalDir:              opts.APILogLocalDir,
+			UploadEnabled:         opts.APILogUploadEnabled,
+			UploadIntervalSeconds: opts.APILogUploadIntervalSeconds,
+			SegmentMinutes:        opts.APILogSegmentMinutes,
+			S3Endpoint:            opts.APILogS3Endpoint,
+			S3AccessKey:           opts.APILogS3AccessKey,
+			S3SecretKey:           opts.APILogS3SecretKey,
+			S3Bucket:              opts.APILogS3Bucket,
+			S3Secure:              opts.APILogS3Secure,
+			S3Prefix:              opts.APILogS3Prefix,
+			Instance:              models.CurrentProxyNodeId(),
+		}), nil
+	default:
+		return nil, fmt.Errorf("unsupported API log store backend %q", opts.APILogStore)
+	}
 }

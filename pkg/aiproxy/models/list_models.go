@@ -22,6 +22,7 @@ import (
 
 	"yunion.io/x/pkg/errors"
 
+	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/mcclient"
 )
 
@@ -34,82 +35,78 @@ type ModelsListEntry struct {
 	ContextWindow   int      `json:"context_window,omitempty"`
 	InputModalities []string `json:"input_modalities,omitempty"`
 	// Category is the model serving task (llm, embedding, reranker, ...). Omitted for legacy rows.
-	Category string `json:"category,omitempty"`
+	Category           string   `json:"category,omitempty"`
+	SupportedEndpoints []string `json:"supported_endpoints,omitempty"`
+	CapabilityTier     string   `json:"capability_tier,omitempty"`
+	CostTier           string   `json:"cost_tier,omitempty"`
 }
 
-// ListModelsForVirtualKey returns OpenAI-compatible model ids reachable by the virtual key
-// on the current aiproxy node (project ai_routing -> ai_routing_model -> ai_model).
+// ListModelsForVirtualKey returns OpenAI-compatible model ids reachable by the virtual key.
+// Each authorized, enabled route exposes its model_key (the public client-facing model id);
+// capability metadata is taken from the first usable enabled target model.
 func ListModelsForVirtualKey(ctx context.Context, userCred mcclient.TokenCredential, virtualKey string) ([]ModelsListEntry, error) {
 	vk, err := loadEnabledVirtualKey(virtualKey)
 	if err != nil {
 		return nil, err
 	}
-	rpm := 0
-	if vk.Limits != nil {
-		rpm = vk.Limits.RequestsPerMinute
-	}
-	if err := TakeVirtualKeyRequestsPerMinute(vk.Id, rpm); err != nil {
+	if err := AdmitVirtualKeyRequest(ctx, vk.Id, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 	routings, err := listProjectRoutingsForVirtualKey(ctx, userCred, vk)
 	if err != nil {
 		return nil, err
 	}
-	currentNode := CurrentProxyNodeId()
-	routingById := make(map[string]*SAiRouting, len(routings))
+	authorized := make([]SAiRouting, 0, len(routings))
 	routingIds := make([]string, 0, len(routings))
 	for i := range routings {
-		routingById[routings[i].Id] = &routings[i]
-		if proxyNodeScopeMatches(routings[i].AiProxyNodeId, currentNode) {
-			routingIds = append(routingIds, routings[i].Id)
+		allowed, aerr := virtualKeyAllowsRoute(vk, routings[i].Id)
+		if aerr != nil {
+			return nil, errors.Wrap(aerr, "check route authorization")
 		}
+		if !allowed || strings.TrimSpace(routings[i].ModelKey) == "" {
+			continue
+		}
+		authorized = append(authorized, routings[i])
+		routingIds = append(routingIds, routings[i].Id)
 	}
-	if len(routingIds) == 0 {
+	if len(authorized) == 0 {
 		return nil, nil
 	}
 
 	entries := make([]SAiRoutingModel, 0, 16)
-	q := AiRoutingModelManager.Query().In("ai_routing_id", routingIds).Equals("enabled", true)
-	if err := q.All(&entries); err != nil {
+	if err := AiRoutingModelManager.Query().
+		In("ai_routing_id", routingIds).
+		Equals("enabled", true).
+		Asc("priority").Asc("id").All(&entries); err != nil {
 		return nil, errors.Wrap(err, "list ai_routing_models")
 	}
-
-	providerIds := make([]string, 0, len(entries))
 	modelIds := make([]string, 0, len(entries))
 	for i := range entries {
-		providerIds = append(providerIds, entries[i].AiProviderId)
 		modelIds = append(modelIds, entries[i].AiModelId)
-	}
-
-	providers, err := fetchEnabledAiProvidersByIds(providerIds)
-	if err != nil {
-		return nil, err
 	}
 	modelsById, err := fetchEnabledAiModelsByIds(modelIds)
 	if err != nil {
 		return nil, err
 	}
-
-	firstProviderByRouting := make(map[string]string, len(routingIds))
-	for i := range entries {
-		routingId := entries[i].AiRoutingId
-		if _, ok := firstProviderByRouting[routingId]; ok {
-			continue
-		}
-		if prov := providers[entries[i].AiProviderId]; prov != nil {
-			firstProviderByRouting[routingId] = strings.TrimSpace(prov.ProviderKey)
-		}
+	providerIds := make([]string, 0, len(modelsById))
+	for _, mdl := range modelsById {
+		providerIds = append(providerIds, mdl.AiProviderId)
+	}
+	providers, err := fetchEnabledAiProvidersByIds(providerIds)
+	if err != nil {
+		return nil, err
 	}
 
-	seen := make(map[string]ModelsListEntry, len(entries)+len(routingIds))
-	created := time.Now().Unix()
+	entriesByRouting := make(map[string][]*SAiRoutingModel, len(routingIds))
+	for i := range entries {
+		e := &entries[i]
+		entriesByRouting[e.AiRoutingId] = append(entriesByRouting[e.AiRoutingId], e)
+	}
 
-	// Pass 1: ai_routing.model_key is itself a client-facing model id.
-	for i := range routings {
-		routing := &routings[i]
-		if !proxyNodeScopeMatches(routing.AiProxyNodeId, currentNode) {
-			continue
-		}
+	seen := make(map[string]ModelsListEntry, len(authorized))
+	created := time.Now().Unix()
+	for i := range authorized {
+		routing := &authorized[i]
 		id := strings.TrimSpace(routing.ModelKey)
 		if id == "" {
 			continue
@@ -117,59 +114,24 @@ func ListModelsForVirtualKey(ctx context.Context, userCred mcclient.TokenCredent
 		if _, ok := seen[id]; ok {
 			continue
 		}
-		seen[id] = modelsListEntryFromModel(
-			id,
-			firstProviderByRouting[routing.Id],
-			created,
-			firstBoundModelForRouting(routing.Id, entries, modelsById),
-		)
-	}
-
-	// Pass 2: ai_routing_model entries as flat or hierarchical client-facing ids.
-	// Decision-enabled routings only expose model_key (e.g. "auto"); candidates stay internal.
-	for i := range entries {
-		e := &entries[i]
-		routing := routingById[e.AiRoutingId]
-		if routing == nil {
-			continue
-		}
-		if routing.RouterEnabled {
-			continue
-		}
-		prov := providers[e.AiProviderId]
-		mdl := modelsById[e.AiModelId]
-		if prov == nil || mdl == nil {
-			continue
-		}
-		if !virtualKeyAllowsProvider(vk, prov) {
-			continue
-		}
-		routeKey := strings.TrimSpace(routing.ModelKey)
-		if routeKey != "" {
-			part := clientFacingModelID(routing, e, mdl)
-			// Same string as the flat route key is already listed in pass 1; skip
-			// redundant "route/route" when catalog part equals the route key.
-			if part == "" || part == routeKey {
+		var mdl *SAiModel
+		var prov *SAiProvider
+		for _, e := range entriesByRouting[routing.Id] {
+			m := modelsById[e.AiModelId]
+			if m == nil {
 				continue
 			}
-			id := routeKey + "/" + part
-			if _, ok := seen[id]; ok {
+			p := providers[m.AiProviderId]
+			if p == nil || !virtualKeyAllowsProvider(vk, p) {
 				continue
 			}
-			seen[id] = modelsListEntryFromModel(id, strings.TrimSpace(prov.ProviderKey), created, mdl)
-			continue
+			mdl, prov = m, p
+			break
 		}
-		id := clientFacingModelID(routing, e, mdl)
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
+		if mdl == nil || prov == nil {
 			continue
 		}
 		seen[id] = modelsListEntryFromModel(id, strings.TrimSpace(prov.ProviderKey), created, mdl)
-	}
-	if len(seen) == 0 {
-		return nil, nil
 	}
 	out := make([]ModelsListEntry, 0, len(seen))
 	for _, item := range seen {
@@ -181,138 +143,23 @@ func ListModelsForVirtualKey(ctx context.Context, userCred mcclient.TokenCredent
 	return out, nil
 }
 
-// ClientFacingModelIDsForRouting returns client-facing model ids for one ai_routing and its bindings.
+// ClientFacingModelIDsForRouting returns the public client-facing model ids for a route.
+// With the typed route contract this is exactly route.model_key.
 func ClientFacingModelIDsForRouting(
 	routing *SAiRouting,
 	bindings []SAiRoutingModel,
 	modelsById map[string]*SAiModel,
 	providers map[string]*SAiProvider,
 ) []string {
+	_, _, _ = bindings, modelsById, providers
 	if routing == nil {
 		return nil
 	}
-	seen := make(map[string]struct{})
-	if id := strings.TrimSpace(routing.ModelKey); id != "" {
-		seen[id] = struct{}{}
-	}
-	// Decision router: client only sees the routing model_key (e.g. auto).
-	if routing.RouterEnabled {
-		if len(seen) == 0 {
-			return nil
-		}
-		out := make([]string, 0, len(seen))
-		for id := range seen {
-			out = append(out, id)
-		}
-		sort.Strings(out)
-		return out
-	}
-	routeKey := strings.TrimSpace(routing.ModelKey)
-	for i := range bindings {
-		e := &bindings[i]
-		prov := providers[e.AiProviderId]
-		mdl := modelsById[e.AiModelId]
-		if prov == nil || mdl == nil {
-			continue
-		}
-		var id string
-		if routeKey != "" {
-			part := clientFacingModelID(routing, e, mdl)
-			if part == "" || part == routeKey {
-				continue
-			}
-			id = routeKey + "/" + part
-		} else {
-			id = clientFacingModelID(routing, e, mdl)
-		}
-		if id == "" {
-			continue
-		}
-		seen[id] = struct{}{}
-	}
-	if len(seen) == 0 {
+	id := strings.TrimSpace(routing.ModelKey)
+	if id == "" {
 		return nil
 	}
-	out := make([]string, 0, len(seen))
-	for id := range seen {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// VisualActiveClientModelIDsForRouting returns client-facing model ids whose
-// bound ai_model has VisualActive() (enabled visual extension + provider/model columns).
-func VisualActiveClientModelIDsForRouting(
-	routing *SAiRouting,
-	bindings []SAiRoutingModel,
-	modelsById map[string]*SAiModel,
-	providers map[string]*SAiProvider,
-) map[string]struct{} {
-	out := make(map[string]struct{})
-	if routing == nil {
-		return out
-	}
-	routeKey := strings.TrimSpace(routing.ModelKey)
-	for i := range bindings {
-		e := &bindings[i]
-		prov := providers[e.AiProviderId]
-		mdl := modelsById[e.AiModelId]
-		if prov == nil || mdl == nil || !mdl.VisualActive() {
-			continue
-		}
-		var id string
-		if routeKey != "" {
-			part := clientFacingModelID(routing, e, mdl)
-			if part == "" {
-				continue
-			}
-			if part == routeKey {
-				id = routeKey
-			} else {
-				id = routeKey + "/" + part
-			}
-		} else {
-			id = clientFacingModelID(routing, e, mdl)
-		}
-		if id == "" {
-			continue
-		}
-		out[id] = struct{}{}
-	}
-	return out
-}
-
-func hierarchicalClientModelID(routing *SAiRouting, entry *SAiRoutingModel, mdl *SAiModel) string {
-	if routing == nil {
-		return ""
-	}
-	routeKey := strings.TrimSpace(routing.ModelKey)
-	if routeKey == "" {
-		return ""
-	}
-	part := clientFacingModelID(routing, entry, mdl)
-	if part == "" {
-		return ""
-	}
-	return routeKey + "/" + part
-}
-
-func clientFacingModelID(routing *SAiRouting, entry *SAiRoutingModel, mdl *SAiModel) string {
-	if entry != nil {
-		if mp := strings.TrimSpace(entry.ModelPattern); mp != "" && !strings.Contains(mp, "*") {
-			return mp
-		}
-	}
-	if routing != nil {
-		if mp := strings.TrimSpace(routing.ModelPattern); mp != "" && !strings.Contains(mp, "*") {
-			return mp
-		}
-	}
-	if mdl != nil {
-		return strings.TrimSpace(mdl.ModelKey)
-	}
-	return ""
+	return []string{id}
 }
 
 func fetchEnabledAiProvidersByIds(ids []string) (map[string]*SAiProvider, error) {
@@ -366,26 +213,6 @@ func uniqueNonEmptyStrings(in []string) []string {
 	return out
 }
 
-func firstBoundModelForRouting(
-	routingId string,
-	entries []SAiRoutingModel,
-	modelsById map[string]*SAiModel,
-) *SAiModel {
-	routingId = strings.TrimSpace(routingId)
-	if routingId == "" {
-		return nil
-	}
-	for i := range entries {
-		if entries[i].AiRoutingId != routingId {
-			continue
-		}
-		if mdl := modelsById[entries[i].AiModelId]; mdl != nil {
-			return mdl
-		}
-	}
-	return nil
-}
-
 func modelsListEntryFromModel(id, ownedBy string, created int64, mdl *SAiModel) ModelsListEntry {
 	entry := ModelsListEntry{
 		ID:      id,
@@ -401,6 +228,15 @@ func modelsListEntryFromModel(id, ownedBy string, created int64, mdl *SAiModel) 
 			entry.InputModalities = mods
 		}
 		entry.Category = mdl.Config.NormalizedCategory()
+		entry.SupportedEndpoints = mdl.SupportedEndpoints
+		if len(entry.SupportedEndpoints) == 0 {
+			entry.SupportedEndpoints, _ = api.NormalizeModelEndpoints(nil, entry.Category)
+		}
+		entry.CostTier = mdl.CostTier
+		if entry.CostTier == "" {
+			entry.CostTier = api.DeriveModelCostTier(mdl.Pricing)
+		}
+		entry.CapabilityTier = mdl.CapabilityTier
 	}
 	return entry
 }

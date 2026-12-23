@@ -25,8 +25,8 @@ import (
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/deepseek"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/gemini"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/openai"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/vllm"
-	api "yunion.io/x/onecloud/pkg/apis/aiproxy" // "yunion.io/x/onecloud/pkg/aiproxy/providers/aliyun" // uncommon
 )
 
 var (
@@ -38,8 +38,8 @@ var (
 func init() {
 	defaultP = openai.NewCompat("")
 	register(defaultP)
-	for _, key := range api.OpenAICompatProviderKeys {
-		register(openai.NewCompat(key))
+	for _, providerSpec := range spec.All() {
+		register(openai.NewCompat(providerSpec.Key()))
 	}
 	// register(cohere.New()) // uncommon
 	// register(aliyun.New()) // uncommon
@@ -49,7 +49,6 @@ func init() {
 	register(gemini.New())
 	// register(azure.New()) // uncommon
 	register(vllm.New())
-	register(openai.NewCompat(api.ProviderKeyCustom))
 }
 
 // Register adds or replaces a provider implementation for its Key().
