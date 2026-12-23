@@ -44,7 +44,15 @@ func NewExpireManager(stopCh <-chan struct{}) *ExpireManager {
 }
 
 func (e *ExpireManager) Add(expireArgs *api.ExpireArgs) {
-	e.expireChannel <- expireArgs
+	select {
+	case e.expireChannel <- expireArgs:
+	case <-e.stopCh:
+		// Run has returned (or is returning) and nothing will consume the
+		// channel anymore; drop the expire instead of blocking forever on
+		// it.
+		log.Warningf("ExpireManager is stopping, dropping expire: dirtyHosts=%v, dirtyBaremetals=%v",
+			expireArgs.DirtyHosts, expireArgs.DirtyBaremetals)
+	}
 }
 
 func (e *ExpireManager) Trigger() {
@@ -64,17 +72,21 @@ func newExpireHost(id string, sid string) *expireHost {
 }
 
 func (e *ExpireManager) Run() {
-	t := time.Tick(u.ToDuration(o.Options.ExpireQueueConsumptionPeriod))
+	t := time.NewTicker(u.ToDuration(o.Options.ExpireQueueConsumptionPeriod))
+	defer t.Stop()
 	// Watching the expires.
 	for {
 		select {
-		case <-t:
+		case <-t.C:
 			e.batchMergeExpire()
 		case <-e.stopCh:
 			// update all the expire before return
 			e.batchMergeExpire()
-			close(e.expireChannel)
-			e.expireChannel = nil
+			// The channel is deliberately left open: Add may still be
+			// called concurrently during shutdown (task completion path),
+			// and a send on a closed channel panics while a send on a nil
+			// channel blocks forever. Add selects on stopCh, so a late Add
+			// either buffers into the channel or is dropped with a warning.
 			log.Errorln("expire manager EXIT!")
 			return
 		default:
