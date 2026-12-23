@@ -63,7 +63,7 @@ func RunRedfishConsole(ctx context.Context, driver string, input *api.ConsoleJNL
 func ibmcRedfishAt(ctx context.Context, driver, base string, input *api.ConsoleJNLPInput, kind string) (string, bool, error) {
 	tag := "console-" + kind
 	client := bmchttp.NewClient()
-	token, status, err := openRedfishSession(ctx, client, tag, driver, base, input.Username, input.Password)
+	token, _, status, err := openRedfishSession(ctx, client, tag, driver, base, input.Username, input.Password)
 	if err != nil && status == 0 {
 		return "", false, err
 	}
@@ -102,13 +102,13 @@ func ibmcRedfishAt(ctx context.Context, driver, base string, input *api.ConsoleJ
 	return "", true, errors.Wrapf(last, "%s probe for %s finished without console", tag, driver)
 }
 
-func openRedfishSession(ctx context.Context, client *http.Client, tag, driver, base, user, password string) (string, int, error) {
+func openRedfishSession(ctx context.Context, client *http.Client, tag, driver, base, user, password string) (string, string, int, error) {
 	body, _ := json.Marshal(map[string]string{"UserName": user, "Password": password})
 	hdr := redfishHeader("")
 	status, respHdr, respBody, err := bmchttp.Exchange(ctx, client, tag, driver, password, base, http.MethodPost, "/redfish/v1/SessionService/Sessions", hdr, body)
 	if err != nil || status < 200 || status >= 300 {
 		log.Infof("%s driver=%s host=%s redfish session status=%d, stop further redfish login", tag, driver, bmchttp.HostOf(base), status)
-		return "", status, err
+		return "", "", status, err
 	}
 	_, got := bmchttp.SessionFromResponse(respHdr, respBody)
 	token := respHdr.Get("X-Auth-Token")
@@ -119,7 +119,34 @@ func openRedfishSession(ctx context.Context, client *http.Client, tag, driver, b
 		token = got.Get("Token")
 	}
 	log.Infof("%s driver=%s host=%s redfish session status=%d", tag, driver, bmchttp.HostOf(base), status)
-	return token, status, nil
+	return token, redfishSessionPath(respHdr, respBody), status, nil
+}
+
+func redfishSessionPath(header http.Header, body []byte) string {
+	loc := ""
+	if header != nil {
+		loc = header.Get("Location")
+	}
+	if i := strings.Index(loc, "/redfish/"); i >= 0 {
+		return loc[i:]
+	}
+	var doc map[string]interface{}
+	if json.Unmarshal(body, &doc) == nil {
+		if id, ok := doc["@odata.id"].(string); ok && strings.HasPrefix(id, "/") {
+			return id
+		}
+	}
+	return ""
+}
+
+func closeRedfishSession(ctx context.Context, client *http.Client, tag, driver, base, password, token, sessionPath string) {
+	if client == nil || token == "" || sessionPath == "" {
+		return
+	}
+	if !strings.HasPrefix(sessionPath, "/") {
+		sessionPath = "/redfish/v1/SessionService/Sessions/" + sessionPath
+	}
+	bmchttp.Exchange(ctx, client, tag, driver, password, base, http.MethodDelete, sessionPath, redfishHeader(token), nil)
 }
 
 func redfishHeader(token string) http.Header {
