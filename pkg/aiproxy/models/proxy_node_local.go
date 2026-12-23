@@ -15,14 +15,7 @@
 package models
 
 import (
-	"context"
-	"strings"
-
-	"yunion.io/x/pkg/errors"
-
 	"yunion.io/x/onecloud/pkg/aiproxy/options"
-	"yunion.io/x/onecloud/pkg/httperrors"
-	"yunion.io/x/onecloud/pkg/mcclient"
 )
 
 var localProxyNodeId string
@@ -44,35 +37,4 @@ func InitLocalProxyNodeId(opts *options.SAiProxyOptions, isSlave bool) error {
 // CurrentProxyNodeId returns the ai_proxy_node id of this process.
 func CurrentProxyNodeId() string {
 	return localProxyNodeId
-}
-
-func validateAiProxyNodeId(ctx context.Context, userCred mcclient.TokenCredential, idOrName string) (string, error) {
-	idOrName = strings.TrimSpace(idOrName)
-	if idOrName == "" {
-		return "", nil
-	}
-	obj, err := AiProxyNodeManager.FetchByIdOrName(ctx, userCred, idOrName)
-	if err != nil {
-		return "", errors.Wrap(err, "fetch ai_proxy_node")
-	}
-	node := obj.(*SAiProxyNode)
-	if !node.GetEnabled() {
-		return "", errors.Wrapf(httperrors.ErrInvalidStatus, "ai_proxy_node %q is disabled", idOrName)
-	}
-	return node.Id, nil
-}
-
-func resolveAiProxyNodeIdForCreate(ctx context.Context, userCred mcclient.TokenCredential, idOrName string) (string, error) {
-	if strings.TrimSpace(idOrName) == "" {
-		idOrName = defaultPrimaryAiProxyNodeId
-	}
-	return validateAiProxyNodeId(ctx, userCred, idOrName)
-}
-
-func proxyNodeScopeMatches(routingNodeId, currentNodeId string) bool {
-	routingNodeId = strings.TrimSpace(routingNodeId)
-	if routingNodeId == "" {
-		return true
-	}
-	return routingNodeId == strings.TrimSpace(currentNodeId)
 }

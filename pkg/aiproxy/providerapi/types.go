@@ -32,6 +32,9 @@ type ChatContext struct {
 	APIKey        string
 	UpstreamModel string
 	APIMode       string
+	// SessionID is a stable conversation session id forwarded to providers
+	// that require session-aware routing (e.g. OpenCode Go).
+	SessionID string
 }
 
 // HTTPRequest is the wire-format call sent to an upstream provider.
@@ -48,6 +51,15 @@ type StreamChunk struct {
 	Done bool
 }
 
+// StreamUsage accumulates token usage reported by provider-native streams.
+type StreamUsage struct {
+	PromptTokens        int
+	CompletionTokens    int
+	TotalTokens         int
+	CachedReadTokens    int
+	CacheCreationTokens int
+}
+
 // StreamState carries per-stream conversion state for providers that emit non-OpenAI SSE.
 type StreamState struct {
 	Model           string
@@ -59,6 +71,9 @@ type StreamState struct {
 	ToolName        string
 	ToolArgsPending string
 	InToolBlock     bool
+	Usage           StreamUsage
+	UsageSeen       bool
+	UsageEmitted    bool
 }
 
 // Provider converts OpenAI chat/completions to a provider-native HTTP call and

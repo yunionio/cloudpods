@@ -28,7 +28,6 @@ import (
 	"yunion.io/x/jsonutils"
 
 	"yunion.io/x/onecloud/pkg/aiproxy/chatlog"
-	"yunion.io/x/onecloud/pkg/aiproxy/extensions/visual"
 	"yunion.io/x/onecloud/pkg/aiproxy/models"
 	"yunion.io/x/onecloud/pkg/aiproxy/providerapi"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers"
@@ -97,7 +96,7 @@ func handleResponsesCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 
 	vk := extractVirtualKey(r)
 	userCred := auth.AdminCredential()
-	up, err := models.ResolveChatUpstream(ctx, userCred, vk, dict, extractRoutingId(r))
+	up, err := models.ResolveChatUpstreamForProtocol(ctx, userCred, vk, dict, extractRoutingId(r), api.ProviderAPIModeOpenAI)
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
 		fillAPILogFromUpstream(rec, up)
@@ -115,10 +114,10 @@ func handleResponsesCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if err := models.TakeVirtualKeyRequestsPerMinute(up.VirtualKeyId, up.RequestsPerMinute); err != nil {
+	if err := models.AdmitVirtualKeyRequest(ctx, up.VirtualKeyId, time.Now().UTC()); err != nil {
 		dbg.Error("rate limit: %v", err)
-		failAPILogRecord(rec, http.StatusInternalServerError, "rate_limit", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		failAPILogRecord(rec, aiProxyErrorStatus(err), aiProxyErrorCode(err), err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 	var vkLim *api.SAiVirtualKeyLimits
@@ -132,51 +131,6 @@ func handleResponsesCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if visual.ShouldHandle(dict, up, isStream) {
-		if !isStream {
-			bodyOut, _, err := visual.HandleResponsesCreate(ctx, dict, up)
-			if err != nil {
-				dbg.Error("visual orchestration: %v", err)
-				failAPILogRecord(rec, http.StatusBadGateway, "visual_orchestration", err)
-				writeResponsesError(ctx, w, http.StatusBadGateway, "api_error", "visual orchestration: %v", err)
-				return
-			}
-			dbg.ClientResponse(bodyOut)
-			markAPILogSuccess(rec, bodyOut)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(bodyOut)
-			if up.AiKeyId != "" {
-				models.RecordAiKeySuccess(up.AiKeyId)
-			}
-			return
-		}
-
-		chatBody, _, err := visual.HandleResponsesCreateChat(ctx, dict, up)
-		if err != nil {
-			dbg.Error("visual orchestration: %v", err)
-			failAPILogRecord(rec, http.StatusBadGateway, "visual_orchestration", err)
-			writeResponsesError(ctx, w, http.StatusBadGateway, "api_error", "visual orchestration: %v", err)
-			return
-		}
-		payloads, err := openai.NonStreamChatCompletionToStreamPayloads(chatBody)
-		if err != nil {
-			dbg.Error("visual synthetic stream: %v", err)
-			failAPILogRecord(rec, http.StatusBadGateway, "visual_synthetic_stream", err)
-			writeResponsesError(ctx, w, http.StatusBadGateway, "api_error", "visual synthetic stream: %v", err)
-			return
-		}
-		adapter, err := responses.GetAdapter(up.ProviderKey, up.APIMode)
-		if err != nil {
-			dbg.Error("adapter: %v", err)
-			failAPILogRecord(rec, http.StatusBadRequest, "adapter", err)
-			writeResponsesError(ctx, w, http.StatusBadRequest, "invalid_request_error", "%v", err)
-			return
-		}
-		writeResponsesSyntheticStream(ctx, w, adapter, up.UpstreamModel, dict, payloads, up.AiKeyId, dbg, rec)
-		return
-	}
-
 	adapter, err := responses.GetAdapter(up.ProviderKey, up.APIMode)
 	if err != nil {
 		dbg.Error("adapter: %v", err)
@@ -184,8 +138,9 @@ func handleResponsesCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 		writeResponsesError(ctx, w, http.StatusBadRequest, "invalid_request_error", "%v", err)
 		return
 	}
+	markAPILogForwardMode(rec, adapter.ResponsesStreamPassthrough(), responses.ForwardAdapterName(adapter))
 
-	chatCtx := providers.ChatContextFromUpstream(up.ProviderKey, up.BaseURL, up.APIKey, up.UpstreamModel, up.APIMode)
+	chatCtx := up.ProviderContext()
 	if _, err := adapter.BuildUpstreamRequest(chatCtx, dict, isStream); err != nil {
 		dbg.Error("provider request: %v", err)
 		failAPILogRecord(rec, http.StatusBadRequest, "provider_request", err)
@@ -198,7 +153,11 @@ func handleResponsesCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 		timeout = 2 * time.Hour
 	}
 	build := func() (*upstream.Request, error) {
-		req, err := buildResponsesUpstream(up, adapter, dict, isStream)
+		currentAdapter, aerr := responses.GetAdapter(up.ProviderKey, up.APIMode)
+		if aerr != nil {
+			return nil, aerr
+		}
+		req, err := buildResponsesUpstream(up, currentAdapter, dict, isStream)
 		if err == nil {
 			dbg.UpstreamRequest(req)
 		}
@@ -206,14 +165,24 @@ func handleResponsesCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 	}
 
 	if !isStream {
-		prov := providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
 		resp, uerr := upstreamWithKeyFailover(ctx, up, timeout, build)
+		fillAPILogFromUpstream(rec, up)
+		markAPILogResponsesForwardMode(rec, up)
 		if uerr != nil {
 			dbg.Error("upstream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 			recordUpstreamError(rec, uerr)
 			writeResponsesUpstreamError(ctx, w, uerr)
 			return
 		}
+		currentAdapter, aerr := responses.GetAdapter(up.ProviderKey, up.APIMode)
+		if aerr != nil {
+			dbg.Error("adapter after failover: %v", aerr)
+			failAPILogRecord(rec, http.StatusBadRequest, "adapter", aerr)
+			writeResponsesError(ctx, w, http.StatusBadRequest, "invalid_request_error", "%v", aerr)
+			return
+		}
+		adapter = currentAdapter
+		prov := providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
 		dbg.UpstreamResponse(resp.Body)
 		bodyOut := resp.Body
 		if adapter.ResponsesStreamPassthrough() {
@@ -241,41 +210,69 @@ func handleResponsesCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if adapter.ResponsesStreamPassthrough() {
-		ch, uerr := upstreamRawStreamWithKeyFailover(ctx, up, timeout, build, upstream.ChatCompletionStreamRaw)
-		if uerr != nil {
-			dbg.Error("upstream stream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
-			recordUpstreamError(rec, uerr)
-			writeResponsesUpstreamError(ctx, w, uerr)
-			return
+	produce := func(reqCtx context.Context, upReq *upstream.Request) (upstreamStreamProduceResult, *upstream.Error) {
+		currentAdapter, aerr := responses.GetAdapter(up.ProviderKey, up.APIMode)
+		if aerr != nil {
+			return upstreamStreamProduceResult{}, &upstream.Error{StatusCode: http.StatusBadRequest, Message: aerr.Error()}
 		}
-		writeResponsesPassthroughStream(ctx, w, ch, up.AiKeyId, dbg, rec)
+		if currentAdapter.ResponsesStreamPassthrough() || responses.UsesAnthropicTranslation(up.ProviderKey, up.APIMode) {
+			ch, uerr := upstream.ChatCompletionStreamRaw(reqCtx, upReq)
+			if uerr != nil {
+				return upstreamStreamProduceResult{}, uerr
+			}
+			return upstreamStreamProduceResult{rawCh: ch}, nil
+		}
+		currentProv := providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
+		ch, uerr := responsesOpenAIStreamChunks(reqCtx, up, upReq, currentProv, currentAdapter, dict, dbg)
+		if uerr != nil {
+			return upstreamStreamProduceResult{}, uerr
+		}
+		return upstreamStreamProduceResult{chunkCh: ch}, nil
+	}
+	res, uerr := upstreamAdaptiveStreamWithFailover(ctx, up, timeout, build, produce)
+	fillAPILogFromUpstream(rec, up)
+	markAPILogResponsesForwardMode(rec, up)
+	if currentAdapter, aerr := responses.GetAdapter(up.ProviderKey, up.APIMode); aerr == nil {
+		adapter = currentAdapter
+	} else if uerr == nil {
+		dbg.Error("adapter after failover: %v", aerr)
+		failAPILogRecord(rec, http.StatusBadRequest, "adapter", aerr)
+		writeResponsesError(ctx, w, http.StatusBadRequest, "invalid_request_error", "%v", aerr)
 		return
 	}
-
-	if responses.UsesAnthropicTranslation(up.ProviderKey, up.APIMode) {
-		ch, uerr := upstreamRawStreamWithKeyFailover(ctx, up, timeout, build, upstream.ChatCompletionStreamRaw)
-		if uerr != nil {
-			dbg.Error("upstream stream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
-			recordUpstreamError(rec, uerr)
-			writeResponsesUpstreamError(ctx, w, uerr)
-			return
-		}
-		writeResponsesAnthropicTranslatedStream(ctx, w, ch, adapter, up.UpstreamModel, dict, up.AiKeyId, dbg, rec)
-		return
-	}
-
-	prov := providers.ChatProviderForUpstream(up.ProviderKey, up.APIMode)
-	ch, uerr := upstreamStreamWithKeyFailover(ctx, up, timeout, build, func(reqCtx context.Context, upReq *upstream.Request) (<-chan upstream.StreamChunk, *upstream.Error) {
-		return responsesOpenAIStreamChunks(reqCtx, up, upReq, prov, adapter, dict, dbg)
-	})
 	if uerr != nil {
 		dbg.Error("upstream stream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 		recordUpstreamError(rec, uerr)
 		writeResponsesUpstreamError(ctx, w, uerr)
 		return
 	}
-	writeResponsesTranslatedStream(ctx, w, ch, adapter, up.UpstreamModel, dict, up.AiKeyId, dbg, rec)
+	if adapter.ResponsesStreamPassthrough() {
+		if res.rawCh == nil {
+			dbg.Error("upstream stream error: missing passthrough stream")
+			failAPILogRecord(rec, http.StatusBadGateway, "upstream_stream", nil)
+			writeResponsesError(ctx, w, http.StatusBadGateway, "api_error", "upstream stream unavailable")
+			return
+		}
+		writeResponsesPassthroughStream(ctx, w, res.rawCh, up.AiKeyId, dbg, rec)
+		return
+	}
+	if responses.UsesAnthropicTranslation(up.ProviderKey, up.APIMode) {
+		if res.rawCh == nil {
+			dbg.Error("upstream stream error: missing anthropic stream")
+			failAPILogRecord(rec, http.StatusBadGateway, "upstream_stream", nil)
+			writeResponsesError(ctx, w, http.StatusBadGateway, "api_error", "upstream stream unavailable")
+			return
+		}
+		writeResponsesAnthropicTranslatedStream(ctx, w, res.rawCh, adapter, up.UpstreamModel, dict, up.AiKeyId, dbg, rec)
+		return
+	}
+	if res.chunkCh == nil {
+		dbg.Error("upstream stream error: missing translated stream")
+		failAPILogRecord(rec, http.StatusBadGateway, "upstream_stream", nil)
+		writeResponsesError(ctx, w, http.StatusBadGateway, "api_error", "upstream stream unavailable")
+		return
+	}
+	writeResponsesTranslatedStream(ctx, w, res.chunkCh, adapter, up.UpstreamModel, dict, up.AiKeyId, dbg, rec)
 }
 
 func handleResponsesSubResource(ctx context.Context, w http.ResponseWriter, r *http.Request, method, subAction string, params *appsrv.SAppParams) {
@@ -302,7 +299,7 @@ func handleResponsesSubResource(ctx context.Context, w http.ResponseWriter, r *h
 		writeResponsesError(ctx, w, http.StatusBadRequest, "invalid_request_error", "model query parameter is required")
 		return
 	}
-	up, err := models.ResolveChatUpstream(ctx, userCred, vk, probe, extractRoutingId(r))
+	up, err := models.ResolveChatUpstreamForProtocol(ctx, userCred, vk, probe, extractRoutingId(r), api.ProviderAPIModeOpenAI)
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
 		httperrors.GeneralServerError(ctx, w, err)
@@ -317,7 +314,7 @@ func handleResponsesSubResource(ctx context.Context, w http.ResponseWriter, r *h
 		return
 	}
 
-	chatCtx := providers.ChatContextFromUpstream(up.ProviderKey, up.BaseURL, up.APIKey, up.UpstreamModel, up.APIMode)
+	chatCtx := up.ProviderContext()
 	httpReq, err := adapter.BuildSubResourceRequest(chatCtx, method, responseID, subAction, r.URL.Query())
 	if err != nil {
 		if errors.Is(err, providerapi.ErrResponsesSubResourceNotSupported) {
@@ -358,15 +355,24 @@ func handleResponsesSubResource(ctx context.Context, w http.ResponseWriter, r *h
 	_, _ = w.Write(resp.Body)
 }
 
+func markAPILogResponsesForwardMode(rec *chatlog.Record, up *models.ChatUpstream) {
+	if rec == nil || up == nil {
+		return
+	}
+	adapter, err := responses.GetAdapter(up.ProviderKey, up.APIMode)
+	if err != nil {
+		return
+	}
+	markAPILogForwardMode(rec, adapter.ResponsesStreamPassthrough(), responses.ForwardAdapterName(adapter))
+}
+
 func buildResponsesUpstream(
 	up *models.ChatUpstream,
 	adapter providerapi.ResponsesAdapter,
 	dict *jsonutils.JSONDict,
 	isStream bool,
 ) (*upstream.Request, error) {
-	httpReq, err := adapter.BuildUpstreamRequest(providers.ChatContextFromUpstream(
-		up.ProviderKey, up.BaseURL, up.APIKey, up.UpstreamModel, up.APIMode,
-	), dict, isStream)
+	httpReq, err := adapter.BuildUpstreamRequest(up.ProviderContext(), dict, isStream)
 	if err != nil {
 		return nil, err
 	}
@@ -382,12 +388,7 @@ func responsesOpenAIStreamChunks(
 	requestBody *jsonutils.JSONDict,
 	dbg *ProxyDebugSession,
 ) (<-chan upstream.StreamChunk, *upstream.Error) {
-	chatCtx := &providers.ChatContext{
-		ProviderKey:   up.ProviderKey,
-		BaseURL:       up.BaseURL,
-		APIKey:        up.APIKey,
-		UpstreamModel: up.UpstreamModel,
-	}
+	chatCtx := up.ProviderContext()
 	if providers.OpenAIStreamPassthrough(prov, chatCtx) {
 		ch, uerr := upstream.ChatCompletionStream(ctx, upReq)
 		if uerr != nil {
@@ -479,6 +480,18 @@ func writeResponsesPassthroughStream(ctx context.Context, w http.ResponseWriter,
 		if len(evt.Data) > 0 && bytes.Contains(evt.Data, []byte(`"usage"`)) {
 			noteStreamUsage(rec, evt.Data, &sawUsage)
 		}
+		if responsesStreamEventIsFailed(evt.Event, evt.Data) {
+			dbg.Error("upstream stream failed event: %s", truncateLogBytes(evt.Data, proxyDebugLogMax))
+			streamOK = false
+			rec.Success = false
+			rec.ErrorCode, rec.ErrorMessage = parseResponsesStreamFailure(evt.Data)
+			if aiKeyId != "" {
+				models.RecordAiKeyFailureWithReason(aiKeyId, 0, rec.RequestID, rec.ErrorMessage)
+			}
+		}
+		if responsesStreamEventHasToken(evt.Event, evt.Data) {
+			markAPILogFirstToken(rec)
+		}
 		if evt.Event != "" {
 			_, _ = fmt.Fprintf(w, "event: %s\n", evt.Event)
 		}
@@ -491,61 +504,7 @@ func writeResponsesPassthroughStream(ctx context.Context, w http.ResponseWriter,
 	}
 	finishAPILogStream(rec, streamOK, sawUsage)
 	if streamOK && aiKeyId != "" {
-		models.RecordAiKeySuccess(aiKeyId)
-	}
-}
-
-func writeResponsesSyntheticStream(
-	ctx context.Context,
-	w http.ResponseWriter,
-	adapter providerapi.ResponsesAdapter,
-	requestModel string,
-	requestBody *jsonutils.JSONDict,
-	payloads [][]byte,
-	aiKeyId string,
-	dbg *ProxyDebugSession,
-	rec *chatlog.Record,
-) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-	flushIf(w)
-
-	state := adapter.NewStreamState(requestModel, requestBody)
-	streamOK := true
-	sawUsage := false
-	outSeq := 0
-	for _, payload := range payloads {
-		if len(payload) > 0 && bytes.Contains(payload, []byte(`"usage"`)) {
-			noteStreamUsage(rec, payload, &sawUsage)
-		}
-		events, err := adapter.ConvertStreamPayload(state, payload, false)
-		if err != nil {
-			dbg.Error("visual synthetic stream convert error: %v", err)
-			streamOK = false
-			failAPILogRecord(rec, http.StatusOK, "stream_convert", err)
-			break
-		}
-		outSeq++
-		noteResponsesSSEUsage(rec, events, &sawUsage)
-		writeResponsesSSEEvents(w, events, dbg, outSeq)
-	}
-	if streamOK {
-		events, err := adapter.ConvertStreamPayload(state, nil, true)
-		if err != nil {
-			dbg.Error("visual synthetic stream end error: %v", err)
-			streamOK = false
-			failAPILogRecord(rec, http.StatusOK, "stream_convert", err)
-		} else {
-			outSeq++
-			noteResponsesSSEUsage(rec, events, &sawUsage)
-			writeResponsesSSEEvents(w, events, dbg, outSeq)
-		}
-	}
-	finishAPILogStream(rec, streamOK, sawUsage)
-	if streamOK && aiKeyId != "" {
-		models.RecordAiKeySuccess(aiKeyId)
+		models.RecordAiKeySuccess(aiKeyId, rec.RequestID)
 	}
 }
 
@@ -596,11 +555,14 @@ func writeResponsesTranslatedStream(
 			rec.Success = false
 			rec.ErrorCode, rec.ErrorMessage = parseUpstreamErrorInfo(chunk.Data)
 			if aiKeyId != "" {
-				models.RecordAiKeyFailure(aiKeyId, parseUpstreamErrorStatus(chunk.Data))
+				models.RecordAiKeyFailureWithReason(aiKeyId, parseUpstreamErrorStatus(chunk.Data), rec.RequestID, rec.ErrorMessage)
 			}
 			_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", chunk.Data)
 			flushIf(w)
 			break
+		}
+		if openAIStreamChunkHasToken(chunk.Data) {
+			markAPILogFirstToken(rec)
 		}
 		events, err := adapter.ConvertStreamPayload(state, chunk.Data, false)
 		if err != nil {
@@ -615,7 +577,7 @@ func writeResponsesTranslatedStream(
 	}
 	finishAPILogStream(rec, streamOK, sawUsage)
 	if streamOK && aiKeyId != "" {
-		models.RecordAiKeySuccess(aiKeyId)
+		models.RecordAiKeySuccess(aiKeyId, rec.RequestID)
 	}
 }
 
@@ -653,6 +615,9 @@ func writeResponsesAnthropicTranslatedStream(
 			failAPILogRecord(rec, http.StatusOK, "stream_convert", err)
 			break
 		}
+		if anthropicStreamEventHasToken(evt.Event, evt.Data) {
+			markAPILogFirstToken(rec)
+		}
 		noteResponsesSSEUsage(rec, events, &sawUsage)
 		writeResponsesSSEEvents(w, events, dbg, outSeq)
 	}
@@ -664,7 +629,7 @@ func writeResponsesAnthropicTranslatedStream(
 	}
 	finishAPILogStream(rec, streamOK, sawUsage)
 	if streamOK && aiKeyId != "" {
-		models.RecordAiKeySuccess(aiKeyId)
+		models.RecordAiKeySuccess(aiKeyId, rec.RequestID)
 	}
 }
 
@@ -701,4 +666,51 @@ func isResponsesUpstreamErrorChunk(data []byte) bool {
 		Error interface{} `json:"error"`
 	}
 	return json.Unmarshal(data, &wrap) == nil && wrap.Error != nil
+}
+
+func responsesStreamEventIsFailed(event string, data []byte) bool {
+	eventName := strings.ToLower(strings.TrimSpace(event))
+	if eventName == "" && len(data) > 0 {
+		var payload struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(data, &payload) == nil {
+			eventName = strings.ToLower(strings.TrimSpace(payload.Type))
+		}
+	}
+	return eventName == "response.failed"
+}
+
+func parseResponsesStreamFailure(data []byte) (string, string) {
+	type failureError struct {
+		Code    interface{} `json:"code"`
+		Type    string      `json:"type"`
+		Message string      `json:"message"`
+	}
+	var wrap struct {
+		Error    *failureError `json:"error"`
+		Response struct {
+			Error *failureError `json:"error"`
+		} `json:"response"`
+	}
+	code := "upstream_error"
+	message := ""
+	if json.Unmarshal(data, &wrap) == nil {
+		errObj := wrap.Error
+		if errObj == nil {
+			errObj = wrap.Response.Error
+		}
+		if errObj != nil {
+			if errObj.Code != nil && strings.TrimSpace(fmt.Sprint(errObj.Code)) != "" {
+				code = strings.TrimSpace(fmt.Sprint(errObj.Code))
+			} else if strings.TrimSpace(errObj.Type) != "" {
+				code = strings.TrimSpace(errObj.Type)
+			}
+			message = strings.TrimSpace(errObj.Message)
+		}
+	}
+	if message == "" {
+		message = strings.TrimSpace(string(data))
+	}
+	return code, message
 }

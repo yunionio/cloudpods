@@ -16,12 +16,32 @@ package providers
 
 import (
 	"fmt"
+
+	"yunion.io/x/jsonutils"
+
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 )
+
+type sessionHeaderCompletionsProvider struct {
+	CompletionsProvider
+	providerKey string
+}
+
+func (p sessionHeaderCompletionsProvider) BuildCompletionsRequest(ctx *ChatContext, body *jsonutils.JSONDict, stream bool) (*HTTPRequest, error) {
+	req, err := p.CompletionsProvider.BuildCompletionsRequest(ctx, body, stream)
+	if err == nil {
+		ApplyHTTPRequestHeaders(p.providerKey, ctx, req)
+	}
+	return req, err
+}
 
 // GetCompletions returns the legacy completions adapter for providerKey.
 func GetCompletions(providerKey string) (CompletionsProvider, error) {
 	p := Get(providerKey)
 	if cp, ok := p.(CompletionsProvider); ok {
+		if spec.Get(providerKey).NeedsSessionID() {
+			return sessionHeaderCompletionsProvider{CompletionsProvider: cp, providerKey: providerKey}, nil
+		}
 		return cp, nil
 	}
 	return nil, fmt.Errorf("provider %q does not support /v1/completions", providerKey)

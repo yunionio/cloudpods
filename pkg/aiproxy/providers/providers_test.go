@@ -21,6 +21,7 @@ import (
 	"yunion.io/x/jsonutils"
 
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/aliyun"
+	apapi "yunion.io/x/onecloud/pkg/apis/aiproxy"
 )
 
 func TestAliyunProviderEnableThinkingPatch(t *testing.T) {
@@ -194,5 +195,102 @@ func TestRegistryFallback(t *testing.T) {
 	p := Get("unknown-provider-key")
 	if !p.OpenAIStreamPassthrough() {
 		t.Fatal("unknown provider should use openai-compatible passthrough")
+	}
+}
+
+func TestAutoDualProvidersUseOpenAISideForChat(t *testing.T) {
+	cases := []struct {
+		key     string
+		baseURL string
+		wantURL string
+	}{
+		{apapi.ProviderKeyDeepseek, "https://api.deepseek.com", "https://api.deepseek.com/v1/chat/completions"},
+		{apapi.ProviderKeyMoonshot, "https://api.moonshot.cn", "https://api.moonshot.cn/v1/chat/completions"},
+		{apapi.ProviderKeyZhipu, "https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn/api/paas/v4/chat/completions"},
+	}
+	body := jsonutils.NewDict()
+	body.Set("model", jsonutils.NewString("requested"))
+	body.Set("messages", jsonutils.NewArray(jsonutils.NewDict()))
+
+	for _, tc := range cases {
+		for _, mode := range []string{apapi.ProviderAPIModeOpenAI, apapi.ProviderAPIModeAnthropic} {
+			prov := ChatProviderForUpstream(tc.key, mode)
+			chatCtx := ChatContextFromUpstream(tc.key, tc.baseURL, "key", "upstream-model", mode)
+			if !OpenAIStreamPassthrough(prov, chatCtx) {
+				t.Fatalf("%s/%s should passthrough OpenAI chat", tc.key, mode)
+			}
+			if got := ChatForwardAdapter(tc.key, mode); got != "" {
+				t.Fatalf("%s/%s forward adapter = %q, want empty", tc.key, mode, got)
+			}
+			req, err := prov.BuildUpstreamRequest(chatCtx, body, false)
+			if err != nil {
+				t.Fatalf("%s/%s build request: %v", tc.key, mode, err)
+			}
+			if req.URL != tc.wantURL {
+				t.Fatalf("%s/%s url = %q, want %q", tc.key, mode, req.URL, tc.wantURL)
+			}
+		}
+	}
+}
+
+func TestCustomGeminiProtocolUsesGeminiAdapter(t *testing.T) {
+	prov := ChatProviderForUpstream(apapi.ProviderKeyCustom, apapi.ProviderAPIModeGemini)
+	chatCtx := ChatContextFromUpstream(apapi.ProviderKeyCustom, "https://llm.example.com/v1beta", "key", "gemini-2.0-flash", apapi.ProviderAPIModeGemini)
+	if OpenAIStreamPassthrough(prov, chatCtx) {
+		t.Fatal("custom gemini protocol should translate OpenAI chat to Gemini")
+	}
+	if got := ChatForwardAdapter(apapi.ProviderKeyCustom, apapi.ProviderAPIModeGemini); got != "openai_to_gemini" {
+		t.Fatalf("custom gemini forward adapter = %q", got)
+	}
+	body := jsonutils.NewDict()
+	body.Set("model", jsonutils.NewString("requested"))
+	msg := jsonutils.NewDict()
+	msg.Set("role", jsonutils.NewString("user"))
+	msg.Set("content", jsonutils.NewString("hi"))
+	body.Set("messages", jsonutils.NewArray(msg))
+	req, err := prov.BuildUpstreamRequest(chatCtx, body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL != "https://llm.example.com/v1beta/models/gemini-2.0-flash:generateContent" {
+		t.Fatalf("url = %q", req.URL)
+	}
+	if req.Headers["x-goog-api-key"] != "key" {
+		t.Fatalf("headers = %#v", req.Headers)
+	}
+}
+
+func TestExplicitAnthropicChatStillTranslates(t *testing.T) {
+	body := jsonutils.NewDict()
+	body.Set("model", jsonutils.NewString("requested"))
+	msg := jsonutils.NewDict()
+	msg.Set("role", jsonutils.NewString("user"))
+	msg.Set("content", jsonutils.NewString("hi"))
+	body.Set("messages", jsonutils.NewArray(msg))
+
+	cases := []struct {
+		key     string
+		apiMode string
+		baseURL string
+	}{
+		{apapi.ProviderKeyAnthropic, "", "https://api.anthropic.com"},
+		{apapi.ProviderKeyCustom, apapi.ProviderAPIModeAnthropic, "https://llm.example.com/anthropic"},
+	}
+	for _, tc := range cases {
+		prov := ChatProviderForUpstream(tc.key, tc.apiMode)
+		chatCtx := ChatContextFromUpstream(tc.key, tc.baseURL, "key", "claude", tc.apiMode)
+		if OpenAIStreamPassthrough(prov, chatCtx) {
+			t.Fatalf("%s/%s should translate OpenAI chat", tc.key, tc.apiMode)
+		}
+		if got := ChatForwardAdapter(tc.key, tc.apiMode); got != "openai_to_anthropic" {
+			t.Fatalf("%s/%s forward adapter = %q", tc.key, tc.apiMode, got)
+		}
+		req, err := prov.BuildUpstreamRequest(chatCtx, body, false)
+		if err != nil {
+			t.Fatalf("%s build request: %v", tc.key, err)
+		}
+		if req.URL != tc.baseURL+"/v1/messages" {
+			t.Fatalf("%s url = %q", tc.key, req.URL)
+		}
 	}
 }

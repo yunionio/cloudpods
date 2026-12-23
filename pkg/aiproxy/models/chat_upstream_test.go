@@ -15,8 +15,9 @@
 package models
 
 import (
-	"strings"
 	"testing"
+
+	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 )
 
 func TestVirtualKeyUsageIdentity(t *testing.T) {
@@ -36,28 +37,6 @@ func TestVirtualKeyUsageIdentity(t *testing.T) {
 	}
 }
 
-func TestParseClientModelRef(t *testing.T) {
-	cases := []struct {
-		in           string
-		routeKey     string
-		catalogPart  string
-		hierarchical bool
-	}{
-		{"flat-alias", "", "flat-alias", false},
-		{"my-route/gpt-4", "my-route", "gpt-4", true},
-		{"my-route/claude-sonnet-4-6", "my-route", "claude-sonnet-4-6", true},
-		{"/gpt-4", "", "/gpt-4", false},
-		{"my-route/", "my-route", "", true},
-	}
-	for _, tc := range cases {
-		ref := parseClientModelRef(tc.in)
-		if ref.routeKey != tc.routeKey || ref.catalogPart != tc.catalogPart || ref.hierarchical != tc.hierarchical {
-			t.Fatalf("parseClientModelRef(%q) = %#v, want routeKey=%q catalogPart=%q hierarchical=%v",
-				tc.in, ref, tc.routeKey, tc.catalogPart, tc.hierarchical)
-		}
-	}
-}
-
 func TestNormalizeAiRoutingModelKeyRejectsSlash(t *testing.T) {
 	_, err := normalizeAiRoutingModelKey("my/route")
 	if err == nil {
@@ -68,55 +47,36 @@ func TestNormalizeAiRoutingModelKeyRejectsSlash(t *testing.T) {
 	}
 }
 
-func TestPickRoutingForRequestHierarchical(t *testing.T) {
+func TestPickRoutingForRequestExactModelKey(t *testing.T) {
 	routings := []SAiRouting{
-		{Priority: 10, ModelKey: "claude", ModelPattern: "claude-*"},
-		{Priority: 20, ModelKey: "other"},
+		{ModelKey: "claude"},
+		{ModelKey: "Other"},
 	}
-	picked, err := pickRoutingForRequest(routings, "claude/claude-sonnet-4-6", "primary")
+	picked, err := pickRoutingForRequest(routings, "claude")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 	if picked == nil || picked.ModelKey != "claude" {
 		t.Fatalf("expected claude routing, got %#v", picked)
 	}
+	picked, err = pickRoutingForRequest(routings, "other")
+	if err != nil || picked == nil || picked.ModelKey != "Other" {
+		t.Fatalf("expected case-insensitive exact match, got %#v err=%v", picked, err)
+	}
 }
 
-func TestPickRoutingForRequestHierarchicalSkipsPattern(t *testing.T) {
-	routings := []SAiRouting{
-		{Priority: 10, ModelPattern: "claude-*"},
-	}
-	picked, err := pickRoutingForRequest(routings, "claude/claude-sonnet-4-6", "primary")
+func TestPickRoutingForRequestDoesNotMatchHierarchicalOrUnknown(t *testing.T) {
+	routings := []SAiRouting{{ModelKey: "claude"}}
+	picked, err := pickRoutingForRequest(routings, "claude/claude-sonnet-4-6")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 	if picked != nil {
-		t.Fatalf("hierarchical request should not match pattern-only routing, got %#v", picked)
+		t.Fatalf("hierarchical model id must not match, got %#v", picked)
 	}
-}
-
-func TestCatalogRequestPart(t *testing.T) {
-	ref := parseClientModelRef("claude/claude-sonnet-4-6")
-	if got := catalogRequestPart(ref, false); got != "claude-sonnet-4-6" {
-		t.Fatalf("expected catalog part, got %q", got)
-	}
-	ref = parseClientModelRef("claude")
-	if got := catalogRequestPart(ref, true); got != "" {
-		t.Fatalf("flat model_key match should use empty catalog part, got %q", got)
-	}
-	if got := catalogRequestPart(ref, false); got != "claude" {
-		t.Fatalf("flat pattern match should use raw model, got %q", got)
-	}
-}
-
-func TestRouterRequestModel(t *testing.T) {
-	ref := parseClientModelRef("claude/claude-sonnet-4-6")
-	if got := routerRequestModel(ref); got != "claude-sonnet-4-6" {
-		t.Fatalf("expected catalog part for router, got %q", got)
-	}
-	ref = parseClientModelRef("claude")
-	if got := routerRequestModel(ref); got != "claude" {
-		t.Fatalf("expected raw model for flat router request, got %q", got)
+	picked, err = pickRoutingForRequest(routings, "missing")
+	if err != nil || picked != nil {
+		t.Fatalf("unknown model must not match, got %#v err=%v", picked, err)
 	}
 }
 
@@ -129,7 +89,7 @@ func TestPickRoutingByIdHitsPreferred(t *testing.T) {
 	ds.Name = "deepseek"
 	routings := []SAiRouting{qwen, ds}
 
-	picked, err := pickRoutingById(routings, "rid-qwen", "primary")
+	picked, err := pickRoutingById(routings, "rid-qwen")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -141,7 +101,7 @@ func TestPickRoutingByIdHitsPreferred(t *testing.T) {
 func TestPickRoutingByIdNotInList(t *testing.T) {
 	ds := SAiRouting{ModelKey: "deepseek-v4-flash"}
 	ds.Id = "rid-ds"
-	picked, err := pickRoutingById([]SAiRouting{ds}, "rid-missing", "primary")
+	picked, err := pickRoutingById([]SAiRouting{ds}, "rid-missing")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -150,15 +110,143 @@ func TestPickRoutingByIdNotInList(t *testing.T) {
 	}
 }
 
-func TestPickRoutingByIdBoundElsewhere(t *testing.T) {
-	r := SAiRouting{ModelKey: "qwen", AiProxyNodeId: "node-b"}
-	r.Id = "rid-qwen"
-	r.Name = "qwen"
-	_, err := pickRoutingById([]SAiRouting{r}, "rid-qwen", "node-a")
-	if err == nil {
-		t.Fatal("expected forbidden error")
+func TestResolveProviderUpstreamCustomMultiProtocol(t *testing.T) {
+	prov := &SAiProvider{ProviderKey: "custom"}
+	prov.Config = &api.SAiProviderConfig{
+		OpenAIBaseURL:    "https://llm.example.com/v1",
+		AnthropicBaseURL: "https://llm.example.com/anthropic",
+		GeminiBaseURL:    "https://llm.example.com/v1beta",
 	}
-	if !strings.Contains(err.Error(), "bound to ai_proxy_node") {
-		t.Fatalf("expected node binding error, got %v", err)
+	cases := []struct {
+		protocol string
+		base     string
+		mode     string
+	}{
+		{api.ProviderAPIModeOpenAI, "https://llm.example.com/v1", api.ProviderAPIModeOpenAI},
+		{api.ProviderAPIModeAnthropic, "https://llm.example.com/anthropic", api.ProviderAPIModeAnthropic},
+		{api.ProviderAPIModeGemini, "https://llm.example.com/v1beta", api.ProviderAPIModeGemini},
+	}
+	for _, tc := range cases {
+		base, mode, err := resolveProviderUpstream(prov, tc.protocol)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.protocol, err)
+		}
+		if base != tc.base || mode != tc.mode {
+			t.Fatalf("%s resolved = %s/%s, want %s/%s", tc.protocol, base, mode, tc.base, tc.mode)
+		}
+	}
+}
+
+func TestResolveProviderUpstreamCustomPartialProtocols(t *testing.T) {
+	openaiOnly := &SAiProvider{ProviderKey: "custom", Config: &api.SAiProviderConfig{OpenAIBaseURL: "https://llm.example.com/v1"}}
+	if base, mode, err := resolveProviderUpstream(openaiOnly, api.ProviderAPIModeOpenAI); err != nil || base != "https://llm.example.com/v1" || mode != api.ProviderAPIModeOpenAI {
+		t.Fatalf("openai-only openai = %s/%s err=%v", base, mode, err)
+	}
+	if base, mode, err := resolveProviderUpstream(openaiOnly, api.ProviderAPIModeAnthropic); err != nil || base != "https://llm.example.com/v1" || mode != api.ProviderAPIModeOpenAI {
+		t.Fatalf("openai-only anthropic = %s/%s err=%v", base, mode, err)
+	}
+	if _, _, err := resolveProviderUpstream(openaiOnly, api.ProviderAPIModeGemini); err == nil {
+		t.Fatal("openai-only should not support gemini")
+	}
+
+	geminiOnly := &SAiProvider{ProviderKey: "custom", Config: &api.SAiProviderConfig{GeminiBaseURL: "https://llm.example.com/v1beta"}}
+	if base, mode, err := resolveProviderUpstream(geminiOnly, api.ProviderAPIModeGemini); err != nil || base != "https://llm.example.com/v1beta" || mode != api.ProviderAPIModeGemini {
+		t.Fatalf("gemini-only gemini = %s/%s err=%v", base, mode, err)
+	}
+	if base, mode, err := resolveProviderUpstream(geminiOnly, api.ProviderAPIModeOpenAI); err != nil || base != "https://llm.example.com/v1beta" || mode != api.ProviderAPIModeGemini {
+		t.Fatalf("gemini-only openai = %s/%s err=%v", base, mode, err)
+	}
+	if _, _, err := resolveProviderUpstream(geminiOnly, api.ProviderAPIModeAnthropic); err == nil {
+		t.Fatal("gemini-only should not support anthropic messages")
+	}
+
+	legacy := &SAiProvider{ProviderKey: "custom", Config: &api.SAiProviderConfig{BaseURL: "https://legacy.example.com/anthropic", APIMode: api.ProviderAPIModeAnthropic}}
+	if base, mode, err := resolveProviderUpstream(legacy, api.ProviderAPIModeAnthropic); err != nil || base != "https://legacy.example.com/anthropic" || mode != api.ProviderAPIModeAnthropic {
+		t.Fatalf("legacy anthropic = %s/%s err=%v", base, mode, err)
+	}
+	if base, mode, err := resolveProviderUpstream(legacy, api.ProviderAPIModeOpenAI); err != nil || base != "https://legacy.example.com/anthropic" || mode != api.ProviderAPIModeAnthropic {
+		t.Fatalf("legacy openai = %s/%s err=%v", base, mode, err)
+	}
+}
+
+func TestResolveProviderUpstreamBuiltinProtocols(t *testing.T) {
+	deepseek := &SAiProvider{ProviderKey: "deepseek", Config: &api.SAiProviderConfig{APIMode: api.ProviderAPIModeAnthropic}}
+	if base, mode, err := resolveProviderUpstream(deepseek, api.ProviderAPIModeOpenAI); err != nil || base != "https://api.deepseek.com" || mode != api.ProviderAPIModeOpenAI {
+		t.Fatalf("deepseek openai = %s/%s err=%v", base, mode, err)
+	}
+	if base, mode, err := resolveProviderUpstream(deepseek, api.ProviderAPIModeAnthropic); err != nil || base != "https://api.deepseek.com/anthropic" || mode != api.ProviderAPIModeAnthropic {
+		t.Fatalf("deepseek anthropic = %s/%s err=%v", base, mode, err)
+	}
+	if _, _, err := resolveProviderUpstream(deepseek, api.ProviderAPIModeGemini); err == nil {
+		t.Fatal("deepseek should not support gemini")
+	}
+	geminiProv := &SAiProvider{ProviderKey: "gemini", Config: &api.SAiProviderConfig{}}
+	if base, mode, err := resolveProviderUpstream(geminiProv, api.ProviderAPIModeGemini); err != nil || base != "https://generativelanguage.googleapis.com/v1beta" || mode != api.ProviderAPIModeGemini {
+		t.Fatalf("gemini native = %s/%s err=%v", base, mode, err)
+	}
+	if _, _, err := resolveProviderUpstream(geminiProv, api.ProviderAPIModeAnthropic); err == nil {
+		t.Fatal("gemini provider should not support anthropic messages")
+	}
+}
+
+func TestResolveProviderUpstreamNilConfigUsesBuiltinDefaults(t *testing.T) {
+	opencodeGo := &SAiProvider{ProviderKey: "opencode-go"}
+	if base, mode, err := resolveProviderUpstream(opencodeGo, api.ProviderAPIModeOpenAI); err != nil ||
+		base != "https://opencode.ai/inference/go/openai" || mode != api.ProviderAPIModeOpenAI {
+		t.Fatalf("opencode-go openai = %s/%s err=%v", base, mode, err)
+	}
+	if base, mode, err := resolveProviderUpstream(opencodeGo, api.ProviderAPIModeAnthropic); err != nil ||
+		base != "https://opencode.ai/inference/go/anthropic" || mode != api.ProviderAPIModeAnthropic {
+		t.Fatalf("opencode-go anthropic = %s/%s err=%v", base, mode, err)
+	}
+	openaiProv := &SAiProvider{ProviderKey: "openai"}
+	if base, mode, err := resolveProviderUpstream(openaiProv, api.ProviderAPIModeOpenAI); err != nil ||
+		base != "https://api.openai.com" || mode != api.ProviderAPIModeOpenAI {
+		t.Fatalf("openai default = %s/%s err=%v", base, mode, err)
+	}
+	deepseek := &SAiProvider{ProviderKey: "deepseek"}
+	if base, mode, err := resolveProviderUpstream(deepseek, api.ProviderAPIModeAnthropic); err != nil ||
+		base != "https://api.deepseek.com/anthropic" || mode != api.ProviderAPIModeAnthropic {
+		t.Fatalf("deepseek anthropic default = %s/%s err=%v", base, mode, err)
+	}
+	for _, key := range []string{"custom", "vllm", "ollama", "sglang"} {
+		prov := &SAiProvider{ProviderKey: key}
+		if _, _, err := resolveProviderUpstream(prov, api.ProviderAPIModeOpenAI); err == nil {
+			t.Fatalf("%s with nil config should still fail", key)
+		}
+	}
+}
+
+func TestChatUpstreamAttemptSequenceAndSkippedAttempt(t *testing.T) {
+	up := &ChatUpstream{
+		TargetId:      "target-1",
+		AiModelId:     "model-1",
+		UpstreamModel: "moonshot-v1-128k",
+		ProviderKey:   "moonshot",
+		AiProviderId:  "provider-1",
+		AiKeyId:       "key-1",
+		AiKeyName:     "moonshot-key",
+	}
+	att := up.NewAttemptRecord("business")
+	att.Outcome = "failure"
+	att.ErrorCode = "rate_limit"
+	att.ErrorClass = "rate_limit"
+	att.HttpStatus = 429
+	idx := up.AppendAttempt(att)
+	if idx != 0 || up.Attempts[0].Seq != 1 || up.Attempts[0].TargetId != "target-1" || up.Attempts[0].CredentialName != "moonshot-key" {
+		t.Fatalf("business attempt = %#v", up.Attempts)
+	}
+	skipIdx := up.AppendSkippedAttempt("target-2", "model-2", "Qwen3-0.6B", "provider-2", "vllm", "credential_cooldown", "key-2: cooldown 20s remaining")
+	if skipIdx != 1 || up.Attempts[1].Seq != 2 || up.Attempts[1].Stage != "resolve" || up.Attempts[1].Outcome != "skipped" || up.Attempts[1].FallbackReason != "target_skip" {
+		t.Fatalf("skipped attempt = %#v", up.Attempts)
+	}
+	if got := classifyCredentialSkipClass("key: cooldown 20s remaining"); got != "credential_cooldown" {
+		t.Fatalf("skip class = %q", got)
+	}
+	if got := classifyCredentialSkipClass("key: invalid credentials (health_status=invalid)"); got != "credential_invalid" {
+		t.Fatalf("skip class = %q", got)
+	}
+	if got := classifyCredentialSkipClass("key: model not allowed"); got != "credential_model_restricted" {
+		t.Fatalf("skip class = %q", got)
 	}
 }

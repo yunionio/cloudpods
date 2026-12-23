@@ -16,13 +16,14 @@ package models
 
 import (
 	"context"
-	"net/url"
 	"regexp"
 	"strings"
 
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/pkg/errors"
 
+	"yunion.io/x/onecloud/pkg/aiproxy/outbound"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient"
@@ -113,34 +114,54 @@ func catalogModelKeySlug(modelKey string) string {
 
 func validateAiProviderConfig(cfg *api.SAiProviderConfig, providerKey string) error {
 	pk := strings.ToLower(strings.TrimSpace(providerKey))
-	if api.IsCustomProviderKey(pk) {
-		if cfg == nil || cfg.IsZero() || cfg.ResolvedBaseURL() == "" {
-			return errors.Wrap(httperrors.ErrInputParameter, "config.base_url is required for provider_key custom")
+	profile := spec.Get(pk)
+	if profile.IsCustom() {
+		if cfg == nil || cfg.IsZero() || len(cfg.CustomProtocolBaseURLs()) == 0 {
+			return errors.Wrap(httperrors.ErrInputParameter, "config.base_url or protocol base urls are required for provider_key custom")
 		}
 	}
 	if cfg == nil || cfg.IsZero() {
 		return nil
 	}
+	if cfg.Version != 0 && cfg.Version != api.AiProviderConfigVersion {
+		return errors.Wrapf(httperrors.ErrInputParameter, "config.version must be %d, got %d", api.AiProviderConfigVersion, cfg.Version)
+	}
 	if !api.IsValidProviderAPIMode(cfg.APIMode) {
-		return errors.Wrap(httperrors.ErrInputParameter, "config.api_mode must be openai or anthropic")
+		return errors.Wrap(httperrors.ErrInputParameter, "config.api_mode must be openai, anthropic or gemini")
 	}
 	mode := cfg.ResolvedAPIMode()
-	if mode == api.ProviderAPIModeAnthropic && !api.SupportsDualAPIMode(pk) {
+	if mode == api.ProviderAPIModeAnthropic && !profile.SupportsDualAPIMode() {
 		return errors.Wrapf(httperrors.ErrInputParameter, "config.api_mode=anthropic is not supported for provider_key %q", providerKey)
 	}
-	baseURL := cfg.ResolvedBaseURL()
-	if baseURL == "" {
-		return nil
+	if mode == api.ProviderAPIModeGemini && !profile.IsCustom() {
+		return errors.Wrapf(httperrors.ErrInputParameter, "config.api_mode=gemini is only supported for provider_key custom")
 	}
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return errors.Wrapf(httperrors.ErrInputParameter, "config.base_url: invalid URL: %v", err)
+	for field, rawURL := range map[string]string{
+		"config.base_url":           cfg.ResolvedBaseURL(),
+		"config.openai_base_url":    strings.TrimSpace(cfg.OpenAIBaseURL),
+		"config.anthropic_base_url": strings.TrimSpace(cfg.AnthropicBaseURL),
+		"config.gemini_base_url":    strings.TrimSpace(cfg.GeminiBaseURL),
+	} {
+		if rawURL == "" {
+			continue
+		}
+		if err := ValidateOutboundHTTPURL(field, rawURL); err != nil {
+			return err
+		}
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return errors.Wrap(httperrors.ErrInputParameter, "config.base_url must use http or https scheme")
+	if proxy := strings.TrimSpace(cfg.ProxyURL); proxy != "" {
+		if err := ValidateOutboundHTTPURL("config.proxy_url", proxy); err != nil {
+			return err
+		}
 	}
-	if strings.TrimSpace(u.Host) == "" {
-		return errors.Wrap(httperrors.ErrInputParameter, "config.base_url must include a host")
+	return nil
+}
+
+// ValidateOutboundHTTPURL enforces the outbound URL policy (scheme, no userinfo,
+// no loopback/link-local/metadata addresses).
+func ValidateOutboundHTTPURL(field, rawURL string) error {
+	if err := outbound.ValidateURL(rawURL); err != nil {
+		return errors.Wrapf(httperrors.ErrInputParameter, "%s: %v", field, err)
 	}
 	return nil
 }
@@ -149,12 +170,27 @@ func normalizeAiProviderConfig(cfg *api.SAiProviderConfig) *api.SAiProviderConfi
 	if cfg == nil || cfg.IsZero() {
 		return cfg
 	}
-	out := &api.SAiProviderConfig{}
+	out := &api.SAiProviderConfig{Version: cfg.Version}
+	if out.Version == 0 {
+		out.Version = api.AiProviderConfigVersion
+	}
 	if base := cfg.ResolvedBaseURL(); base != "" {
 		out.BaseURL = base
 	}
 	if mode := strings.TrimSpace(cfg.APIMode); mode != "" {
 		out.APIMode = strings.ToLower(mode)
+	}
+	if v := strings.TrimSpace(cfg.OpenAIBaseURL); v != "" {
+		out.OpenAIBaseURL = v
+	}
+	if v := strings.TrimSpace(cfg.AnthropicBaseURL); v != "" {
+		out.AnthropicBaseURL = v
+	}
+	if v := strings.TrimSpace(cfg.GeminiBaseURL); v != "" {
+		out.GeminiBaseURL = v
+	}
+	if proxy := strings.TrimSpace(cfg.ProxyURL); proxy != "" {
+		out.ProxyURL = proxy
 	}
 	return out
 }
