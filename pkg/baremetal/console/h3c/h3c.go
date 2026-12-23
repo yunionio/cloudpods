@@ -19,7 +19,6 @@ import (
 
 	"yunion.io/x/onecloud/pkg/baremetal/console/api"
 	"yunion.io/x/onecloud/pkg/cloudcommon/types"
-	"yunion.io/x/onecloud/pkg/httperrors"
 )
 
 type sDriver struct{}
@@ -41,9 +40,9 @@ func (d *sDriver) GetConsoleJNLP(ctx context.Context, input *api.ConsoleJNLPInpu
 }
 
 func (d *sDriver) GetHTML5Console(ctx context.Context, input *api.ConsoleJNLPInput) (string, error) {
-	return "", httperrors.NewNotImplementedError("H3C HTML5 viewer requires the BMC session cookie")
+	return runHTML5(ctx, input)
 }
 
 func (d *sDriver) DetectBMCConsoles(ctx context.Context, input *api.ConsoleJNLPInput) (api.BMCConsoleSupport, error) {
-	return api.DefaultDetectBMCConsoles(ctx, d, input)
+	return detectBMCConsoles(ctx, input)
 }
