@@ -17,7 +17,9 @@ package lockman
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 
 	"yunion.io/x/log"
@@ -76,10 +78,67 @@ func Init(man ILockManager) {
 	_lockman = man
 }
 
+// lockmanPkgPrefix matches the functions of this package: checkContext,
+// lockCallSite and the Lock*/Release* wrappers below. The call-site walk
+// skips them so that the reported call site is the actual caller of the
+// lock API.
+const lockmanPkgPrefix = "yunion.io/x/onecloud/pkg/cloudcommon/db/lockman."
+
+// lockCallSiteDepth is the number of frames outside the lock manager that
+// lockCallSite includes in the dedup key.
+const lockCallSiteDepth = 4
+
 // backgroundCtxWarned remembers the locking paths that were already
-// reported, keyed by the offending context kind and the stack of the
-// goroutine taking the lock.
+// reported, keyed by the offending context kind and the call site that
+// took the lock.
 var backgroundCtxWarned sync.Map
+
+// lockCallSite returns a stable identifier for the code path that reached
+// checkContext: the first lockCallSiteDepth stack frames outside the lock
+// manager itself -- the actual caller of Lock*/Release* and its callers --
+// formatted as "function\n\tfile:line" per frame.
+//
+// A full debug.Stack() dump cannot serve as the dedup key: it embeds the
+// goroutine id (monotonic, never reused) and, on recent Go versions, the
+// live values of the locked model's argument slots (printArgs in
+// runtime/traceback.go), so every lock produced a distinct key and
+// backgroundCtxWarned grew without bound (~1-3KB per entry, never
+// deleted). The frames are stable per call chain, so each chain is
+// reported exactly once.
+//
+// More than one frame is kept on purpose: business code usually locks
+// through shared helpers (e.g. SetValuesWithLog), and a single-frame key
+// would report only the first business path through such a helper,
+// masking the rest. The frame count is bounded, so the map stays bounded
+// too. Frames from _test.go files of this package are kept so that tests
+// can observe the walk.
+func lockCallSite() string {
+	var pcs [16]uintptr
+	// skip=1 skips runtime.Callers itself; the walk below skips this
+	// package's frames.
+	n := runtime.Callers(1, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	var sb strings.Builder
+	count := 0
+	for count < lockCallSiteDepth {
+		frame, more := frames.Next()
+		if !strings.HasPrefix(frame.Function, lockmanPkgPrefix) ||
+			strings.HasSuffix(frame.File, "_test.go") {
+			if count > 0 {
+				sb.WriteByte('\n')
+			}
+			fmt.Fprintf(&sb, "%s\n\t%s:%d", frame.Function, frame.File, frame.Line)
+			count++
+		}
+		if !more {
+			break
+		}
+	}
+	if count == 0 {
+		return "unknown"
+	}
+	return sb.String()
+}
 
 func checkContext(ctx context.Context) {
 	kind := ""
@@ -95,9 +154,9 @@ func checkContext(ctx context.Context) {
 	// process on each such lock turned this into a production log flood
 	// (thousands of full dumps per process). Report each distinct locking
 	// path once, with the current goroutine stack only.
-	stack := debug.Stack()
-	if _, seen := backgroundCtxWarned.LoadOrStore(kind+"\n"+string(stack), true); !seen {
-		log.Warningf("[!!!WARNING!!!] lock context of %s!\n%s", kind, stack)
+	site := lockCallSite()
+	if _, seen := backgroundCtxWarned.LoadOrStore(kind+"\n"+site, true); !seen {
+		log.Warningf("[!!!WARNING!!!] lock context of %s!\n%s", kind, debug.Stack())
 	}
 }
 

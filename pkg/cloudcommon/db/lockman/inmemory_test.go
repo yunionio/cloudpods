@@ -20,6 +20,7 @@ import (
 	"math/rand"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,24 +45,28 @@ func TestInMemoryLockManager(t *testing.T) {
 func TestRunManu(t *testing.T) {
 	rand.Seed(100)
 	lockman := NewInMemoryLockManager()
-	counter := 0
+	var counter atomic.Int64
+	var wg sync.WaitGroup
 	MAX := 512
 	for i := 0; i < MAX; i++ {
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			ctx := context.Background()
 			now := time.Now()
 			ms := now.UnixMilli()
 			ctx = context.WithValue(ctx, "time", ms)
 			lockman.LockKey(ctx, "test")
 			defer lockman.UnlockKey(ctx, "test")
-			counter++
+			counter.Add(1)
 			time.Sleep(1 + time.Duration(rand.Intn(50))*time.Millisecond)
-			t.Logf("counter: %d", counter)
+			t.Logf("counter: %d", counter.Load())
 		}()
 	}
-	for counter < MAX {
-		time.Sleep(1)
-	}
+	// Wait for every goroutine to finish, not just for the counter to
+	// reach MAX: the stragglers still hold the lock and keep reading
+	// debug_log, which TestRunManu2 writes afterwards.
+	wg.Wait()
 	t.Logf("complete")
 }
 
