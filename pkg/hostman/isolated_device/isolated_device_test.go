@@ -26,12 +26,14 @@ func Test_parseLspci(t *testing.T) {
 	tests := []struct {
 		name          string
 		args          args
+		memSizeMB     int
 		want          *PCIDevice
 		wantModelName string
 	}{
 		{
-			name: "3D controller",
-			args: args{`02:00.0 "3D controller [0302]" "NVIDIA Corporation [10de]" "GM108M [GeForce 940MX] [134d]" -ra2 "Lenovo [17aa]" "GM108M [GeForce 940MX] [505e]`},
+			name:      "3D controller",
+			args:      args{`02:00.0 "3D controller [0302]" "NVIDIA Corporation [10de]" "GM108M [GeForce 940MX] [134d]" -ra2 "Lenovo [17aa]" "GM108M [GeForce 940MX] [505e]`},
+			memSizeMB: 0,
 			want: &PCIDevice{
 				Addr:          "02:00.0",
 				ClassName:     "3D controller",
@@ -49,8 +51,9 @@ func Test_parseLspci(t *testing.T) {
 			wantModelName: "GeForce 940MX",
 		},
 		{
-			name: "VGA",
-			args: args{`05:00.0 "VGA compatible controller [0300]" "Advanced Micro Devices, Inc. [AMD/ATI] [1002]" "Oland [Radeon HD 8570 / R7 240/340 OEM] [6611]" "Dell [1028]" "Radeon R5 240 OEM [210b]"`},
+			name:      "VGA",
+			args:      args{`05:00.0 "VGA compatible controller [0300]" "Advanced Micro Devices, Inc. [AMD/ATI] [1002]" "Oland [Radeon HD 8570 / R7 240/340 OEM] [6611]" "Dell [1028]" "Radeon R5 240 OEM [210b]"`},
+			memSizeMB: 0,
 			want: &PCIDevice{
 				Addr:          "05:00.0",
 				ClassName:     "VGA compatible controller",
@@ -68,8 +71,9 @@ func Test_parseLspci(t *testing.T) {
 			wantModelName: "Radeon HD 8570 / R7 240/340 OEM",
 		},
 		{
-			name: "910B",
-			args: args{`01:00.0 "Processing accelerators [1200]" "Huawei Technologies Co., Ltd. [19e5]" "Device [d802]" -r20 -p00 "Huawei Technologies Co., Ltd. [19e5]" "Device [3003]"`},
+			name:      "910B",
+			args:      args{`01:00.0 "Processing accelerators [1200]" "Huawei Technologies Co., Ltd. [19e5]" "Device [d802]" -r20 -p00 "Huawei Technologies Co., Ltd. [19e5]" "Device [3003]"`},
+			memSizeMB: 64000,
 			want: &PCIDevice{
 				Addr:          "01:00.0",
 				ClassName:     "Processing accelerators",
@@ -82,13 +86,14 @@ func Test_parseLspci(t *testing.T) {
 				SubvendorId:   "19e5",
 				SubdeviceName: "Device",
 				SubdeviceId:   "3003",
-				ModelName:     "",
+				ModelName:     "910B",
 			},
-			wantModelName: "Device",
+			wantModelName: "910B",
 		},
 		{
-			name: "910B4-1",
-			args: args{`01:00.0 "Processing accelerators [1200]" "Huawei Technologies Co., Ltd. [19e5]" "Device [d802]" -r20 -p00 "Huawei Technologies Co., Ltd. [19e5]" "Device [3005]"`},
+			name:      "910B4-1",
+			args:      args{`01:00.0 "Processing accelerators [1200]" "Huawei Technologies Co., Ltd. [19e5]" "Device [d802]" -r20 -p00 "Huawei Technologies Co., Ltd. [19e5]" "Device [3005]"`},
+			memSizeMB: 32000,
 			want: &PCIDevice{
 				Addr:          "01:00.0",
 				ClassName:     "Processing accelerators",
@@ -101,14 +106,14 @@ func Test_parseLspci(t *testing.T) {
 				SubvendorId:   "19e5",
 				SubdeviceName: "Device",
 				SubdeviceId:   "3005",
-				ModelName:     "",
+				ModelName:     "910B4-1",
 			},
-			wantModelName: "Device",
+			wantModelName: "910B4-1",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := parseLspci(tt.args.line); !reflect.DeepEqual(got, tt.want) {
+			if got := parseLspci(tt.args.line, tt.memSizeMB, 1); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parseLspci() = %#v, want %#v", got, tt.want)
 			} else {
 				dev := NewBaseDevice(got, "gpu", "shared")

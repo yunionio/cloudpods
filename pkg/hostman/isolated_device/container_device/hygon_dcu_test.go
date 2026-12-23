@@ -128,7 +128,7 @@ func TestHygonGPUInfoFromPCIDevice(t *testing.T) {
 func TestHygonModelNameFromPCIDevice(t *testing.T) {
 	t.Run("from lspci model name", func(t *testing.T) {
 		line := `09:00.0 "Display controller [0380]" "Chengdu Haiguang IC Design Co., Ltd. [1d94]" "Z100 [K100_AI] [6211]" -rxx "Chengdu Haiguang IC Design Co., Ltd. [1d94]" "Z100 [K100_AI] [6211]"`
-		pciDev := isolated_device.NewPCIDevice2(line)
+		pciDev := isolated_device.NewPCIDevice2(line, 0, 1)
 		assert.Equal(t, "K100_AI", hygonModelNameFromPCIDevice(pciDev))
 	})
 	t.Run("fallback to device name", func(t *testing.T) {
