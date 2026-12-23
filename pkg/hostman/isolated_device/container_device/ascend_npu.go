@@ -247,7 +247,7 @@ func getAscendNpus(m isolated_device.IContainerDeviceManager, sharingMode string
 		if err != nil {
 			return nil, errors.Wrapf(err, "GetPCIStrByAddr %s", pciAddr)
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0])
+		dev := isolated_device.NewPCIDevice2(pciOutput[0], hbmMem, chipCount)
 
 		devPath := fmt.Sprintf("/dev/davinci%d", npuId)
 		npuDev := &ascnedNPU{

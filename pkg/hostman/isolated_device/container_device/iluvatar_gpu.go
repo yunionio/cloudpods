@@ -169,7 +169,7 @@ func runIxsmi(args ...string) (string, error) {
 	return string(out), nil
 }
 
-func lookupIluvatarPCIDevice(busId, modelName string) *isolated_device.PCIDevice {
+func lookupIluvatarPCIDevice(busId, modelName string, memSizeMB int) *isolated_device.PCIDevice {
 	cands := iluvatarPCIAddrCandidates(busId)
 	for _, addr := range cands {
 		pciOutput, err := isolated_device.GetPCIStrByAddr(addr)
@@ -177,7 +177,7 @@ func lookupIluvatarPCIDevice(busId, modelName string) *isolated_device.PCIDevice
 			log.Warningf("iluvatar GetPCIStrByAddr %s: %v", addr, err)
 			continue
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0])
+		dev := isolated_device.NewPCIDevice2(pciOutput[0], memSizeMB, 1)
 		if modelName != "" {
 			dev.ModelName = modelName
 		}
@@ -251,7 +251,7 @@ func getIluvatarGPUs(manager isolated_device.IContainerDeviceManager) ([]isolate
 			log.Warningf("iluvatar gpu %d compute mode %s, skip", gpu.Index, gpu.ComputeMode)
 			continue
 		}
-		pciDev := lookupIluvatarPCIDevice(gpu.BusId, gpu.Name)
+		pciDev := lookupIluvatarPCIDevice(gpu.BusId, gpu.Name, gpu.MemorySizeMB)
 		indexStr := strconv.Itoa(gpu.Index)
 		minor := resolveIluvatarDeviceMinor(gpu.Index, hygonPathExists)
 		if minor < 0 {
