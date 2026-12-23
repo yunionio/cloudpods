@@ -16,6 +16,7 @@ package messages
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"yunion.io/x/jsonutils"
@@ -103,13 +104,157 @@ func TestGetAdapterDeepseekAnthropicPassthrough(t *testing.T) {
 	}
 }
 
-func TestGetAdapterDeepseekOpenAITranslation(t *testing.T) {
+func TestGetAdapterDeepseekIgnoresAPIModeForPassthrough(t *testing.T) {
+	for _, mode := range []string{"openai", "anthropic"} {
+		adapter, err := GetAdapter("deepseek", mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !adapter.AnthropicStreamPassthrough() {
+			t.Fatalf("expected passthrough stream for deepseek mode %q", mode)
+		}
+		if got := ForwardAdapterName(adapter); got != "" {
+			t.Fatalf("deepseek forward adapter = %q, want empty", got)
+		}
+	}
+	translated, err := GetAdapter("openai", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ForwardAdapterName(translated); got != "messages_to_openai_chat" {
+		t.Fatalf("translated forward adapter = %q", got)
+	}
+}
+
+func TestGetAdapterMoonshotPassthroughURLs(t *testing.T) {
+	for _, mode := range []string{"openai", "anthropic"} {
+		adapter, err := GetAdapter("moonshot", mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !adapter.AnthropicStreamPassthrough() {
+			t.Fatalf("expected passthrough stream for moonshot mode %q", mode)
+		}
+		body := jsonutils.NewDict()
+		body.Set("model", jsonutils.NewString("kimi-k2.5"))
+		user := jsonutils.NewDict()
+		user.Set("role", jsonutils.NewString("user"))
+		user.Set("content", jsonutils.NewString("hi"))
+		body.Set("messages", jsonutils.NewArray(user))
+		req, err := adapter.BuildUpstreamRequest(testChatCtx("moonshot", "https://api.moonshot.cn", "ms-key", "kimi-k2.5"), body, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.URL != "https://api.moonshot.cn/anthropic/v1/messages" {
+			t.Fatalf("url = %q", req.URL)
+		}
+		req, err = adapter.BuildUpstreamRequest(testChatCtx("moonshot", "https://api.moonshot.ai", "ms-key", "kimi-k2.5"), body, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.URL != "https://api.moonshot.ai/anthropic/v1/messages" {
+			t.Fatalf("global url = %q", req.URL)
+		}
+	}
+}
+
+func TestGetAdapterDeepseekOpenAIAdapterUsesAnthropicEndpointAndPreservesImages(t *testing.T) {
 	adapter, err := GetAdapter("deepseek", "openai")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if adapter.AnthropicStreamPassthrough() {
-		t.Fatal("expected translated stream for deepseek openai mode")
+	body := jsonutils.NewDict()
+	body.Set("model", jsonutils.NewString("deepseek-flash"))
+	body.Set("max_tokens", jsonutils.NewInt(256))
+	user := jsonutils.NewDict()
+	user.Set("role", jsonutils.NewString("user"))
+	user.Set("content", jsonutils.NewArray(
+		jsonutils.Marshal(map[string]interface{}{"type": "text", "text": "describe"}),
+		jsonutils.Marshal(map[string]interface{}{
+			"type": "image",
+			"source": map[string]interface{}{
+				"type":       "base64",
+				"media_type": "image/png",
+				"data":       "abc123",
+			},
+		}),
+		jsonutils.Marshal(map[string]interface{}{
+			"type": "image",
+			"source": map[string]interface{}{
+				"type": "url",
+				"url":  "https://example.com/a.png",
+			},
+		}),
+	))
+	body.Set("messages", jsonutils.NewArray(user))
+
+	req, err := adapter.BuildUpstreamRequest(testChatCtx("deepseek", "https://api.deepseek.com", "ds-key", "deepseek-flash"), body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL != "https://api.deepseek.com/anthropic/v1/messages" {
+		t.Fatalf("url = %q", req.URL)
+	}
+	got := string(req.Body)
+	for _, want := range []string{
+		`"type":"image"`,
+		`"media_type":"image/png"`,
+		`"data":"abc123"`,
+		`"https://example.com/a.png"`,
+	} {
+		if !strings.Contains(got, want) && !strings.Contains(got, strings.ReplaceAll(want, `":`, `": `)) {
+			t.Fatalf("image content %s not preserved: %s", want, got)
+		}
+	}
+}
+
+func TestGetAdapterDeepseekAnthropicPreservesImages(t *testing.T) {
+	adapter, err := GetAdapter("deepseek", "anthropic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := jsonutils.NewDict()
+	body.Set("model", jsonutils.NewString("deepseek-flash"))
+	body.Set("max_tokens", jsonutils.NewInt(256))
+	user := jsonutils.NewDict()
+	user.Set("role", jsonutils.NewString("user"))
+	user.Set("content", jsonutils.NewArray(
+		jsonutils.Marshal(map[string]interface{}{"type": "text", "text": "describe"}),
+		jsonutils.Marshal(map[string]interface{}{
+			"type": "image",
+			"source": map[string]interface{}{
+				"type":       "base64",
+				"media_type": "image/png",
+				"data":       "abc123",
+			},
+		}),
+		jsonutils.Marshal(map[string]interface{}{
+			"type": "image",
+			"source": map[string]interface{}{
+				"type": "url",
+				"url":  "https://example.com/a.png",
+			},
+		}),
+	))
+	body.Set("messages", jsonutils.NewArray(user))
+
+	req, err := adapter.BuildUpstreamRequest(testChatCtx("deepseek", "https://api.deepseek.com/anthropic", "ds-key", "deepseek-flash"), body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL != "https://api.deepseek.com/anthropic/v1/messages" {
+		t.Fatalf("url = %q", req.URL)
+	}
+	got := string(req.Body)
+	for _, want := range []string{
+		`"type":"image"`,
+		`"media_type":"image/png"`,
+		`"data":"abc123"`,
+		`"https://example.com/a.png"`,
+	} {
+		if !strings.Contains(got, want) && !strings.Contains(got, strings.ReplaceAll(want, `":`, `": `)) {
+			t.Fatalf("image content %s not preserved: %s", want, got)
+		}
 	}
 }
 
@@ -146,6 +291,51 @@ func TestGetAdapterZhipuAnthropicPassthrough(t *testing.T) {
 	want := "https://open.bigmodel.cn/api/anthropic/v1/messages"
 	if req.URL != want {
 		t.Fatalf("url: %s, want %s", req.URL, want)
+	}
+}
+
+func TestGetAdapterOpencodeGoPassthrough(t *testing.T) {
+	adapter, err := GetAdapter("opencode-go", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !adapter.AnthropicStreamPassthrough() {
+		t.Fatal("expected passthrough stream for opencode-go")
+	}
+	body := jsonutils.NewDict()
+	body.Set("model", jsonutils.NewString("claude-haiku-5-5"))
+	body.Set("max_tokens", jsonutils.NewInt(100))
+	user := jsonutils.NewDict()
+	user.Set("role", jsonutils.NewString("user"))
+	user.Set("content", jsonutils.NewString("hi"))
+	body.Set("messages", jsonutils.NewArray(user))
+
+	req, err := adapter.BuildUpstreamRequest(testChatCtx("opencode-go", "https://opencode.ai/inference/go/openai", "oc_go_key", "claude-haiku-5-5"), body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL != "https://opencode.ai/inference/go/anthropic/v1/messages" {
+		t.Fatalf("url = %q", req.URL)
+	}
+	if req.Headers["Authorization"] != "Bearer oc_go_key" {
+		t.Fatalf("authorization = %q", req.Headers["Authorization"])
+	}
+	if req.Headers["x-api-key"] != "" {
+		t.Fatalf("unexpected x-api-key = %q", req.Headers["x-api-key"])
+	}
+}
+
+func TestGetAdapterCustomProtocols(t *testing.T) {
+	anthropicAdapter, err := GetAdapter("custom", "anthropic")
+	if err != nil || !anthropicAdapter.AnthropicStreamPassthrough() {
+		t.Fatalf("custom anthropic adapter = %v err=%v", anthropicAdapter, err)
+	}
+	openaiAdapter, err := GetAdapter("custom", "openai")
+	if err != nil || openaiAdapter.AnthropicStreamPassthrough() {
+		t.Fatalf("custom openai adapter = %v err=%v", openaiAdapter, err)
+	}
+	if _, err := GetAdapter("custom", "gemini"); err == nil {
+		t.Fatal("custom gemini-only should not support anthropic messages")
 	}
 }
 

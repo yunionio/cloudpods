@@ -39,7 +39,6 @@ func TestRejectProviderConfigAPIKeyInJSONAllowsValidConfig(t *testing.T) {
 func TestAiProviderCreateInputDefaultsEnabled(t *testing.T) {
 	input := api.AiProviderCreateInput{
 		ProviderKey: "deepseek",
-		Secret:      "sk-test",
 	}
 	if input.Enabled != nil {
 		t.Fatal("expected enabled unset before defaulting")
@@ -81,13 +80,49 @@ func TestValidateAiProviderConfigCustomAnthropic(t *testing.T) {
 	}
 }
 
+func TestValidateAiProviderConfigCustomMultiProtocol(t *testing.T) {
+	cfg := &api.SAiProviderConfig{
+		OpenAIBaseURL:    "https://llm.example.com/v1",
+		AnthropicBaseURL: "https://llm.example.com/anthropic",
+		GeminiBaseURL:    "https://llm.example.com/v1beta",
+	}
+	if err := validateAiProviderConfig(cfg, api.ProviderKeyCustom); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := validateAiProviderConfig(&api.SAiProviderConfig{GeminiBaseURL: "https://llm.example.com/v1beta"}, api.ProviderKeyCustom); err != nil {
+		t.Fatalf("gemini-only custom config should be valid: %v", err)
+	}
+	if err := validateAiProviderConfig(&api.SAiProviderConfig{OpenAIBaseURL: "ftp://llm.example.com"}, api.ProviderKeyCustom); err == nil {
+		t.Fatal("expected invalid protocol URL error")
+	}
+}
+
+func TestValidateAiProviderConfigGeminiModeOnlyForCustom(t *testing.T) {
+	if err := validateAiProviderConfig(&api.SAiProviderConfig{APIMode: api.ProviderAPIModeGemini}, api.ProviderKeyCustom); err == nil {
+		t.Fatal("custom gemini mode requires a protocol base url")
+	}
+	if err := validateAiProviderConfig(&api.SAiProviderConfig{OpenAIBaseURL: "https://llm.example.com/v1", APIMode: api.ProviderAPIModeGemini}, api.ProviderKeyCustom); err != nil {
+		t.Fatalf("custom gemini mode should be valid: %v", err)
+	}
+	if err := validateAiProviderConfig(&api.SAiProviderConfig{APIMode: api.ProviderAPIModeGemini}, api.ProviderKeyGemini); err == nil {
+		t.Fatal("gemini provider config.api_mode=gemini should be rejected")
+	}
+}
+
 func TestAiProviderReferrerManagers(t *testing.T) {
 	managers := aiProviderReferrerManagers()
-	if len(managers) != 1 {
-		t.Fatalf("expected 1 referrer manager, got %d", len(managers))
+	got := make([]string, 0, len(managers))
+	for _, man := range managers {
+		got = append(got, man.KeywordPlural())
 	}
-	if managers[0].KeywordPlural() != "ai_routing_models" {
-		t.Fatalf("expected ai_routing_models referrer, got %q", managers[0].KeywordPlural())
+	want := []string{"ai_models", "ai_keys"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d referrer managers %v, got %v", len(want), want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("referrer manager[%d] = %q, want %q", i, got[i], want[i])
+		}
 	}
 }
 
@@ -95,7 +130,7 @@ func TestAiProviderDeleteBusyErrors(t *testing.T) {
 	prov := &SAiProvider{}
 	prov.Name = "deepseek-1"
 	refCnts := map[db.IModelManager]int{
-		AiRoutingModelManager: 3,
+		AiModelManager: 3,
 	}
 	errs := aiProviderDeleteBusyErrors(prov, refCnts)
 	if len(errs) != 1 {
@@ -108,22 +143,8 @@ func TestAiProviderDeleteBusyErrors(t *testing.T) {
 	if !strings.Contains(msg, "still referred to by") {
 		t.Fatalf("error should mention referred to: %q", msg)
 	}
-	if !strings.Contains(msg, "ai_routing_models") {
-		t.Fatalf("error should mention ai_routing_models: %q", msg)
-	}
-}
-
-func TestDeleteAiKeysByProviderIdRequiresProviderId(t *testing.T) {
-	err := deleteAiKeysByProviderId(context.Background(), "")
-	if err == nil {
-		t.Fatal("expected error for empty provider id")
-	}
-}
-
-func TestDeleteAiModelsByProviderIdRequiresProviderId(t *testing.T) {
-	err := deleteAiModelsByProviderId(context.Background(), "")
-	if err == nil {
-		t.Fatal("expected error for empty provider id")
+	if !strings.Contains(msg, "ai_models") {
+		t.Fatalf("error should mention ai_models: %q", msg)
 	}
 }
 
@@ -134,26 +155,10 @@ func TestResolveProviderSecretForConnectivityEmptyId(t *testing.T) {
 	}
 }
 
-func TestPerformSetModelsRequiresModelKeys(t *testing.T) {
+func TestPerformSetModelsRequiresModels(t *testing.T) {
 	p := &SAiProvider{}
 	_, err := p.PerformSetModels(context.Background(), nil, nil, api.AiProviderSetModelsInput{})
-	if err == nil {
-		t.Fatal("expected error for empty model_keys")
-	}
-}
-
-func TestCreateSelectedProviderModelsNilProvider(t *testing.T) {
-	if err := createSelectedProviderModels(context.Background(), nil, nil, nil, []string{"gpt-4"}); err != nil {
-		t.Fatalf("nil provider should no-op: %v", err)
-	}
-}
-
-func TestNormalizeProviderModelKeys(t *testing.T) {
-	got, err := normalizeProviderModelKeys([]string{" gpt-4 ", "gpt-4", "deepseek-v4-pro"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("got %v, want 2 unique keys", got)
+	if err == nil || !strings.Contains(err.Error(), "models is required") {
+		t.Fatalf("expected models required error, got %v", err)
 	}
 }

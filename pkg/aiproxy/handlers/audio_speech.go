@@ -27,6 +27,7 @@ import (
 	"yunion.io/x/onecloud/pkg/aiproxy/providers"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/openai"
 	"yunion.io/x/onecloud/pkg/aiproxy/upstream"
+	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 )
@@ -81,7 +82,7 @@ func audioSpeechHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 
 	vk := extractVirtualKey(r)
 	userCred := auth.AdminCredential()
-	up, err := models.ResolveChatUpstream(ctx, userCred, vk, dict, extractRoutingId(r))
+	up, err := models.ResolveChatUpstreamForProtocol(ctx, userCred, vk, dict, extractRoutingId(r), api.ProviderAPIModeOpenAI)
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
 		fillAPILogFromUpstream(rec, up)
@@ -91,6 +92,7 @@ func audioSpeechHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	}
 	dbg.RoutingResolved(dict, up)
 	fillAPILogFromUpstream(rec, up)
+	markAPILogForwardMode(rec, true, "")
 
 	if err := up.AllowsKind(models.UpstreamKindSpeech); err != nil {
 		dbg.Error("capability check: %v", err)
@@ -99,10 +101,10 @@ func audioSpeechHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := models.TakeVirtualKeyRequestsPerMinute(up.VirtualKeyId, up.RequestsPerMinute); err != nil {
+	if err := models.AdmitVirtualKeyRequest(ctx, up.VirtualKeyId, time.Now().UTC()); err != nil {
 		dbg.Error("rate limit: %v", err)
-		failAPILogRecord(rec, http.StatusInternalServerError, "rate_limit", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		failAPILogRecord(rec, aiProxyErrorStatus(err), aiProxyErrorCode(err), err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 
@@ -115,6 +117,7 @@ func audioSpeechHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	}
 
 	resp, uerr := upstreamWithKeyFailover(ctx, up, speechUpstreamTimeout, buildUpstream)
+	fillAPILogFromUpstream(rec, up)
 	if uerr != nil {
 		dbg.Error("upstream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 		recordUpstreamError(rec, uerr)
@@ -139,12 +142,7 @@ func audioSpeechHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 
 func buildSpeechUpstream(up *models.ChatUpstream, dict *jsonutils.JSONDict) (*upstream.Request, error) {
 	speechProv := providers.GetSpeech(up.ProviderKey)
-	httpReq, err := speechProv.BuildSpeechRequest(&providers.ChatContext{
-		ProviderKey:   up.ProviderKey,
-		BaseURL:       up.BaseURL,
-		APIKey:        up.APIKey,
-		UpstreamModel: up.UpstreamModel,
-	}, dict)
+	httpReq, err := speechProv.BuildSpeechRequest(up.ProviderContext(), dict)
 	if err != nil {
 		return nil, err
 	}

@@ -47,48 +47,55 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 		db.AddHistoryDataCleanHandler("", app)
 	}
 
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/chat/completions", chatCompletionsHandler, nil, "aiproxy_openai_v1_chat_completions", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/chat/completions", wrapAIHandler(chatCompletionsHandler), nil, "aiproxy_openai_v1_chat_completions", nil).
 		SetProcessTimeout(openaiLongProcessTimeout)
 	// Public decisions/systemone-compatible API for external agents (virtual-key auth).
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/decisions", decisionsHandler, nil, "aiproxy_openai_v1_decisions", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/decisions", wrapAIHandler(decisionsHandler), nil, "aiproxy_openai_v1_decisions", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/systemone", decisionsHandler, nil, "aiproxy_openai_v1_systemone", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/systemone", wrapAIHandler(decisionsHandler), nil, "aiproxy_openai_v1_systemone", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", anthropicCompatAPIPrefix+"/messages", messagesHandler, nil, "aiproxy_anthropic_v1_messages", nil).
+	app.AddHandler2("POST", anthropicCompatAPIPrefix+"/messages", wrapAIHandler(messagesHandler), nil, "aiproxy_anthropic_v1_messages", nil).
 		SetProcessTimeout(openaiLongProcessTimeout)
-	app.AddHandler2("HEAD", anthropicBasePrefix, anthropicBaseProbeHandler, nil, "aiproxy_anthropic_base_probe", nil)
-	app.AddHandler2("HEAD", anthropicCompatAPIPrefix+"/messages", anthropicMessagesHeadHandler, nil, "aiproxy_anthropic_v1_messages_head", nil)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/completions", completionsHandler, nil, "aiproxy_openai_v1_completions", nil).
+	app.AddHandler2("POST", "/ai/gemini/v1beta/models/<model_action>", wrapAIHandler(geminiNativeHandler), nil, "aiproxy_gemini_v1beta_models_action", nil).
 		SetProcessTimeout(openaiLongProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/responses", responsesHandler, nil, "aiproxy_openai_v1_responses", nil).
+	app.AddHandler2("POST", "/ai/gemini/v1/models/<model_action>", wrapAIHandler(geminiNativeHandler), nil, "aiproxy_gemini_v1_models_action", nil).
 		SetProcessTimeout(openaiLongProcessTimeout)
-	app.AddHandler2("POST", "/ai/openai/responses", responsesHandler, nil, "aiproxy_openai_responses_compat", nil).
+	app.AddHandler2("HEAD", anthropicBasePrefix, wrapAIHandler(anthropicBaseProbeHandler), nil, "aiproxy_anthropic_base_probe", nil)
+	app.AddHandler2("HEAD", anthropicCompatAPIPrefix+"/messages", wrapAIHandler(anthropicMessagesHeadHandler), nil, "aiproxy_anthropic_v1_messages_head", nil)
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/completions", wrapAIHandler(completionsHandler), nil, "aiproxy_openai_v1_completions", nil).
 		SetProcessTimeout(openaiLongProcessTimeout)
-	app.AddHandler2("GET", openaiCompatAPIPrefix+"/responses/<id>", responsesRetrieveHandler, nil, "aiproxy_openai_v1_responses_get", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/responses", wrapAIHandler(responsesHandler), nil, "aiproxy_openai_v1_responses", nil).
+		SetProcessTimeout(openaiLongProcessTimeout)
+	app.AddHandler2("POST", "/ai/openai/responses", wrapAIHandler(responsesHandler), nil, "aiproxy_openai_responses_compat", nil).
+		SetProcessTimeout(openaiLongProcessTimeout)
+	app.AddHandler2("GET", openaiCompatAPIPrefix+"/responses/<id>", wrapAIHandler(responsesRetrieveHandler), nil, "aiproxy_openai_v1_responses_get", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/responses/<id>/cancel", responsesCancelHandler, nil, "aiproxy_openai_v1_responses_cancel", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/responses/<id>/cancel", wrapAIHandler(responsesCancelHandler), nil, "aiproxy_openai_v1_responses_cancel", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("DELETE", openaiCompatAPIPrefix+"/responses/<id>", responsesDeleteHandler, nil, "aiproxy_openai_v1_responses_delete", nil).
+	app.AddHandler2("DELETE", openaiCompatAPIPrefix+"/responses/<id>", wrapAIHandler(responsesDeleteHandler), nil, "aiproxy_openai_v1_responses_delete", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/embeddings", embeddingsHandler, nil, "aiproxy_openai_v1_embeddings", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/embeddings", wrapAIHandler(embeddingsHandler), nil, "aiproxy_openai_v1_embeddings", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/rerank", rerankHandler, nil, "aiproxy_openai_v1_rerank", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/rerank", wrapAIHandler(rerankHandler), nil, "aiproxy_openai_v1_rerank", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", "/ai/openai/v2/rerank", rerankHandler, nil, "aiproxy_openai_v2_rerank", nil).
+	app.AddHandler2("POST", "/ai/openai/v2/rerank", wrapAIHandler(rerankHandler), nil, "aiproxy_openai_v2_rerank", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/images/generations", imagesGenerationsHandler, nil, "aiproxy_openai_v1_images_generations", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/images/generations", wrapAIHandler(imagesGenerationsHandler), nil, "aiproxy_openai_v1_images_generations", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/images/edits", imagesEditsHandler, nil, "aiproxy_openai_v1_images_edits", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/images/edits", wrapAIHandler(imagesEditsHandler), nil, "aiproxy_openai_v1_images_edits", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/audio/speech", audioSpeechHandler, nil, "aiproxy_openai_v1_audio_speech", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/audio/speech", wrapAIHandler(audioSpeechHandler), nil, "aiproxy_openai_v1_audio_speech", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("POST", openaiCompatAPIPrefix+"/audio/transcriptions", audioTranscriptionsHandler, nil, "aiproxy_openai_v1_audio_transcriptions", nil).
+	app.AddHandler2("POST", openaiCompatAPIPrefix+"/audio/transcriptions", wrapAIHandler(audioTranscriptionsHandler), nil, "aiproxy_openai_v1_audio_transcriptions", nil).
 		SetProcessTimeout(openaiShortProcessTimeout)
-	app.AddHandler2("GET", openaiCompatAPIPrefix+"/models", modelsHandler, nil, "aiproxy_openai_v1_models", nil)
-	app.AddHandler2("GET", openaiCompatAPIPrefix+"/models/<model>", modelRetrieveHandler, nil, "aiproxy_openai_v1_models_retrieve", nil)
+	app.AddHandler2("GET", openaiCompatAPIPrefix+"/models", wrapAIHandler(modelsHandler), nil, "aiproxy_openai_v1_models", nil)
+	app.AddHandler2("GET", openaiCompatAPIPrefix+"/models/<model>", wrapAIHandler(modelRetrieveHandler), nil, "aiproxy_openai_v1_models_retrieve", nil)
 	app.AddHandler2("GET", "/ai_proxy_usage", auth.Authenticate(aiProxyUsageListHandler), nil, "aiproxy_ai_proxy_usage_list", nil)
 	app.AddHandler2("GET", "/ai_proxy_usage/events/distinct-field", auth.Authenticate(aiProxyUsageEventsDistinctFieldHandler), nil, "aiproxy_ai_proxy_usage_events_distinct_field", nil)
 	app.AddHandler2("GET", "/ai_proxy_usage/<id>", auth.Authenticate(aiProxyUsageGetHandler), nil, "aiproxy_ai_proxy_usage_get", nil)
+	app.AddHandler2("GET", "/ai_request_records", auth.Authenticate(aiRequestRecordsListHandler), nil, "aiproxy_ai_request_records_list", nil)
+	app.AddHandler2("GET", "/ai_request_records/<id>", auth.Authenticate(aiRequestRecordsGetHandler), nil, "aiproxy_ai_request_records_get", nil)
+	app.AddHandler2("GET", "/ai_proxy_model_suggestion", auth.Authenticate(aiModelSuggestionHandler), nil, "aiproxy_ai_proxy_model_suggestion_get", nil)
 
 	for _, manager := range []db.IModelManager{
 		taskman.TaskManager,
@@ -114,6 +121,13 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 		models.AiRoutingManager,
 		models.AiRoutingModelManager,
 		models.AiProxyNodeManager,
+		models.AiApiKeyRouteManager,
+		models.AiApiKeyCounterManager,
+		models.AiUsageLedgerManager,
+		models.AiUsageRollupManager,
+		models.AiUsageLatencyHistManager,
+		models.AiHealthEventManager,
+		models.AiRequestInflightManager,
 	} {
 		db.RegisterModelManager(manager)
 		handler := db.NewModelHandler(manager)

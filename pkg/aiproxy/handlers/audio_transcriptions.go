@@ -26,6 +26,7 @@ import (
 	"yunion.io/x/onecloud/pkg/aiproxy/providers"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/openai"
 	"yunion.io/x/onecloud/pkg/aiproxy/upstream"
+	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 )
@@ -81,7 +82,7 @@ func audioTranscriptionsHandler(ctx context.Context, w http.ResponseWriter, r *h
 
 	vk := extractVirtualKey(r)
 	userCred := auth.AdminCredential()
-	up, err := models.ResolveChatUpstream(ctx, userCred, vk, dict, extractRoutingId(r))
+	up, err := models.ResolveChatUpstreamForProtocol(ctx, userCred, vk, dict, extractRoutingId(r), api.ProviderAPIModeOpenAI)
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
 		fillAPILogFromUpstream(rec, up)
@@ -91,6 +92,7 @@ func audioTranscriptionsHandler(ctx context.Context, w http.ResponseWriter, r *h
 	}
 	dbg.RoutingResolved(dict, up)
 	fillAPILogFromUpstream(rec, up)
+	markAPILogForwardMode(rec, true, "")
 
 	if err := up.AllowsKind(models.UpstreamKindTranscription); err != nil {
 		dbg.Error("capability check: %v", err)
@@ -99,15 +101,14 @@ func audioTranscriptionsHandler(ctx context.Context, w http.ResponseWriter, r *h
 		return
 	}
 
-	if err := models.TakeVirtualKeyRequestsPerMinute(up.VirtualKeyId, up.RequestsPerMinute); err != nil {
+	if err := models.AdmitVirtualKeyRequest(ctx, up.VirtualKeyId, time.Now().UTC()); err != nil {
 		dbg.Error("rate limit: %v", err)
-		failAPILogRecord(rec, http.StatusInternalServerError, "rate_limit", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		failAPILogRecord(rec, aiProxyErrorStatus(err), aiProxyErrorCode(err), err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 
-	multipartBody, contentType, err := openai.RebuildTranscriptionMultipart(form, up.UpstreamModel)
-	if err != nil {
+	if _, _, err := openai.RebuildTranscriptionMultipart(form, up.UpstreamModel); err != nil {
 		dbg.Error("rebuild multipart: %v", err)
 		failAPILogRecord(rec, http.StatusBadRequest, "rebuild_multipart", err)
 		httperrors.InvalidInputError(ctx, w, "%v", err)
@@ -115,6 +116,10 @@ func audioTranscriptionsHandler(ctx context.Context, w http.ResponseWriter, r *h
 	}
 
 	buildUpstream := func() (*upstream.Request, error) {
+		multipartBody, contentType, err := openai.RebuildTranscriptionMultipart(form, up.UpstreamModel)
+		if err != nil {
+			return nil, err
+		}
 		req, err := buildTranscriptionUpstream(up, multipartBody, contentType)
 		if err == nil {
 			dbg.UpstreamRequest(req)
@@ -123,6 +128,7 @@ func audioTranscriptionsHandler(ctx context.Context, w http.ResponseWriter, r *h
 	}
 
 	resp, uerr := upstreamWithKeyFailover(ctx, up, transcriptionUpstreamTimeout, buildUpstream)
+	fillAPILogFromUpstream(rec, up)
 	if uerr != nil {
 		dbg.Error("upstream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 		recordUpstreamError(rec, uerr)
@@ -145,12 +151,7 @@ func audioTranscriptionsHandler(ctx context.Context, w http.ResponseWriter, r *h
 
 func buildTranscriptionUpstream(up *models.ChatUpstream, multipartBody []byte, contentType string) (*upstream.Request, error) {
 	prov := providers.GetTranscription(up.ProviderKey)
-	httpReq, err := prov.BuildTranscriptionRequest(&providers.ChatContext{
-		ProviderKey:   up.ProviderKey,
-		BaseURL:       up.BaseURL,
-		APIKey:        up.APIKey,
-		UpstreamModel: up.UpstreamModel,
-	}, multipartBody, contentType)
+	httpReq, err := prov.BuildTranscriptionRequest(up.ProviderContext(), multipartBody, contentType)
 	if err != nil {
 		return nil, err
 	}

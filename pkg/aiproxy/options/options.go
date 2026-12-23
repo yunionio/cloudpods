@@ -26,6 +26,7 @@ type SAiProxyOptions struct {
 	NodeHeartbeatIntervalSeconds int    `help:"Interval in seconds for standby node registration heartbeat" default:"60"`
 
 	APILogEnabled               bool   `help:"Enable OpenAI API request JSONL logs" default:"true"`
+	APILogStore                 string `help:"API request log storage backend (s3jsonl)" default:"s3jsonl"`
 	APILogLocalDir              string `help:"Local directory for API JSONL logs" default:"/tmp/aiproxy-apilog"`
 	APILogUploadEnabled         bool   `help:"Upload API logs to S3" default:"true"`
 	APILogUploadIntervalSeconds int    `help:"API log upload interval in seconds" default:"10"`

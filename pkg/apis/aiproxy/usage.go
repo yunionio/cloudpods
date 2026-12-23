@@ -66,16 +66,17 @@ type UsageOverviewPoint struct {
 }
 
 type UsageServiceHealth struct {
-	Provider       string  `json:"provider"`
-	ProviderName   string  `json:"provider_name,omitempty"`
-	Model          string  `json:"model"`
-	RequestCount   int     `json:"request_count"`
-	SuccessCount   int     `json:"success_count"`
-	FailureCount   int     `json:"failure_count"`
-	TokenCount     int     `json:"token_count"`
-	SuccessRate    float64 `json:"success_rate"`
-	AvgLatencyMs   float64 `json:"avg_latency_ms"`
-	LastStatusCode int     `json:"last_status_code,omitempty"`
+	Provider        string  `json:"provider"`
+	ProviderName    string  `json:"provider_name,omitempty"`
+	ProviderDeleted bool    `json:"provider_deleted,omitempty"`
+	Model           string  `json:"model"`
+	RequestCount    int     `json:"request_count"`
+	SuccessCount    int     `json:"success_count"`
+	FailureCount    int     `json:"failure_count"`
+	TokenCount      int     `json:"token_count"`
+	SuccessRate     float64 `json:"success_rate"`
+	AvgLatencyMs    float64 `json:"avg_latency_ms"`
+	LastStatusCode  int     `json:"last_status_code,omitempty"`
 }
 
 type UsageAnalysis struct {
@@ -96,17 +97,23 @@ type UsageAnalysis struct {
 }
 
 type UsageComposition struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	Label        string  `json:"label,omitempty"`
-	RequestCount int     `json:"request_count"`
-	SuccessCount int     `json:"success_count"`
-	FailureCount int     `json:"failure_count"`
-	TokenCount   int     `json:"token_count"`
-	InputTokens  int     `json:"input_tokens"`
-	OutputTokens int     `json:"output_tokens"`
-	TotalCost    float64 `json:"total_cost"`
-	SuccessRate  float64 `json:"success_rate"`
+	ID              string             `json:"id"`
+	Name            string             `json:"name"`
+	Label           string             `json:"label,omitempty"`
+	Provider        string             `json:"provider,omitempty"`
+	ProviderID      string             `json:"provider_id,omitempty"`
+	ProviderName    string             `json:"provider_name,omitempty"`
+	ProviderDeleted bool               `json:"provider_deleted,omitempty"`
+	Model           string             `json:"model,omitempty"`
+	RequestCount    int                `json:"request_count"`
+	SuccessCount    int                `json:"success_count"`
+	FailureCount    int                `json:"failure_count"`
+	TokenCount      int                `json:"token_count"`
+	InputTokens     int                `json:"input_tokens"`
+	OutputTokens    int                `json:"output_tokens"`
+	TotalCost       float64            `json:"total_cost"`
+	SuccessRate     float64            `json:"success_rate"`
+	Children        []UsageComposition `json:"children,omitempty"`
 }
 
 type UsageHeatmapPoint struct {
@@ -116,12 +123,56 @@ type UsageHeatmapPoint struct {
 	TokenCount   int    `json:"token_count"`
 }
 
+type UsageHeatmap struct {
+	Days       []UsageHeatmapDay   `json:"days"`
+	Summary    UsageHeatmapSummary `json:"summary"`
+	Timezone   string              `json:"timezone"`
+	RangeStart time.Time           `json:"range_start"`
+	RangeEnd   time.Time           `json:"range_end"`
+	Truncated  bool                `json:"truncated,omitempty"`
+}
+
+type UsageHeatmapDay struct {
+	Date         string `json:"date"`
+	RequestCount int    `json:"request_count"`
+	SuccessCount int    `json:"success_count"`
+	FailureCount int    `json:"failure_count"`
+	TokenCount   int    `json:"token_count"`
+	InputTokens  int    `json:"input_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+}
+
+type UsageHeatmapSummary struct {
+	TotalRequests int `json:"total_requests"`
+	TotalTokens   int `json:"total_tokens"`
+	ActiveDays    int `json:"active_days"`
+	CurrentStreak int `json:"current_streak"`
+	LongestStreak int `json:"longest_streak"`
+}
+
+type UsageTokenBreakdown struct {
+	Dimension  string                      `json:"dimension"`
+	Buckets    []UsageTokenBreakdownBucket `json:"buckets"`
+	Timezone   string                      `json:"timezone"`
+	RangeStart time.Time                   `json:"range_start"`
+	RangeEnd   time.Time                   `json:"range_end"`
+	Truncated  bool                        `json:"truncated,omitempty"`
+}
+
+type UsageTokenBreakdownBucket struct {
+	Timestamp  time.Time          `json:"timestamp"`
+	TokenCount int                `json:"token_count"`
+	Items      []UsageComposition `json:"items"`
+}
+
 type UsageCostBreakdown struct {
 	TotalCost float64            `json:"total_cost"`
 	Items     []UsageComposition `json:"items"`
 }
 
 type UsageModelEfficiency struct {
+	Provider               string  `json:"provider,omitempty"`
+	ProviderName           string  `json:"provider_name,omitempty"`
 	Model                  string  `json:"model"`
 	RequestCount           int     `json:"request_count"`
 	TokensPerRequest       float64 `json:"tokens_per_request"`
@@ -154,38 +205,39 @@ type UsageAPIKeyOption struct {
 }
 
 type UsageEvent struct {
-	ID             string      `json:"id"`
-	RequestID      string      `json:"request_id"`
-	Timestamp      time.Time   `json:"timestamp"`
-	APIKeyID       string      `json:"api_key_id"`
-	APIKey         string      `json:"api_key"`
-	APIKeyName     string      `json:"api_key_name,omitempty"`
-	APIKeyLabel    string      `json:"api_key_label,omitempty"`
-	Model          string      `json:"model"`
-	Endpoint       string      `json:"endpoint"`
-	Source         string      `json:"source"`
-	Provider       string      `json:"provider"`
-	ProviderName   string      `json:"provider_name,omitempty"`
-	AuthIndex      string      `json:"auth_index"`
-	AuthIndexName  string      `json:"auth_index_name,omitempty"`
-	AuthIndexLabel string      `json:"auth_index_label,omitempty"`
-	Failed         bool        `json:"failed"`
-	Result         string      `json:"result"`
-	StatusCode     int         `json:"status_code"`
-	ErrorCode      string      `json:"error_code,omitempty"`
-	ErrorMessage   string      `json:"error_message,omitempty"`
-	LatencyMs      int64       `json:"latency_ms"`
-	TTFTMs         int64       `json:"ttft_ms"`
-	Tokens         UsageTokens `json:"tokens"`
-	InputTokens    int         `json:"input_tokens"`
-	OutputTokens   int         `json:"output_tokens"`
-	TotalTokens    int         `json:"total_tokens"`
-	CostUSD        float64     `json:"cost_usd"`
-	PricingStyle   string      `json:"pricing_style"`
-	ProjectID      string      `json:"project_id,omitempty"`
-	ProjectName    string      `json:"project_name,omitempty"`
-	DomainID       string      `json:"domain_id,omitempty"`
-	DomainName     string      `json:"domain_name,omitempty"`
+	ID              string      `json:"id"`
+	RequestID       string      `json:"request_id"`
+	Timestamp       time.Time   `json:"timestamp"`
+	APIKeyID        string      `json:"api_key_id"`
+	APIKey          string      `json:"api_key"`
+	APIKeyName      string      `json:"api_key_name,omitempty"`
+	APIKeyLabel     string      `json:"api_key_label,omitempty"`
+	Model           string      `json:"model"`
+	Endpoint        string      `json:"endpoint"`
+	Source          string      `json:"source"`
+	Provider        string      `json:"provider"`
+	ProviderName    string      `json:"provider_name,omitempty"`
+	ProviderDeleted bool        `json:"provider_deleted,omitempty"`
+	AuthIndex       string      `json:"auth_index"`
+	AuthIndexName   string      `json:"auth_index_name,omitempty"`
+	AuthIndexLabel  string      `json:"auth_index_label,omitempty"`
+	Failed          bool        `json:"failed"`
+	Result          string      `json:"result"`
+	StatusCode      int         `json:"status_code"`
+	ErrorCode       string      `json:"error_code,omitempty"`
+	ErrorMessage    string      `json:"error_message,omitempty"`
+	LatencyMs       int64       `json:"latency_ms"`
+	TTFTMs          int64       `json:"ttft_ms"`
+	Tokens          UsageTokens `json:"tokens"`
+	InputTokens     int         `json:"input_tokens"`
+	OutputTokens    int         `json:"output_tokens"`
+	TotalTokens     int         `json:"total_tokens"`
+	CostUSD         float64     `json:"cost_usd"`
+	PricingStyle    string      `json:"pricing_style"`
+	ProjectID       string      `json:"project_id,omitempty"`
+	ProjectName     string      `json:"project_name,omitempty"`
+	DomainID        string      `json:"domain_id,omitempty"`
+	DomainName      string      `json:"domain_name,omitempty"`
 }
 
 type UsageTokens struct {
