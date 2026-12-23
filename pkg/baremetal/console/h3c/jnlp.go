@@ -291,43 +291,43 @@ const (
 	h3cG7JNLPPath        = "/tmp/web/KVM.jnlp"
 )
 
-func h3cG7At(ctx context.Context, client *http.Client, tag, base string, input *api.ConsoleJNLPInput, _ string) (string, bool, error) {
+func h3cG7Login(ctx context.Context, client *http.Client, tag, base string, input *api.ConsoleJNLPInput) (string, http.Header, bool, error) {
 	if client.Jar == nil {
 		jar, err := cookiejar.New(nil)
 		if err != nil {
-			return "", true, errors.Wrap(err, "h3c g7 cookie jar")
+			return "", nil, true, errors.Wrap(err, "h3c g7 cookie jar")
 		}
 		client.Jar = jar
 	}
 	hdr := h3cG7Header(base)
 	keyStatus, _, keyBody, err := bmchttp.Exchange(ctx, client, tag, "h3c", input.Password, base, http.MethodGet, h3cG7SecurityService, hdr, nil)
 	if err != nil && keyStatus == 0 {
-		return "", true, err
+		return "", nil, false, err
 	}
 	var keyParsed interface{}
 	if keyStatus != http.StatusOK || json.Unmarshal(keyBody, &keyParsed) != nil {
-		return "", true, errors.Errorf("h3c g7 security service status=%d", keyStatus)
+		return "", nil, true, errors.Errorf("h3c g7 security service status=%d", keyStatus)
 	}
 	if code, ok := h3cFindNumber(keyParsed, "CompletionCode"); ok && code != 0 {
-		return "", true, errors.Errorf("h3c g7 security service completion=%d", code)
+		return "", nil, true, errors.Errorf("h3c g7 security service completion=%d", code)
 	}
 	pub := h3cG7OemPublic(keyParsed)
 	modulus, _ := pub["PublicKeyModulus"].(string)
 	exponent := h3cG7Exponent(pub["PublicKeyExponent"])
 	index := h3cG7Index(pub["RSAIndex"])
 	if modulus == "" || exponent == "" || index == "" {
-		return "", true, errors.Error("h3c g7 security service has no rsa key")
+		return "", nil, true, errors.Error("h3c g7 security service has no rsa key")
 	}
 	if err := h3cSetCookie(client, base, "RSAIndex", index); err != nil {
-		return "", true, err
+		return "", nil, true, err
 	}
 	encUser, err := h3cG7EncryptField(modulus, exponent, input.Username)
 	if err != nil {
-		return "", true, errors.Wrap(err, "h3c g7 encrypt username")
+		return "", nil, true, errors.Wrap(err, "h3c g7 encrypt username")
 	}
 	encPass, err := h3cG7EncryptField(modulus, exponent, input.Password)
 	if err != nil {
-		return "", true, errors.Wrap(err, "h3c g7 encrypt password")
+		return "", nil, true, errors.Wrap(err, "h3c g7 encrypt password")
 	}
 	payload, err := json.Marshal(map[string]interface{}{
 		"RSAEncryptionEnabled": true,
@@ -335,29 +335,37 @@ func h3cG7At(ctx context.Context, client *http.Client, tag, base string, input *
 		"Password":             encPass,
 	})
 	if err != nil {
-		return "", true, err
+		return "", nil, true, err
 	}
-	log.Infof("%s driver=h3c host=%s g7 login rsa_index=%s user_len=%d pass_len=%d", tag, input.Host, index, len(encUser), len(encPass))
+	log.Infof("%s driver=h3c host=%s g7 login rsa_index=%s user_len=%d pass_len=%d", tag, bmchttp.HostOf(base), index, len(encUser), len(encPass))
 	loginStatus, loginHdr, loginBody, err := bmchttp.Exchange(ctx, client, tag, "h3c", input.Password, base, http.MethodPost, h3cG7CreateSession, hdr, payload)
 	if err != nil && loginStatus == 0 {
-		return "", true, err
+		return "", nil, false, err
 	}
 	var loginParsed interface{}
 	_ = json.Unmarshal(loginBody, &loginParsed)
 	code, hasCode := h3cFindNumber(loginParsed, "CompletionCode")
 	if loginStatus < 200 || loginStatus >= 300 || (hasCode && code != 0) {
-		log.Infof("%s driver=h3c host=%s g7 login status=%d completion=%d, stop further login", tag, input.Host, loginStatus, code)
-		return "", true, errors.Errorf("h3c g7 login status=%d completion=%d", loginStatus, code)
+		log.Infof("%s driver=h3c host=%s g7 login status=%d completion=%d, stop further login", tag, bmchttp.HostOf(base), loginStatus, code)
+		return "", nil, true, errors.Errorf("h3c g7 login status=%d completion=%d", loginStatus, code)
 	}
 	token := h3cFindString(loginParsed, "X-Auth-Token")
 	if token == "" && loginHdr != nil {
 		token = loginHdr.Get("X-Auth-Token")
 	}
 	if token == "" {
-		return "", true, errors.Error("h3c g7 login returned no token")
+		return "", nil, true, errors.Error("h3c g7 login returned no token")
 	}
 	auth := h3cG7Header(base)
 	auth.Set("X-Auth-Token", token)
+	return token, auth, true, nil
+}
+
+func h3cG7At(ctx context.Context, client *http.Client, tag, base string, input *api.ConsoleJNLPInput, _ string) (string, bool, error) {
+	token, auth, connected, err := h3cG7Login(ctx, client, tag, base, input)
+	if err != nil || token == "" {
+		return "", connected, err
+	}
 	startBody, err := json.Marshal(map[string]string{"Language": "EN"})
 	if err != nil {
 		return "", true, err
