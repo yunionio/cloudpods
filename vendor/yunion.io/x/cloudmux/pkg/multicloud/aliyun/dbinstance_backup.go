@@ -141,6 +141,9 @@ func (region *SRegion) GetDBInstanceBackups(instanceId, backupId string, offset 
 }
 
 func (rds *SDBInstance) GetIDBInstanceBackups() ([]cloudprovider.ICloudDBInstanceBackup, error) {
+	if isSelectDBInstanceId(rds.DBInstanceId) {
+		return []cloudprovider.ICloudDBInstanceBackup{}, nil
+	}
 	backups := []SDBInstanceBackup{}
 	for {
 		parts, total, err := rds.region.GetDBInstanceBackups(rds.DBInstanceId, "", len(backups), 50)
