@@ -50,7 +50,7 @@ func TestHex2B64(t *testing.T) {
 }
 
 func TestH3CTemplatePorts(t *testing.T) {
-	prepared, err := prepareH3CJNLP(h3cFixtureJS, "https://10.22.41.30")
+	prepared, err := prepareH3CJNLP(h3cFixtureJS, "https://172.31.18.46")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestH3CTemplatePorts(t *testing.T) {
 		if !strings.Contains(out, "<argument>"+tc.port+"</argument>") {
 			t.Fatalf("port %s missing in %s", tc.port, out)
 		}
-		if !strings.Contains(out, `codebase="https://10.22.41.30/remote_console"`) {
+		if !strings.Contains(out, `codebase="https://172.31.18.46/remote_console"`) {
 			t.Fatalf("codebase missing in %s", out)
 		}
 		if !strings.Contains(out, "<argument>7</argument>") {
@@ -184,7 +184,7 @@ func TestH3CJNLPPostsEncryptedPasswordOnce(t *testing.T) {
 func TestH3CTemplateLocationAndIndex(t *testing.T) {
 	js := `fetchPort:function(){var u="/api/settings/media/instance";}
 jnlpTemplate:function(t,n,i){var a="",s=!0?t||2:0;return a='<jnlp codebase="'+r.urlPath()+'"><argument>'+location.hostname+'</argument><argument>'+n["token"]+'</argument><argument>'+s.toString()+'</argument></jnlp>';}`
-	prepared, err := prepareH3CJNLP(js, "https://10.22.41.30")
+	prepared, err := prepareH3CJNLP(js, "https://172.31.18.46")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ jnlpTemplate:function(t,n,i){var a="",s=!0?t||2:0;return a='<jnlp codebase="'+r.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"10.22.41.30", "tokvalue1", "<argument>2</argument>", `codebase="https://10.22.41.30"`} {
+	for _, want := range []string{"172.31.18.46", "tokvalue1", "<argument>2</argument>", `codebase="https://172.31.18.46"`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %s in %s", want, out)
 		}
