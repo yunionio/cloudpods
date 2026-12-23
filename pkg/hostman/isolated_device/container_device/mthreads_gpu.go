@@ -101,7 +101,7 @@ func runMthreadsGmi(args ...string) (string, error) {
 	return string(out), nil
 }
 
-func lookupMthreadsPCIDevice(busId, modelName string) *isolated_device.PCIDevice {
+func lookupMthreadsPCIDevice(busId, modelName string, memSizeMB int) *isolated_device.PCIDevice {
 	cands := mthreadsPCIAddrCandidates(busId)
 	for _, addr := range cands {
 		pciOutput, err := isolated_device.GetPCIStrByAddr(addr)
@@ -109,7 +109,7 @@ func lookupMthreadsPCIDevice(busId, modelName string) *isolated_device.PCIDevice
 			log.Warningf("mthreads GetPCIStrByAddr %s: %v", addr, err)
 			continue
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0])
+		dev := isolated_device.NewPCIDevice2(pciOutput[0], memSizeMB, 1)
 		if modelName != "" {
 			dev.ModelName = modelName
 		}
@@ -193,7 +193,7 @@ func getMthreadsGPUs(manager isolated_device.IContainerDeviceManager, sharingMod
 			log.Infof("mthreads gpu %d device type %q, skip", gpu.Index, gpu.DeviceType)
 			continue
 		}
-		pciDev := lookupMthreadsPCIDevice(gpu.BusId, gpu.Name)
+		pciDev := lookupMthreadsPCIDevice(gpu.BusId, gpu.Name, gpu.MemorySizeMB)
 		indexStr := strconv.Itoa(gpu.Index)
 		dev := &mthreadsGPU{
 			manager:    manager,

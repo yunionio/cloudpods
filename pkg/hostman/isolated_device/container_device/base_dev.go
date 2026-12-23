@@ -240,7 +240,7 @@ func NewPCIGPURenderBaseDevice(devPath string, virtualNum int, devType, sharingM
 			if err != nil {
 				return nil, errors.Wrapf(err, "GetPCIStrByAddr %s", pciAddr)
 			}
-			dev := isolated_device.NewPCIDevice2(pciOutput[0])
+			dev := isolated_device.NewPCIDevice2(pciOutput[0], 0, 1)
 			// devAddr := dev.Addr
 			baseDev := NewBaseDevice(dev, devType, devPath, sharingMode, virtualNum)
 			//baseDev.SetAddr(fmt.Sprintf("%s-%d", devAddr, index), devAddr)
