@@ -39,6 +39,14 @@ type SInMemoryLockRecord struct {
 	holder int64
 	depth  int
 	waiter *FIFO
+	// refs counts the goroutines currently referencing this record: one
+	// reference is taken by LockKey (getRecordWithLock) when the record is
+	// fetched or created, and is dropped by the matching UnlockKey. A record
+	// with refs == 0 has no holder and no waiters left, so it can be removed
+	// from the lock table. Without this cleanup the table grows forever for
+	// keys that are locked exactly once (e.g. "action-<id>" of every action
+	// log written to the logger service), leaking ~250B per key.
+	refs int
 }
 
 func newInMemoryLockRecord(ctxDummy context.Context) *SInMemoryLockRecord {
@@ -167,7 +175,15 @@ func (lockman *SInMemoryLockManager) getRecordWithLock(ctx context.Context, key 
 	lockman.tableLock.Lock()
 	defer lockman.tableLock.Unlock()
 
-	return lockman.getRecord(ctx, key, new)
+	rec := lockman.getRecord(ctx, key, new)
+	if rec != nil {
+		// Take a reference on the record: it is held for the whole lock
+		// duration and dropped by the matching UnlockKey, so the record
+		// cannot be removed from the table while it is still locked (or
+		// being locked / waited on).
+		rec.refs++
+	}
+	return rec
 }
 
 func (lockman *SInMemoryLockManager) getRecord(ctx context.Context, key string, new bool) *SInMemoryLockRecord {
@@ -189,11 +205,29 @@ func (lockman *SInMemoryLockManager) LockKey(ctx context.Context, key string) {
 }
 
 func (lockman *SInMemoryLockManager) UnlockKey(ctx context.Context, key string) {
-	record := lockman.getRecordWithLock(ctx, key, false)
+	lockman.tableLock.Lock()
+	defer lockman.tableLock.Unlock()
+
+	record := lockman.getRecord(ctx, key, false)
 	if record == nil {
 		log.Errorf("BUG: unlock an non-existent lock ctx: %p key: %s\n%s", ctx, key, debug.Stack())
 		return
 	}
 
 	record.unlockContext(ctx)
+
+	// Drop the reference taken by the matching LockKey. When it was the last
+	// one the record is free (no holder, no waiters) and can be removed from
+	// the table; the etcd lock manager does the same cleanup in its UnlockKey.
+	// Without it the table keeps one record per distinct lock key forever,
+	// which leaked ~250B per action log in the logger service. The
+	// holder/waiter re-check is redundant given refs <= 0, but keeps the
+	// unexported fields from being read while another goroutine may still be
+	// touching them.
+	record.refs--
+	if record.refs <= 0 && record.holder < 0 && record.waiter.Len() == 0 {
+		if cur, ok := lockman.lockTable[key]; ok && cur == record {
+			delete(lockman.lockTable, key)
+		}
+	}
 }
