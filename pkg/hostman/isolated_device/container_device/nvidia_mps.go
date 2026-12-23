@@ -211,7 +211,7 @@ func (m *nvidiaMPSManager) getNvidiaMPSGpusByDevPath(cudaMPSReplicas int, devPat
 		if err != nil {
 			return nil, errors.Wrapf(err, "GetPCIStrByAddr %s", gpuPciAddr)
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0])
+		dev := isolated_device.NewPCIDevice2(pciOutput[0], memSize, 1)
 		gpuDev := &nvidiaMPS{
 			manager:          m,
 			BaseDevice:       NewBaseDevice(dev, computeapi.GPU_TYPE, gpuId, computeapi.DEVICE_SHARING_MODE_MPS, cudaMPSReplicas),
@@ -265,7 +265,7 @@ func (m *nvidiaMPSManager) getNvidiaMPSGpus(cudaMPSReplicas int) ([]isolated_dev
 		if err != nil {
 			return nil, errors.Wrapf(err, "GetPCIStrByAddr %s", gpuPciAddr)
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0])
+		dev := isolated_device.NewPCIDevice2(pciOutput[0], memSize, 1)
 		gpuDev := &nvidiaMPS{
 			manager:          m,
 			BaseDevice:       NewBaseDevice(dev, computeapi.GPU_TYPE, gpuId, computeapi.DEVICE_SHARING_MODE_MPS, cudaMPSReplicas),
