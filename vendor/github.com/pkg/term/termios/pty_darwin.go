@@ -11,6 +11,15 @@ func open_pty_master() (uintptr, error) {
 	return open_device("/dev/ptmx")
 }
 
+const (
+	_IOC_PARAM_SHIFT = 13
+	_IOC_PARAM_MASK  = (1 << _IOC_PARAM_SHIFT) - 1
+)
+
+func _IOC_PARM_LEN(ioctl uintptr) uintptr {
+	return (ioctl >> 16) & _IOC_PARAM_MASK
+}
+
 func Ptsname(fd uintptr) (string, error) {
 	n := make([]byte, _IOC_PARM_LEN(unix.TIOCPTYGNAME))
 
@@ -28,9 +37,9 @@ func Ptsname(fd uintptr) (string, error) {
 }
 
 func grantpt(fd uintptr) error {
-	return ioctl(fd, unix.TIOCPTYGRANT, 0)
+	return unix.IoctlSetInt(int(fd), unix.TIOCPTYGRANT, 0)
 }
 
 func unlockpt(fd uintptr) error {
-	return ioctl(fd, unix.TIOCPTYUNLK, 0)
+	return unix.IoctlSetInt(int(fd), unix.TIOCPTYUNLK, 0)
 }

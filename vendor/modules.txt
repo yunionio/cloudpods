@@ -501,7 +501,7 @@ github.com/boombuler/barcode/utils
 ## explicit; go 1.11
 github.com/bradfitz/iter
 # github.com/c-bata/go-prompt v0.2.4 => github.com/yunionio/go-prompt v0.2.7
-## explicit
+## explicit; go 1.14
 github.com/c-bata/go-prompt
 github.com/c-bata/go-prompt/internal/bisect
 github.com/c-bata/go-prompt/internal/debug
@@ -1366,8 +1366,8 @@ github.com/mattn/go-runewidth
 # github.com/mattn/go-sqlite3 v1.14.19
 ## explicit; go 1.16
 github.com/mattn/go-sqlite3
-# github.com/mattn/go-tty v0.0.0-20181127064339-e4f871175a2f
-## explicit
+# github.com/mattn/go-tty v0.0.3
+## explicit; go 1.14
 github.com/mattn/go-tty
 # github.com/matttproud/golang_protobuf_extensions v1.0.4
 ## explicit; go 1.9
@@ -1562,7 +1562,7 @@ github.com/openzipkin/zipkin-go/reporter/http
 # github.com/oracle/oci-go-sdk v24.3.0+incompatible
 ## explicit
 github.com/oracle/oci-go-sdk/common
-# github.com/petermattis/goid v0.0.0-20250904145737-900bdf8bb490
+# github.com/petermattis/goid v0.0.0-20261222111400-54e79c568818
 ## explicit; go 1.17
 github.com/petermattis/goid
 # github.com/philhofer/fwd v1.1.1
@@ -1679,7 +1679,7 @@ github.com/pkg/errors
 ## explicit; go 1.15
 github.com/pkg/sftp
 github.com/pkg/sftp/internal/encoding/ssh/filexfer
-# github.com/pkg/term v1.0.0
+# github.com/pkg/term v1.2.0-beta.2
 ## explicit; go 1.14
 github.com/pkg/term/termios
 # github.com/pmezard/go-difflib v1.0.0
