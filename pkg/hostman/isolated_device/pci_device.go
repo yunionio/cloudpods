@@ -69,7 +69,7 @@ func getPassthroughPCIDevs(devModel IsolatedDeviceModel, filteredCodes []string)
 	devs := []*sGeneralPCIDevice{}
 	errs := make([]error, 0)
 	for _, line := range lines {
-		dev := NewPCIDevice2(line)
+		dev := NewPCIDevice2(line, 0, 1)
 		if dev.ModelName == "" {
 			dev.ModelName = devModel.Model
 		}

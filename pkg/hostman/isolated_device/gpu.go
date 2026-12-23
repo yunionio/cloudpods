@@ -32,6 +32,7 @@ import (
 	api "yunion.io/x/onecloud/pkg/apis/compute"
 	o "yunion.io/x/onecloud/pkg/hostman/options"
 	"yunion.io/x/onecloud/pkg/util/fileutils2"
+	"yunion.io/x/onecloud/pkg/util/gpudb"
 	"yunion.io/x/onecloud/pkg/util/procutils"
 	"yunion.io/x/onecloud/pkg/util/regutils2"
 	"yunion.io/x/onecloud/pkg/util/sysutils"
@@ -94,7 +95,7 @@ func getPassthroughGPUs(filteredAddrs []string, enableWhitelist bool, whitelistM
 		if len(line) == 0 {
 			continue
 		}
-		dev := NewPCIDevice2(line)
+		dev := NewPCIDevice2(line, 0, 1)
 		if utils.IsInStringArray(dev.Addr, filteredAddrs) {
 			continue
 		}
@@ -231,7 +232,7 @@ func NewPCIDevice(addr string, executors ...IExecutor) (*PCIDevice, error) {
 		return nil, errors.Wrapf(err, "run lspci -nnmm -s %s", addr)
 	}
 
-	dev := NewPCIDevice2(strings.Join(ret, ""))
+	dev := NewPCIDevice2(strings.Join(ret, ""), 0, 1)
 	if err := dev.checkSameIOMMUGroupDevice(); err != nil {
 		return nil, err
 	}
@@ -241,7 +242,7 @@ func NewPCIDevice(addr string, executors ...IExecutor) (*PCIDevice, error) {
 	return dev, nil
 }
 
-func NewPCIDevice2(line string, executors ...IExecutor) *PCIDevice {
+func NewPCIDevice2(line string, memSizeMb int, chipsOnDevice uint, executors ...IExecutor) *PCIDevice {
 	var executor IExecutor
 	if len(executors) == 0 {
 		executor = GetDefaultExecutor()
@@ -249,7 +250,7 @@ func NewPCIDevice2(line string, executors ...IExecutor) *PCIDevice {
 		executor = executors[0]
 	}
 
-	dev := parseLspci(line)
+	dev := parseLspci(line, memSizeMb, chipsOnDevice)
 	if err := dev.fillPCIEInfo(executor); err != nil {
 		log.Warningf("fillPCIEInfo for line: %q, device: %s, error: %v", line, dev.String(), err)
 	}
@@ -351,7 +352,7 @@ func (gpu *sGPUHPCDevice) GetPassthroughCmd(index int) string {
 }
 
 // parseLspci parse one line output of `lspci -nnmm`
-func parseLspci(line string) *PCIDevice {
+func parseLspci(line string, memSizeMb int, chipsOnDevice uint) *PCIDevice {
 	itemRegex := `(?P<bus_id>(` + BUSID_REGEX + `))` +
 		`\ "(?P<class_name>` + LABEL_REGEX + `)\ \[(?P<class_code>` + CODE_REGEX + `)\]"` +
 		`\ "(?P<vendor_name>` + LABEL_REGEX + `)\ \[(?P<vendor_id>` + CODE_REGEX + `)\]"` +
@@ -361,9 +362,21 @@ func parseLspci(line string) *PCIDevice {
 	ret := regutils2.SubGroupMatch(itemRegex, line)
 	dev := PCIDevice{}
 	jsonutils.Marshal(ret).Unmarshal(&dev)
-	deviceRegex := `(?P<code_name>` + LABEL_REGEX + `)\ \[(?P<model_name>` + LABEL_REGEX + `)\]`
-	if ret := regutils2.SubGroupMatch(deviceRegex, dev.DeviceName); len(ret) != 0 {
-		dev.ModelName = ret["model_name"]
+	memSizeGB := uint(0)
+	if memSizeMb > 0 {
+		memSizeGB = uint(memSizeMb / 1000)
+	}
+	if chipsOnDevice == 0 {
+		chipsOnDevice = 1
+	}
+	gpuInfo := gpudb.GetGPUInfo(dev.VendorId, dev.DeviceId, memSizeGB, chipsOnDevice)
+	if gpuInfo != nil {
+		dev.ModelName = gpuInfo.Name
+	} else {
+		deviceRegex := `(?P<code_name>` + LABEL_REGEX + `)\ \[(?P<model_name>` + LABEL_REGEX + `)\]`
+		if ret := regutils2.SubGroupMatch(deviceRegex, dev.DeviceName); len(ret) != 0 {
+			dev.ModelName = ret["model_name"]
+		}
 	}
 	return &dev
 }
@@ -662,7 +675,7 @@ func detectPCIDevByAddrWithoutIOMMUGroup(addr string) (*PCIDevice, error) {
 	if line == "" {
 		return nil, nil
 	}
-	return NewPCIDevice2(line), nil
+	return NewPCIDevice2(line, 0, 1), nil
 }
 
 func getDeviceCmd(dev IDevice, index int) string {

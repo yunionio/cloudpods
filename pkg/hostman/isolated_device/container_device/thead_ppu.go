@@ -146,7 +146,7 @@ func runPpuSmi(args ...string) (string, error) {
 	return string(out), nil
 }
 
-func lookupTHeadPCIDevice(busId, modelName string) *isolated_device.PCIDevice {
+func lookupTHeadPCIDevice(busId, modelName string, memSizeMB int) *isolated_device.PCIDevice {
 	cands := tHeadPpuPCIAddrCandidates(busId)
 	for _, addr := range cands {
 		pciOutput, err := isolated_device.GetPCIStrByAddr(addr)
@@ -154,7 +154,7 @@ func lookupTHeadPCIDevice(busId, modelName string) *isolated_device.PCIDevice {
 			log.Warningf("t-head ppu GetPCIStrByAddr %s: %v", addr, err)
 			continue
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0])
+		dev := isolated_device.NewPCIDevice2(pciOutput[0], memSizeMB, 1)
 		if modelName != "" {
 			dev.ModelName = modelName
 		}
@@ -235,7 +235,7 @@ func getTHeadPPUs(manager isolated_device.IContainerDeviceManager) ([]isolated_d
 
 	devs := make([]isolated_device.IDevice, 0, len(parsed))
 	for _, gpu := range parsed {
-		pciDev := lookupTHeadPCIDevice(gpu.BusId, gpu.Name)
+		pciDev := lookupTHeadPCIDevice(gpu.BusId, gpu.Name, gpu.MemorySizeMB)
 		indexStr := strconv.Itoa(gpu.Index)
 		node := tHeadPpuDevNode(gpu.Index)
 		if !hygonPathExists(node) {
