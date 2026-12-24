@@ -36,6 +36,7 @@ type ReloadCancelTask struct {
 type ReloadCancelQueue struct {
 	queue  chan *ReloadCancelTask
 	stopCh <-chan struct{}
+	doneCh chan struct{}
 	wg     sync.WaitGroup
 }
 
@@ -45,6 +46,7 @@ func NewReloadCancelQueue(stopCh <-chan struct{}) *ReloadCancelQueue {
 	return &ReloadCancelQueue{
 		queue:  make(chan *ReloadCancelTask, queueSize),
 		stopCh: stopCh,
+		doneCh: make(chan struct{}),
 	}
 }
 
@@ -60,8 +62,6 @@ func (q *ReloadCancelQueue) Add(task *ReloadCancelTask) {
 
 // Run starts the queue worker
 func (q *ReloadCancelQueue) Run() {
-	defer close(q.queue)
-
 	// Start multiple workers for better throughput
 	workerCount := 2
 	for i := 0; i < workerCount; i++ {
@@ -72,8 +72,13 @@ func (q *ReloadCancelQueue) Run() {
 	<-q.stopCh
 	log.Infof("ReloadCancelQueue stopping...")
 
-	// Wait for all workers to finish current tasks
-	close(q.queue)
+	// Signal the workers to stop; they drain whatever is left in the queue
+	// and then return. The queue channel itself is never closed: Add may
+	// still be called concurrently during shutdown (the expire manager's
+	// final batchMergeExpire feeds this queue), and a send on a closed
+	// channel panics. (Run used to close the channel both explicitly here
+	// and via defer, panicking with a double close on every shutdown.)
+	close(q.doneCh)
 	q.wg.Wait()
 	log.Infof("ReloadCancelQueue stopped")
 }
@@ -85,12 +90,27 @@ func (q *ReloadCancelQueue) worker(id int) {
 	log.Infof("ReloadCancelQueue worker %d started", id)
 	defer log.Infof("ReloadCancelQueue worker %d stopped", id)
 
-	for task := range q.queue {
-		if task == nil {
-			continue
+	for {
+		select {
+		case task := <-q.queue:
+			if task == nil {
+				continue
+			}
+			q.processTask(task)
+		case <-q.doneCh:
+			// Drain whatever is left in the queue, then exit.
+			for {
+				select {
+				case task := <-q.queue:
+					if task == nil {
+						continue
+					}
+					q.processTask(task)
+				default:
+					return
+				}
+			}
 		}
-
-		q.processTask(task)
 	}
 }
 
