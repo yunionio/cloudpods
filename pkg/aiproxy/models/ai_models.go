@@ -315,8 +315,15 @@ func (m *SAiModel) PerformEnable(ctx context.Context, userCred mcclient.TokenCre
 }
 
 func (m *SAiModel) PerformDisable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformDisableInput) (jsonutils.JSONObject, error) {
+	wasEnabled := m.GetEnabled()
 	if err := db.EnabledPerformEnable(m, ctx, userCred, false); err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if wasEnabled {
+		actionID := disabledHealthActionID("disable-ai-model", userCred)
+		if err := recordModelDisabledHealthEvents(m, actionID); err != nil {
+			log.Errorf("record disabled health events for ai_model %s: %v", m.Id, err)
+		}
 	}
 	return nil, nil
 }

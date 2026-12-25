@@ -134,8 +134,15 @@ func (p *SAiProvider) PerformEnable(ctx context.Context, userCred mcclient.Token
 }
 
 func (p *SAiProvider) PerformDisable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformDisableInput) (jsonutils.JSONObject, error) {
+	wasEnabled := p.GetEnabled()
 	if err := db.EnabledPerformEnable(p, ctx, userCred, false); err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if wasEnabled {
+		actionID := disabledHealthActionID("disable-ai-provider", userCred)
+		if err := recordProviderDisabledHealthEvents(p, actionID); err != nil {
+			log.Errorf("record disabled health events for ai_provider %s: %v", p.Id, err)
+		}
 	}
 	return nil, nil
 }
