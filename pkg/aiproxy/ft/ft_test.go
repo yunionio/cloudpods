@@ -27,10 +27,11 @@ func TestCatalogModelID(t *testing.T) {
 
 func TestDefaultModelForProvider(t *testing.T) {
 	cases := map[string]string{
-		"aliyun":    "qwen-turbo",
-		"xiaomi":    "mimo-v2-flash",
-		"anthropic": "claude-sonnet-4-5",
-		"unknown":   "",
+		"aliyun":      "qwen-turbo",
+		"xiaomi":      "mimo-v2-flash",
+		"anthropic":   "claude-sonnet-4-5",
+		"opencode-go": "deepseek-v4.1-flash",
+		"unknown":     "",
 	}
 	for provider, want := range cases {
 		if got := DefaultModelForProvider(provider); got != want {

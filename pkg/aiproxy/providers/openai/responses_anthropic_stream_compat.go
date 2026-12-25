@@ -36,8 +36,6 @@ type ResponsesAnthropicStreamConverter struct {
 	toolIDs      map[int]string
 	messageID    string
 	model        string
-	inputTokens  int
-	outputTokens int
 	created      bool
 	completed    bool
 }
@@ -67,13 +65,15 @@ func (s *ResponsesAnthropicStreamConverter) Feed(eventType string, payload []byt
 	case "message_start":
 		var data struct {
 			Message struct {
-				ID    string `json:"id"`
-				Model string `json:"model"`
+				ID    string       `json:"id"`
+				Model string       `json:"model"`
+				Usage UsagePayload `json:"usage"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(payload, &data) == nil {
 			s.messageID = data.Message.ID
 			s.model = data.Message.Model
+			s.applyUsage(data.Message.Usage)
 		}
 		if !s.created {
 			s.created = true
@@ -152,14 +152,10 @@ func (s *ResponsesAnthropicStreamConverter) Feed(eventType string, payload []byt
 		}
 	case "message_delta":
 		var data struct {
-			Usage struct {
-				InputTokens  int `json:"input_tokens"`
-				OutputTokens int `json:"output_tokens"`
-			} `json:"usage"`
+			Usage UsagePayload `json:"usage"`
 		}
 		if json.Unmarshal(payload, &data) == nil {
-			s.inner.inputTokens = data.Usage.InputTokens
-			s.inner.outputTokens = data.Usage.OutputTokens
+			s.applyUsage(data.Usage)
 		}
 	case "message_stop":
 		if !s.completed {
@@ -168,6 +164,26 @@ func (s *ResponsesAnthropicStreamConverter) Feed(eventType string, payload []byt
 		}
 	}
 	return nil, nil
+}
+
+// applyUsage merges Anthropic Messages stream usage into Responses totals.
+func (s *ResponsesAnthropicStreamConverter) applyUsage(u UsagePayload) {
+	if s == nil || s.inner == nil {
+		return
+	}
+	inputTouched := u.InputTokens > 0 || u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0
+	if inputTouched {
+		if u.CacheReadInputTokens > 0 {
+			s.inner.cacheReadTokens = u.CacheReadInputTokens
+		}
+		if u.CacheCreationInputTokens > 0 {
+			s.inner.cacheCreationTokens = u.CacheCreationInputTokens
+		}
+		s.inner.inputTokens = u.InputTokens + s.inner.cacheReadTokens + s.inner.cacheCreationTokens
+	}
+	if u.OutputTokens > 0 {
+		s.inner.outputTokens = u.OutputTokens
+	}
 }
 
 func (s *ResponsesAnthropicStreamConverter) mustLifecycle(eventType, status string) ResponsesStreamEvent {

@@ -22,6 +22,7 @@ import (
 
 	"yunion.io/x/onecloud/pkg/aiproxy/chatlog"
 	"yunion.io/x/onecloud/pkg/aiproxy/models"
+	"yunion.io/x/onecloud/pkg/aiproxy/requestlog"
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/appsrv"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db"
@@ -31,6 +32,7 @@ import (
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 	"yunion.io/x/onecloud/pkg/mcclient/modulebase"
 	"yunion.io/x/onecloud/pkg/util/excelutils"
+	"yunion.io/x/sqlchemy"
 )
 
 type usageFilter struct {
@@ -70,6 +72,8 @@ var aiProxyUsage = aiProxyUsageManager{}
 var aiProxyUsageResources = []api.UsageResource{
 	{ID: "overview", Path: "/api/v2/ai_proxy_usage/overview"},
 	{ID: "analysis", Path: "/api/v2/ai_proxy_usage/analysis"},
+	{ID: "token-breakdown", Path: "/api/v2/ai_proxy_usage/token-breakdown"},
+	{ID: "heatmap", Path: "/api/v2/ai_proxy_usage/heatmap"},
 	{ID: "events", Path: "/api/v2/ai_proxy_usage/events"},
 	{ID: "api-keys-options", Path: "/api/v2/ai_proxy_usage/api-keys-options"},
 }
@@ -80,13 +84,24 @@ func (m aiProxyUsageManager) List() []api.UsageResource {
 
 func (m aiProxyUsageManager) Get(ctx context.Context, id string, query jsonutils.JSONObject, owner mcclient.IIdentityProvider, scope rbacscope.TRbacScope) (interface{}, error) {
 	switch id {
-	case "overview", "analysis", "events", "api-keys-options":
+	case "overview", "analysis", "token-breakdown", "heatmap", "events", "api-keys-options":
 	default:
 		return nil, httperrors.NewResourceNotFoundError2("ai_proxy_usage", id)
+	}
+	dimension := ""
+	if id == "token-breakdown" {
+		var err error
+		dimension, err = parseUsageTokenBreakdownDimension(query)
+		if err != nil {
+			return nil, err
+		}
 	}
 	filter, err := loadUsageFilter(ctx, query, owner, scope)
 	if err != nil {
 		return nil, err
+	}
+	if id == "heatmap" {
+		return m.getUsageHeatmap(ctx, filter)
 	}
 	readLimit := maxUsageReadLimit
 	pushdownFilter := false
@@ -108,6 +123,10 @@ func (m aiProxyUsageManager) Get(ctx context.Context, id string, query jsonutils
 		analysis := buildUsageAnalysis(records, filter, resolveUsageNames(records))
 		analysis.Truncated = truncated
 		return analysis, nil
+	case "token-breakdown":
+		breakdown := buildUsageTokenBreakdown(records, filter, resolveUsageNames(records), dimension)
+		breakdown.Truncated = truncated
+		return breakdown, nil
 	case "events":
 		names := resolveUsageNames(records)
 		return usageListResult{
@@ -120,6 +139,268 @@ func (m aiProxyUsageManager) Get(ctx context.Context, id string, query jsonutils
 		return options, nil
 	}
 	return nil, httperrors.NewResourceNotFoundError2("ai_proxy_usage", id)
+}
+
+const maxUsageHeatmapReadLimit = 20000
+
+func (m aiProxyUsageManager) readHeatmap(ctx context.Context, filter usageFilter) ([]chatlog.Record, bool, error) {
+	ret, err := requestlog.Read(ctx, requestlog.Query{
+		Start:          filter.Start,
+		End:            filter.End,
+		AllInstances:   true,
+		Limit:          maxUsageHeatmapReadLimit,
+		MaxScanRecords: maxUsageHeatmapReadLimit,
+		IncludePayload: false,
+		Filter: func(rec requestlog.Record) bool {
+			return recordMatchesFilter(rec, filter)
+		},
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return ret.Records, ret.Truncated, nil
+}
+
+const usageRollupHourLayout = "2006-01-02T15:00:00Z"
+
+func rollupHeatmapSupported(filter usageFilter) bool {
+	if strings.TrimSpace(filter.Provider) == usageUnattributedProviderID {
+		return false
+	}
+	return strings.TrimSpace(filter.Source) == "" &&
+		strings.TrimSpace(filter.AuthIndex) == "" &&
+		strings.TrimSpace(filter.Result) == ""
+}
+
+func rollupCoverageStart() (time.Time, error) {
+	table := models.AiUsageRollupManager.TableSpec().Name()
+	rows, err := sqlchemy.GetDB().Query(fmt.Sprintf("SELECT MIN(hour) FROM %s", table))
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer rows.Close()
+	var minHour sql.NullString
+	if rows.Next() {
+		if err := rows.Scan(&minHour); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if !minHour.Valid || strings.TrimSpace(minHour.String) == "" {
+		return time.Time{}, nil
+	}
+	ts, err := time.Parse(usageRollupHourLayout, strings.TrimSpace(minHour.String))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return ts.UTC(), nil
+}
+
+func resolveRollupProviderIDs(providerKey string) ([]string, error) {
+	providerKey = strings.TrimSpace(providerKey)
+	if providerKey == "" {
+		return nil, nil
+	}
+	rows := make([]models.SAiProvider, 0)
+	if err := models.AiProviderManager.RawQuery("id").Equals("provider_key", providerKey).All(&rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		if err := models.AiProviderManager.RawQuery("id").Equals("name", providerKey).All(&rows); err != nil {
+			return nil, err
+		}
+	}
+	ids := make([]string, 0, len(rows))
+	for i := range rows {
+		if id := strings.TrimSpace(rows[i].Id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func resolveRollupModelIDs(modelKey string) ([]string, error) {
+	modelKey = strings.TrimSpace(modelKey)
+	if modelKey == "" {
+		return nil, nil
+	}
+	rows := make([]models.SAiModel, 0)
+	if err := models.AiModelManager.RawQuery("id").Equals("model_key", modelKey).All(&rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		if err := models.AiModelManager.RawQuery("id").Equals("name", modelKey).All(&rows); err != nil {
+			return nil, err
+		}
+	}
+	ids := make([]string, 0, len(rows))
+	for i := range rows {
+		if id := strings.TrimSpace(rows[i].Id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func (m aiProxyUsageManager) queryRollupHeatmap(
+	filter usageFilter,
+	start, end time.Time,
+	providerIDs, modelIDs []string,
+) (map[string]*api.UsageHeatmapDay, error) {
+	loc, err := time.LoadLocation(filter.Timezone)
+	if err != nil || loc == nil {
+		loc = time.Local
+	}
+	table := models.AiUsageRollupManager.TableSpec().Name()
+	where := []string{"hour >= ?", "hour < ?"}
+	args := []interface{}{
+		start.UTC().Format(usageRollupHourLayout),
+		end.UTC().Format(usageRollupHourLayout),
+	}
+	if apiKeyID := strings.TrimSpace(filter.APIKeyID); apiKeyID != "" {
+		where = append(where, "api_key_id = ?")
+		args = append(args, apiKeyID)
+	}
+	if strings.TrimSpace(filter.Provider) != "" {
+		if len(providerIDs) == 0 {
+			return map[string]*api.UsageHeatmapDay{}, nil
+		}
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(providerIDs)), ",")
+		where = append(where, fmt.Sprintf("provider_id IN (%s)", marks))
+		for _, id := range providerIDs {
+			args = append(args, id)
+		}
+	}
+	if strings.TrimSpace(filter.Model) != "" {
+		if len(modelIDs) == 0 {
+			return map[string]*api.UsageHeatmapDay{}, nil
+		}
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(modelIDs)), ",")
+		where = append(where, fmt.Sprintf("model_id IN (%s)", marks))
+		for _, id := range modelIDs {
+			args = append(args, id)
+		}
+	}
+	query := fmt.Sprintf(
+		`SELECT hour,
+			COALESCE(SUM(requests), 0),
+			COALESCE(SUM(successes), 0),
+			COALESCE(SUM(failures), 0),
+			COALESCE(SUM(uncached_input_tokens), 0),
+			COALESCE(SUM(cached_read_tokens), 0),
+			COALESCE(SUM(cache_write_tokens), 0),
+			COALESCE(SUM(output_tokens), 0)
+		FROM %s
+		WHERE %s
+		GROUP BY hour
+		ORDER BY hour`,
+		table,
+		strings.Join(where, " AND "),
+	)
+	rows, err := sqlchemy.GetDB().Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	dayMap := map[string]*api.UsageHeatmapDay{}
+	for rows.Next() {
+		var hour string
+		var requests, successes, failures, uncached, cacheRead, cacheWrite, output int64
+		if err := rows.Scan(&hour, &requests, &successes, &failures, &uncached, &cacheRead, &cacheWrite, &output); err != nil {
+			return nil, err
+		}
+		ts, err := time.Parse(usageRollupHourLayout, strings.TrimSpace(hour))
+		if err != nil {
+			continue
+		}
+		date := ts.In(loc).Format("2006-01-02")
+		day := dayMap[date]
+		if day == nil {
+			day = &api.UsageHeatmapDay{Date: date}
+			dayMap[date] = day
+		}
+		input := int(uncached + cacheRead + cacheWrite)
+		out := int(output)
+		day.RequestCount += int(requests)
+		day.SuccessCount += int(successes)
+		day.FailureCount += int(failures)
+		day.InputTokens += input
+		day.OutputTokens += out
+		day.TokenCount += input + out
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return dayMap, nil
+}
+
+func (m aiProxyUsageManager) getUsageHeatmap(ctx context.Context, filter usageFilter) (api.UsageHeatmap, error) {
+	if rollupHeatmapSupported(filter) {
+		coverageStart, coverageErr := rollupCoverageStart()
+		if coverageErr == nil && !coverageStart.IsZero() {
+			providerIDs, providerErr := resolveRollupProviderIDs(filter.Provider)
+			modelIDs, modelErr := resolveRollupModelIDs(filter.Model)
+			if providerErr == nil && modelErr == nil && coverageStart.Before(filter.End) {
+				rollupStart := filter.Start
+				if rollupStart.Before(coverageStart) {
+					rollupStart = coverageStart
+				}
+				dayMap, err := m.queryRollupHeatmap(filter, rollupStart, filter.End, providerIDs, modelIDs)
+				if err == nil {
+					truncated := false
+					if filter.Start.Before(coverageStart) {
+						subFilter := filter
+						subFilter.End = coverageStart.Add(-time.Nanosecond)
+						records, truncatedLogs, readErr := m.readHeatmap(ctx, subFilter)
+						if readErr != nil {
+							return api.UsageHeatmap{}, readErr
+						}
+						addHeatmapRecords(dayMap, records, filter.Timezone)
+						truncated = truncatedLogs
+					}
+					return buildUsageHeatmapFromDays(dayMap, filter, truncated), nil
+				}
+				log.Warningf("heatmap rollup query failed, falling back to request logs: %v", err)
+			}
+		}
+	}
+	records, truncated, err := m.readHeatmap(ctx, filter)
+	if err != nil {
+		return api.UsageHeatmap{}, err
+	}
+	return buildUsageHeatmap(records, filter, truncated), nil
+}
+
+func addHeatmapRecords(dayMap map[string]*api.UsageHeatmapDay, records []chatlog.Record, timezone string) {
+	loc, err := time.LoadLocation(timezone)
+	if err != nil || loc == nil {
+		loc = time.Local
+	}
+	for i := range records {
+		rec := records[i]
+		date := rec.Timestamp.In(loc).Format("2006-01-02")
+		day := dayMap[date]
+		if day == nil {
+			day = &api.UsageHeatmapDay{Date: date}
+			dayMap[date] = day
+		}
+		accumulateHeatmapRecord(day, &rec)
+	}
+}
+
+func accumulateHeatmapRecord(day *api.UsageHeatmapDay, rec *chatlog.Record) {
+	if day == nil || rec == nil {
+		return
+	}
+	tokens := recordTotalTokens(*rec)
+	day.RequestCount++
+	if rec.Success {
+		day.SuccessCount++
+	} else {
+		day.FailureCount++
+	}
+	day.TokenCount += tokens
+	day.InputTokens += recordUsageInputTokens(*rec)
+	day.OutputTokens += rec.CompletionTokens
 }
 
 func (m aiProxyUsageManager) read(ctx context.Context, filter usageFilter, limit int, pushdownFilter bool) ([]chatlog.Record, bool, error) {
@@ -147,30 +428,37 @@ func (m aiProxyUsageManager) read(ctx context.Context, filter usageFilter, limit
 }
 
 type usageNames struct {
-	VirtualKeys map[string]string
-	AiKeys      map[string]string
-	Projects    map[string]string
-	Domains     map[string]string
-	Providers   map[string]string
+	VirtualKeys      map[string]string
+	AiKeys           map[string]string
+	Projects         map[string]string
+	Domains          map[string]string
+	Providers        map[string]string
+	DeletedProviders map[string]bool
 }
 
 func resolveUsageNames(records []chatlog.Record) usageNames {
 	var virtualKeyIds, aiKeyIds, projectIds, domainIds, providerIds []string
-	for _, rec := range records {
+	for i := range records {
+		rec := records[i]
 		virtualKeyIds = appendUsageNameId(virtualKeyIds, rec.VirtualKey)
 		aiKeyIds = appendUsageNameId(aiKeyIds, rec.AiKey)
 		projectIds = appendUsageNameId(projectIds, rec.ProjectID)
 		domainIds = appendUsageNameId(domainIds, rec.DomainID)
-		providerIds = appendUsageNameId(providerIds, rec.AiProviderId)
+		providerID := recordProviderID(rec)
+		if providerID != usageUnattributedProviderID {
+			providerIds = appendUsageNameId(providerIds, providerID)
+		}
 	}
+	providerNames, deletedProviders := fetchUsageProviderNameMap(providerIds)
 	return usageNames{
 		// Include soft-deleted rows. Stopping a deployment used to delete the
 		// provider, and Query() hides deleted=1, so usage fell back to the raw id.
-		VirtualKeys: fetchUsageNameMapIncludingDeleted(models.AiVirtualKeyManager, virtualKeyIds, "ai_virtual_key"),
-		AiKeys:      fetchUsageNameMapIncludingDeleted(models.AiKeyManager, aiKeyIds, "ai_key"),
-		Projects:    fetchUsageNameMap(db.TenantCacheManager, projectIds, "project"),
-		Domains:     fetchUsageNameMap(db.TenantCacheManager, domainIds, "domain"),
-		Providers:   fetchUsageNameMapIncludingDeleted(models.AiProviderManager, providerIds, "ai_provider"),
+		VirtualKeys:      fetchUsageNameMapIncludingDeleted(models.AiVirtualKeyManager, virtualKeyIds, "ai_virtual_key"),
+		AiKeys:           fetchUsageNameMapIncludingDeleted(models.AiKeyManager, aiKeyIds, "ai_key"),
+		Projects:         fetchUsageNameMap(db.TenantCacheManager, projectIds, "project"),
+		Domains:          fetchUsageNameMap(db.TenantCacheManager, domainIds, "domain"),
+		Providers:        providerNames,
+		DeletedProviders: deletedProviders,
 	}
 }
 
@@ -237,6 +525,54 @@ func fetchUsageNameMapIncludingDeleted(manager db.IStandaloneModelManager, ids [
 	return ret
 }
 
+func fetchUsageProviderNameMap(ids []string) (map[string]string, map[string]bool) {
+	names := map[string]string{}
+	deleted := map[string]bool{}
+	if models.AiProviderManager == nil || len(ids) == 0 {
+		return names, deleted
+	}
+	uniq := make([]string, 0, len(ids))
+	seen := map[string]struct{}{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return names, deleted
+	}
+	rows, err := models.AiProviderManager.RawQuery("id", "name", "deleted").In("id", uniq).Rows()
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Errorf("usage provider name query ai_provider: %v", err)
+		}
+		return names, deleted
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		var isDeleted bool
+		if err := rows.Scan(&id, &name, &isDeleted); err != nil {
+			log.Errorf("usage provider name scan ai_provider: %v", err)
+			return names, deleted
+		}
+		names[strings.TrimSpace(id)] = strings.TrimSpace(name)
+		if isDeleted {
+			deleted[strings.TrimSpace(id)] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		log.Errorf("usage provider name rows ai_provider: %v", err)
+	}
+	return names, deleted
+}
+
 func usageName(names map[string]string, id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -248,18 +584,184 @@ func usageName(names map[string]string, id string) string {
 	return id
 }
 
-func recordProviderID(rec chatlog.Record) string {
-	if id := strings.TrimSpace(rec.AiProviderId); id != "" {
-		return id
+const (
+	usageUnattributedProviderID   = "__unattributed__"
+	usageUnattributedProviderName = "未匹配供应商"
+)
+
+type usageRecordAttribution struct {
+	ProviderID  string
+	ProviderKey string
+	ModelID     string
+	ModelKey    string
+}
+
+func attemptHasAttribution(att chatlog.AttemptRecord) bool {
+	return strings.TrimSpace(att.ProviderId) != "" ||
+		strings.TrimSpace(att.ProviderKey) != "" ||
+		strings.TrimSpace(att.ModelId) != "" ||
+		strings.TrimSpace(att.ModelKey) != ""
+}
+
+func resolveUsageRecordAttribution(rec chatlog.Record) usageRecordAttribution {
+	attr := usageRecordAttribution{
+		ProviderID:  strings.TrimSpace(rec.AiProviderId),
+		ProviderKey: strings.TrimSpace(rec.Provider),
+		ModelID:     strings.TrimSpace(rec.AiModelId),
+		ModelKey:    strings.TrimSpace(firstNonEmpty(rec.ModelFinal, rec.ModelRequested)),
 	}
-	return strings.TrimSpace(rec.Provider)
+	fillFromAttempt := func(att chatlog.AttemptRecord) {
+		if attr.ProviderID == "" {
+			attr.ProviderID = strings.TrimSpace(att.ProviderId)
+		}
+		if attr.ProviderKey == "" {
+			attr.ProviderKey = strings.TrimSpace(att.ProviderKey)
+		}
+		if attr.ModelID == "" {
+			attr.ModelID = strings.TrimSpace(att.ModelId)
+		}
+		if attr.ModelKey == "" {
+			attr.ModelKey = strings.TrimSpace(att.ModelKey)
+		}
+	}
+	// Prefer the last business attempt with attribution.
+	for i := len(rec.Attempts) - 1; i >= 0; i-- {
+		att := rec.Attempts[i]
+		stage := strings.ToLower(strings.TrimSpace(att.Stage))
+		if (stage == "" || stage == "business") && attemptHasAttribution(att) {
+			fillFromAttempt(att)
+			break
+		}
+	}
+	// Fall back to resolve/skipped attempts when the request never reached upstream.
+	if attr.ProviderID == "" && attr.ProviderKey == "" || attr.ModelID == "" && attr.ModelKey == "" {
+		for i := len(rec.Attempts) - 1; i >= 0; i-- {
+			att := rec.Attempts[i]
+			if attemptHasAttribution(att) {
+				fillFromAttempt(att)
+				break
+			}
+		}
+	}
+	if attr.ProviderID == "" && attr.ProviderKey == "" {
+		attr.ProviderID = usageUnattributedProviderID
+		attr.ProviderKey = usageUnattributedProviderID
+	} else {
+		if attr.ProviderID == "" {
+			attr.ProviderID = attr.ProviderKey
+		}
+		if attr.ProviderKey == "" {
+			attr.ProviderKey = attr.ProviderID
+		}
+	}
+	return attr
+}
+
+func recordProviderID(rec chatlog.Record) string {
+	return resolveUsageRecordAttribution(rec).ProviderID
+}
+
+func recordProviderKey(rec chatlog.Record) string {
+	return resolveUsageRecordAttribution(rec).ProviderKey
+}
+
+func recordModelID(rec chatlog.Record) string {
+	return resolveUsageRecordAttribution(rec).ModelID
 }
 
 func recordProviderName(rec chatlog.Record, names usageNames) string {
-	if id := strings.TrimSpace(rec.AiProviderId); id != "" {
-		return usageName(names.Providers, id)
+	attr := resolveUsageRecordAttribution(rec)
+	if attr.ProviderID == usageUnattributedProviderID {
+		if strings.TrimSpace(names.Providers[attr.ProviderID]) != "" {
+			return strings.TrimSpace(names.Providers[attr.ProviderID])
+		}
+		return usageUnattributedProviderName
 	}
-	return strings.TrimSpace(rec.Provider)
+	if name := strings.TrimSpace(names.Providers[attr.ProviderID]); name != "" {
+		return name
+	}
+	if attr.ProviderKey != "" {
+		return attr.ProviderKey
+	}
+	return attr.ProviderID
+}
+
+func recordProviderDeleted(rec chatlog.Record, names usageNames) bool {
+	attr := resolveUsageRecordAttribution(rec)
+	if attr.ProviderID == "" || attr.ProviderID == usageUnattributedProviderID {
+		return false
+	}
+	return names.DeletedProviders[attr.ProviderID]
+}
+
+func newUsageProviderComposition(rec chatlog.Record, names usageNames) *api.UsageComposition {
+	attr := resolveUsageRecordAttribution(rec)
+	id := attr.ProviderID
+	if id == "" {
+		id = usageUnattributedProviderID
+	}
+	key := attr.ProviderKey
+	if key == "" {
+		key = id
+	}
+	name := strings.TrimSpace(recordProviderName(rec, names))
+	if name == "" {
+		if id == usageUnattributedProviderID {
+			name = usageUnattributedProviderName
+		} else {
+			name = key
+		}
+	}
+	return &api.UsageComposition{
+		ID:              id,
+		Name:            name,
+		Label:           name,
+		Provider:        key,
+		ProviderID:      id,
+		ProviderName:    name,
+		ProviderDeleted: recordProviderDeleted(rec, names),
+	}
+}
+
+func newUsageModelComposition(rec chatlog.Record, names usageNames, model string) *api.UsageComposition {
+	attr := resolveUsageRecordAttribution(rec)
+	providerID := attr.ProviderID
+	if providerID == "" {
+		providerID = usageUnattributedProviderID
+	}
+	providerKey := attr.ProviderKey
+	if providerKey == "" {
+		providerKey = providerID
+	}
+	providerName := strings.TrimSpace(recordProviderName(rec, names))
+	if providerName == "" {
+		if providerID == usageUnattributedProviderID {
+			providerName = usageUnattributedProviderName
+		} else {
+			providerName = providerKey
+		}
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = strings.TrimSpace(attr.ModelKey)
+	}
+	if model == "" {
+		model = "unknown"
+	}
+	label := model
+	if providerName != "" {
+		label = providerName + " / " + model
+	}
+	return &api.UsageComposition{
+		ID:              providerID + "\x00" + model,
+		Name:            model,
+		Label:           label,
+		Provider:        providerKey,
+		ProviderID:      providerID,
+		ProviderName:    providerName,
+		ProviderDeleted: recordProviderDeleted(rec, names),
+		Model:           model,
+	}
 }
 
 func aiProxyUsageListHandler(ctx context.Context, w http.ResponseWriter, r *http.Request) {
@@ -725,7 +1227,7 @@ func recordMatchesFilter(rec chatlog.Record, filter usageFilter) bool {
 	if filter.Model != "" && recordModel(rec) != filter.Model {
 		return false
 	}
-	if filter.Provider != "" && rec.Provider != filter.Provider {
+	if filter.Provider != "" && recordProviderKey(rec) != filter.Provider {
 		return false
 	}
 	if filter.Source != "" && recordSource(rec) != filter.Source {
@@ -786,11 +1288,13 @@ func buildUsageOverview(records []chatlog.Record, filter usageFilter, names usag
 
 	for _, rec := range records {
 		tokens := recordTotalTokens(rec)
+		inputTokens := recordUsageInputTokens(rec)
+		cacheReadTokens := recordCacheReadTokens(rec)
 		overview.Summary.RequestCount++
-		overview.Summary.InputTokens += rec.PromptTokens
+		overview.Summary.InputTokens += inputTokens
 		overview.Summary.OutputTokens += rec.CompletionTokens
 		overview.Summary.TokenCount += tokens
-		overview.Summary.CachedTokens += rec.CachedTokens
+		overview.Summary.CachedTokens += cacheReadTokens
 		overview.Summary.ReasoningTokens += rec.ReasoningTokens
 		if rec.Success {
 			overview.Summary.SuccessCount++
@@ -809,7 +1313,7 @@ func buildUsageOverview(records []chatlog.Record, filter usageFilter, names usag
 			series[bucket] = point
 		}
 		point.RequestCount++
-		point.InputTokens += rec.PromptTokens
+		point.InputTokens += inputTokens
 		point.OutputTokens += rec.CompletionTokens
 		point.TokenCount += tokens
 		if rec.Success {
@@ -823,9 +1327,10 @@ func buildUsageOverview(records []chatlog.Record, filter usageFilter, names usag
 		row := health[key]
 		if row == nil {
 			row = &api.UsageServiceHealth{
-				Provider:     rec.Provider,
-				ProviderName: recordProviderName(rec, names),
-				Model:        recordModel(rec),
+				Provider:        recordProviderKey(rec),
+				ProviderName:    recordProviderName(rec, names),
+				ProviderDeleted: recordProviderDeleted(rec, names),
+				Model:           recordModel(rec),
 			}
 			health[key] = row
 		}
@@ -895,14 +1400,14 @@ func buildUsageOverview(records []chatlog.Record, filter usageFilter, names usag
 	return overview
 }
 
-func cacheHitRate(cachedTokens, inputTokens int) float64 {
-	if inputTokens <= 0 || cachedTokens <= 0 {
+func cacheHitRate(cacheReadTokens, totalInputTokens int) float64 {
+	if totalInputTokens <= 0 || cacheReadTokens <= 0 {
 		return 0
 	}
-	if cachedTokens > inputTokens {
+	if cacheReadTokens > totalInputTokens {
 		return 1
 	}
-	return float64(cachedTokens) / float64(inputTokens)
+	return float64(cacheReadTokens) / float64(totalInputTokens)
 }
 
 func buildUsageAnalysis(records []chatlog.Record, filter usageFilter, names usageNames) api.UsageAnalysis {
@@ -924,9 +1429,12 @@ func buildUsageAnalysis(records []chatlog.Record, filter usageFilter, names usag
 		RangeEnd:        filter.End,
 	}
 	apiKeys := map[string]*api.UsageComposition{}
+	apiKeyProviders := map[string]map[string]*api.UsageComposition{}
+	apiKeyProviderModels := map[string]map[string]map[string]*api.UsageComposition{}
 	models := map[string]*api.UsageComposition{}
 	authFiles := map[string]*api.UsageComposition{}
 	providers := map[string]*api.UsageComposition{}
+	providerModels := map[string]map[string]*api.UsageComposition{}
 	heatmap := map[string]*api.UsageHeatmapPoint{}
 	latencies := make([]int64, 0, len(records))
 
@@ -936,9 +1444,92 @@ func buildUsageAnalysis(records []chatlog.Record, filter usageFilter, names usag
 		authFileName := usageName(names.AiKeys, rec.AiKey)
 		modelName := recordModel(rec)
 		addComposition(apiKeys, rec.VirtualKey, apiKeyName, apiKeyName, rec, tokens)
-		addComposition(models, modelName, modelName, "", rec, tokens)
 		addComposition(authFiles, rec.AiKey, authFileName, authFileName, rec, tokens)
-		addComposition(providers, recordProviderID(rec), recordProviderName(rec, names), "", rec, tokens)
+
+		providerItem := newUsageProviderComposition(rec, names)
+		existingProvider := providers[providerItem.ID]
+		if existingProvider == nil {
+			providers[providerItem.ID] = providerItem
+			existingProvider = providerItem
+		}
+		accumulateComposition(existingProvider, rec, tokens)
+
+		modelItem := newUsageModelComposition(rec, names, modelName)
+		existingModel := models[modelItem.ID]
+		if existingModel == nil {
+			models[modelItem.ID] = modelItem
+			existingModel = modelItem
+		}
+		accumulateComposition(existingModel, rec, tokens)
+
+		nested := providerModels[providerItem.ID]
+		if nested == nil {
+			nested = map[string]*api.UsageComposition{}
+			providerModels[providerItem.ID] = nested
+		}
+		nestedItem := nested[modelItem.ID]
+		if nestedItem == nil {
+			copyItem := *modelItem
+			copyItem.RequestCount = 0
+			copyItem.SuccessCount = 0
+			copyItem.FailureCount = 0
+			copyItem.TokenCount = 0
+			copyItem.InputTokens = 0
+			copyItem.OutputTokens = 0
+			nested[modelItem.ID] = &copyItem
+			nestedItem = &copyItem
+		}
+		accumulateComposition(nestedItem, rec, tokens)
+
+		apiKeyID := strings.TrimSpace(rec.VirtualKey)
+		if apiKeyID == "" {
+			apiKeyID = "unknown"
+		}
+		akProviders := apiKeyProviders[apiKeyID]
+		if akProviders == nil {
+			akProviders = map[string]*api.UsageComposition{}
+			apiKeyProviders[apiKeyID] = akProviders
+		}
+		akProvider := akProviders[providerItem.ID]
+		if akProvider == nil {
+			copyItem := *providerItem
+			copyItem.RequestCount = 0
+			copyItem.SuccessCount = 0
+			copyItem.FailureCount = 0
+			copyItem.TokenCount = 0
+			copyItem.InputTokens = 0
+			copyItem.OutputTokens = 0
+			copyItem.Children = nil
+			akProviders[providerItem.ID] = &copyItem
+			akProvider = &copyItem
+		}
+		accumulateComposition(akProvider, rec, tokens)
+
+		akModelsByProvider := apiKeyProviderModels[apiKeyID]
+		if akModelsByProvider == nil {
+			akModelsByProvider = map[string]map[string]*api.UsageComposition{}
+			apiKeyProviderModels[apiKeyID] = akModelsByProvider
+		}
+		akModels := akModelsByProvider[providerItem.ID]
+		if akModels == nil {
+			akModels = map[string]*api.UsageComposition{}
+			akModelsByProvider[providerItem.ID] = akModels
+		}
+		akModel := akModels[modelItem.ID]
+		if akModel == nil {
+			copyItem := *modelItem
+			copyItem.RequestCount = 0
+			copyItem.SuccessCount = 0
+			copyItem.FailureCount = 0
+			copyItem.TokenCount = 0
+			copyItem.InputTokens = 0
+			copyItem.OutputTokens = 0
+			copyItem.Children = nil
+			akModels[modelItem.ID] = &copyItem
+			akModel = &copyItem
+		}
+		accumulateComposition(akModel, rec, tokens)
+
 		weekday := rec.Timestamp.Weekday().String()
 		heatKey := weekday + "\x00" + strconv.Itoa(rec.Timestamp.Hour())
 		point := heatmap[heatKey]
@@ -953,6 +1544,20 @@ func buildUsageAnalysis(records []chatlog.Record, filter usageFilter, names usag
 		}
 	}
 
+	for providerID, rows := range providers {
+		children := sortedCompositionsByTokens(providerModels[providerID])
+		rows.Children = children
+	}
+	for apiKeyID, rows := range apiKeys {
+		providerMap := apiKeyProviders[apiKeyID]
+		modelMaps := apiKeyProviderModels[apiKeyID]
+		for providerID, providerRow := range providerMap {
+			if modelMaps != nil && modelMaps[providerID] != nil {
+				providerRow.Children = sortedCompositionsByTokens(modelMaps[providerID])
+			}
+		}
+		rows.Children = sortedCompositionsByTokens(providerMap)
+	}
 	analysis.APIKeyComposition = sortedCompositions(apiKeys)
 	analysis.ModelComposition = sortedCompositions(models)
 	analysis.AuthFilesComposition = sortedCompositions(authFiles)
@@ -970,6 +1575,61 @@ func buildUsageAnalysis(records []chatlog.Record, filter usageFilter, names usag
 	analysis.ModelEfficiency = buildModelEfficiency(analysis.ModelComposition)
 	analysis.LatencyDiagnostics = buildLatencyDiagnostics(latencies)
 	return analysis
+}
+
+func buildUsageHeatmap(records []chatlog.Record, filter usageFilter, truncated bool) api.UsageHeatmap {
+	byDate := map[string]*api.UsageHeatmapDay{}
+	addHeatmapRecords(byDate, records, filter.Timezone)
+	return buildUsageHeatmapFromDays(byDate, filter, truncated)
+}
+
+func buildUsageHeatmapFromDays(byDate map[string]*api.UsageHeatmapDay, filter usageFilter, truncated bool) api.UsageHeatmap {
+	loc, err := time.LoadLocation(filter.Timezone)
+	if err != nil || loc == nil {
+		loc = time.Local
+	}
+	startDay := time.Date(filter.Start.In(loc).Year(), filter.Start.In(loc).Month(), filter.Start.In(loc).Day(), 0, 0, 0, 0, loc)
+	endDay := time.Date(filter.End.In(loc).Year(), filter.End.In(loc).Month(), filter.End.In(loc).Day(), 0, 0, 0, 0, loc)
+	days := make([]api.UsageHeatmapDay, 0)
+	summary := api.UsageHeatmapSummary{}
+	longest := 0
+	currentStreak := 0
+	for day := startDay; !day.After(endDay); day = day.AddDate(0, 0, 1) {
+		key := day.Format("2006-01-02")
+		item, ok := byDate[key]
+		if !ok {
+			item = &api.UsageHeatmapDay{Date: key}
+		}
+		days = append(days, *item)
+		summary.TotalRequests += item.RequestCount
+		summary.TotalTokens += item.TokenCount
+		if item.RequestCount > 0 {
+			summary.ActiveDays++
+			currentStreak++
+			if currentStreak > longest {
+				longest = currentStreak
+			}
+		} else {
+			currentStreak = 0
+		}
+	}
+	summary.LongestStreak = longest
+	// Current streak is the consecutive active run ending on the last day of the window.
+	summary.CurrentStreak = 0
+	for i := len(days) - 1; i >= 0; i-- {
+		if days[i].RequestCount <= 0 {
+			break
+		}
+		summary.CurrentStreak++
+	}
+	return api.UsageHeatmap{
+		Days:       days,
+		Summary:    summary,
+		Timezone:   filter.Timezone,
+		RangeStart: filter.Start,
+		RangeEnd:   filter.End,
+		Truncated:  truncated,
+	}
 }
 
 func buildUsageEvents(records []chatlog.Record, filter usageFilter, names usageNames) *printutils.ListResult {
@@ -998,7 +1658,7 @@ func buildUsageEvents(records []chatlog.Record, filter usageFilter, names usageN
 		Offset: filter.Offset,
 	}
 	for _, rec := range records[start:end] {
-		inputTokens := rec.PromptTokens
+		inputTokens := recordUsageInputTokens(rec)
 		outputTokens := rec.CompletionTokens
 		totalTokens := recordTotalTokens(rec)
 		result := "success"
@@ -1008,32 +1668,33 @@ func buildUsageEvents(records []chatlog.Record, filter usageFilter, names usageN
 		apiKeyName := usageName(names.VirtualKeys, rec.VirtualKey)
 		authIndexName := usageName(names.AiKeys, rec.AiKey)
 		ret.Data = append(ret.Data, jsonutils.Marshal(api.UsageEvent{
-			ID:             rec.RequestID,
-			RequestID:      rec.RequestID,
-			Timestamp:      rec.Timestamp,
-			APIKeyID:       rec.VirtualKey,
-			APIKey:         rec.VirtualKey,
-			APIKeyName:     apiKeyName,
-			APIKeyLabel:    apiKeyName,
-			Model:          recordModel(rec),
-			Endpoint:       rec.Path,
-			Source:         recordSource(rec),
-			Provider:       rec.Provider,
-			ProviderName:   recordProviderName(rec, names),
-			AuthIndex:      rec.AiKey,
-			AuthIndexName:  authIndexName,
-			AuthIndexLabel: authIndexName,
-			Failed:         !rec.Success,
-			Result:         result,
-			StatusCode:     rec.StatusCode,
-			ErrorCode:      rec.ErrorCode,
-			ErrorMessage:   rec.ErrorMessage,
-			LatencyMs:      rec.LatencyMs,
+			ID:              rec.RequestID,
+			RequestID:       rec.RequestID,
+			Timestamp:       rec.Timestamp,
+			APIKeyID:        rec.VirtualKey,
+			APIKey:          rec.VirtualKey,
+			APIKeyName:      apiKeyName,
+			APIKeyLabel:     apiKeyName,
+			Model:           recordModel(rec),
+			Endpoint:        rec.Path,
+			Source:          recordSource(rec),
+			Provider:        recordProviderKey(rec),
+			ProviderName:    recordProviderName(rec, names),
+			ProviderDeleted: recordProviderDeleted(rec, names),
+			AuthIndex:       rec.AiKey,
+			AuthIndexName:   authIndexName,
+			AuthIndexLabel:  authIndexName,
+			Failed:          !rec.Success,
+			Result:          result,
+			StatusCode:      rec.StatusCode,
+			ErrorCode:       rec.ErrorCode,
+			ErrorMessage:    rec.ErrorMessage,
+			LatencyMs:       rec.LatencyMs,
 			Tokens: api.UsageTokens{
 				InputTokens:         inputTokens,
 				OutputTokens:        outputTokens,
 				ReasoningTokens:     rec.ReasoningTokens,
-				CachedTokens:        rec.CachedTokens,
+				CachedTokens:        recordCacheReadTokens(rec),
 				CacheReadTokens:     rec.CacheReadTokens,
 				CacheCreationTokens: rec.CacheCreationTokens,
 				TotalTokens:         totalTokens,
@@ -1057,7 +1718,7 @@ func buildUsageEventDistinctField(records []chatlog.Record, names usageNames, fi
 		case "model":
 			addDistinct(values, recordModel(rec))
 		case "provider":
-			addDistinct(values, rec.Provider)
+			addDistinct(values, recordProviderKey(rec))
 		case "source":
 			addDistinct(values, recordSource(rec))
 		case "api_key_name", "api_key_label":
@@ -1125,6 +1786,21 @@ func buildUsageAPIKeyOptions(records []chatlog.Record, names usageNames) api.Usa
 	}
 }
 
+func accumulateComposition(item *api.UsageComposition, rec chatlog.Record, tokens int) {
+	if item == nil {
+		return
+	}
+	item.RequestCount++
+	item.InputTokens += recordUsageInputTokens(rec)
+	item.OutputTokens += rec.CompletionTokens
+	item.TokenCount += tokens
+	if rec.Success {
+		item.SuccessCount++
+	} else {
+		item.FailureCount++
+	}
+}
+
 func addComposition(items map[string]*api.UsageComposition, id, name, label string, rec chatlog.Record, tokens int) {
 	if id == "" {
 		id = "unknown"
@@ -1137,15 +1813,148 @@ func addComposition(items map[string]*api.UsageComposition, id, name, label stri
 		item = &api.UsageComposition{ID: id, Name: name, Label: label}
 		items[id] = item
 	}
-	item.RequestCount++
-	item.InputTokens += rec.PromptTokens
-	item.OutputTokens += rec.CompletionTokens
-	item.TokenCount += tokens
-	if rec.Success {
-		item.SuccessCount++
-	} else {
-		item.FailureCount++
+	accumulateComposition(item, rec, tokens)
+}
+
+const (
+	usageTokenDimensionProvider = "provider"
+	usageTokenDimensionModel    = "model"
+	usageTokenDimensionAPIKey   = "api_key"
+)
+
+func parseUsageTokenBreakdownDimension(query jsonutils.JSONObject) (string, error) {
+	dimension := ""
+	if query != nil {
+		dimension, _ = query.GetString("dimension")
 	}
+	dimension = strings.ToLower(strings.TrimSpace(dimension))
+	if dimension == "" {
+		dimension = usageTokenDimensionProvider
+	}
+	switch dimension {
+	case usageTokenDimensionProvider, usageTokenDimensionModel, usageTokenDimensionAPIKey:
+		return dimension, nil
+	default:
+		return "", httperrors.NewInputParameterError("unsupported token breakdown dimension %s", dimension)
+	}
+}
+
+func buildUsageTokenBreakdown(records []chatlog.Record, filter usageFilter, names usageNames, dimension string) api.UsageTokenBreakdown {
+	breakdown := api.UsageTokenBreakdown{
+		Dimension:  dimension,
+		Buckets:    []api.UsageTokenBreakdownBucket{},
+		Timezone:   filter.Timezone,
+		RangeStart: filter.Start,
+		RangeEnd:   filter.End,
+	}
+	bucketSize := overviewBucketSize(filter.End.Sub(filter.Start))
+	buckets := map[time.Time]*api.UsageTokenBreakdownBucket{}
+	bucketItems := map[time.Time]map[string]*api.UsageComposition{}
+	bucketModels := map[time.Time]map[string]map[string]*api.UsageComposition{}
+
+	for _, rec := range records {
+		bucket := rec.Timestamp.Truncate(bucketSize)
+		row := buckets[bucket]
+		if row == nil {
+			row = &api.UsageTokenBreakdownBucket{Timestamp: bucket}
+			buckets[bucket] = row
+		}
+		items := bucketItems[bucket]
+		if items == nil {
+			items = map[string]*api.UsageComposition{}
+			bucketItems[bucket] = items
+		}
+
+		item := newUsageTokenBreakdownItem(rec, names, dimension)
+		existing := items[item.ID]
+		if existing == nil {
+			items[item.ID] = item
+			existing = item
+		}
+		tokens := recordTotalTokens(rec)
+		row.TokenCount += tokens
+		accumulateComposition(existing, rec, tokens)
+
+		if dimension == usageTokenDimensionProvider {
+			nested := bucketModels[bucket]
+			if nested == nil {
+				nested = map[string]map[string]*api.UsageComposition{}
+				bucketModels[bucket] = nested
+			}
+			providerChildren := nested[item.ID]
+			if providerChildren == nil {
+				providerChildren = map[string]*api.UsageComposition{}
+				nested[item.ID] = providerChildren
+			}
+			modelItem := newUsageModelComposition(rec, names, recordModel(rec))
+			child := providerChildren[modelItem.ID]
+			if child == nil {
+				providerChildren[modelItem.ID] = modelItem
+				child = modelItem
+			}
+			accumulateComposition(child, rec, tokens)
+		}
+	}
+
+	ret := make([]api.UsageTokenBreakdownBucket, 0, len(buckets))
+	for bucket, row := range buckets {
+		if dimension == usageTokenDimensionProvider {
+			for providerID, item := range bucketItems[bucket] {
+				item.Children = sortedCompositionsByTokens(bucketModels[bucket][providerID])
+			}
+		}
+		row.Items = sortedCompositionsByTokens(bucketItems[bucket])
+		ret = append(ret, *row)
+	}
+	sort.Slice(ret, func(i, j int) bool {
+		return ret[i].Timestamp.Before(ret[j].Timestamp)
+	})
+	breakdown.Buckets = ret
+	return breakdown
+}
+
+func newUsageTokenBreakdownItem(rec chatlog.Record, names usageNames, dimension string) *api.UsageComposition {
+	switch dimension {
+	case usageTokenDimensionModel:
+		return newUsageModelComposition(rec, names, recordModel(rec))
+	case usageTokenDimensionAPIKey:
+		id := strings.TrimSpace(rec.VirtualKey)
+		if id == "" {
+			id = "unknown"
+		}
+		name := strings.TrimSpace(usageName(names.VirtualKeys, rec.VirtualKey))
+		if name == "" {
+			name = id
+		}
+		return &api.UsageComposition{ID: id, Name: name, Label: name}
+	default:
+		return newUsageProviderComposition(rec, names)
+	}
+}
+
+func sortedCompositionsByTokens(items map[string]*api.UsageComposition) []api.UsageComposition {
+	ret := make([]api.UsageComposition, 0, len(items))
+	for _, item := range items {
+		if item.RequestCount > 0 {
+			item.SuccessRate = float64(item.SuccessCount) / float64(item.RequestCount)
+		}
+		ret = append(ret, *item)
+	}
+	sort.SliceStable(ret, func(i, j int) bool {
+		if ret[i].TokenCount != ret[j].TokenCount {
+			return ret[i].TokenCount > ret[j].TokenCount
+		}
+		if ret[i].RequestCount != ret[j].RequestCount {
+			return ret[i].RequestCount > ret[j].RequestCount
+		}
+		left := firstNonEmpty(ret[i].Name, ret[i].ID)
+		right := firstNonEmpty(ret[j].Name, ret[j].ID)
+		if left != right {
+			return left < right
+		}
+		return ret[i].ID < ret[j].ID
+	})
+	return ret
 }
 
 func sortedCompositions(items map[string]*api.UsageComposition) []api.UsageComposition {
@@ -1169,7 +1978,9 @@ func buildModelEfficiency(items []api.UsageComposition) []api.UsageModelEfficien
 	ret := make([]api.UsageModelEfficiency, 0, len(items))
 	for _, item := range items {
 		row := api.UsageModelEfficiency{
-			Model:        item.Name,
+			Provider:     item.Provider,
+			ProviderName: item.ProviderName,
+			Model:        firstNonEmpty(item.Model, item.Name),
 			RequestCount: item.RequestCount,
 		}
 		if item.RequestCount > 0 {
@@ -1221,24 +2032,61 @@ func overviewBucketSize(d time.Duration) time.Duration {
 }
 
 func recordModel(rec chatlog.Record) string {
+	if model := strings.TrimSpace(recordModelWithFallback(rec)); model != "" {
+		return model
+	}
+	return "unknown"
+}
+
+func recordModelWithFallback(rec chatlog.Record) string {
 	if rec.ModelFinal != "" {
 		return rec.ModelFinal
 	}
 	if rec.ModelRequested != "" {
 		return rec.ModelRequested
 	}
-	return "unknown"
+	return resolveUsageRecordAttribution(rec).ModelKey
 }
 
 func recordSource(rec chatlog.Record) string {
 	return strings.TrimSpace(rec.Path)
 }
 
+// recordUsageInputTokens returns the total input token count including cache
+// read and cache creation tokens. Anthropic-style usage reports input_tokens
+// as uncached input only, while OpenAI-style usage includes cached tokens.
+func recordUsageInputTokens(rec chatlog.Record) int {
+	_, totalInput := normalizedInputTokens(&rec)
+	return totalInput
+}
+
+// recordCacheReadTokens returns cache hit tokens only. Cache creation tokens
+// must not be counted as cache hits.
+func recordCacheReadTokens(rec chatlog.Record) int {
+	if rec.CacheReadTokens > 0 {
+		return rec.CacheReadTokens
+	}
+	// Backward compatibility for legacy records that only persisted the
+	// combined CachedTokens field (and no cache creation tokens).
+	if rec.CacheCreationTokens == 0 && rec.CachedTokens > 0 {
+		return rec.CachedTokens
+	}
+	return 0
+}
+
 func recordTotalTokens(rec chatlog.Record) int {
+	if strings.Contains(rec.Path, "/anthropic/") {
+		// FillUsageFromJSON derives TotalTokens from the uncached input_tokens
+		// for Anthropic payloads; rebuild it with cache tokens included.
+		total := recordUsageInputTokens(rec) + rec.CompletionTokens
+		if total > 0 {
+			return total
+		}
+	}
 	if rec.TotalTokens > 0 {
 		return rec.TotalTokens
 	}
-	return rec.PromptTokens + rec.CompletionTokens
+	return recordUsageInputTokens(rec) + rec.CompletionTokens
 }
 
 func firstNonEmpty(values ...string) string {

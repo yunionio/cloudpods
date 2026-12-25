@@ -17,6 +17,8 @@ package ft
 import (
 	"os"
 	"strings"
+
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 )
 
 func envFirst(keys ...string) string {
@@ -68,25 +70,10 @@ func resolveApiKeyFromEnv(providerKey string) string {
 	if v := envFirst("AIPROXY_TEST_API_KEY", "AIPROXY_FT_API_KEY"); v != "" {
 		return v
 	}
-	switch providerKey {
-	case "aliyun":
-		return os.Getenv("DASHSCOPE_API_KEY")
-	case "xiaomi":
-		return os.Getenv("MIMO_API_KEY")
-	case "moonshot":
-		return os.Getenv("MOONSHOT_API_KEY")
-	case "zhipu":
-		if v := os.Getenv("ZHIPU_API_KEY"); v != "" {
+	for _, name := range spec.Get(providerKey).APIKeyEnvNames() {
+		if v := os.Getenv(name); v != "" {
 			return v
 		}
-		return os.Getenv("ZAI_API_KEY")
-	case "anthropic":
-		return os.Getenv("ANTHROPIC_API_KEY")
-	case "openai":
-		if v := os.Getenv("DEEPSEEK_API_KEY"); v != "" {
-			return v
-		}
-		return os.Getenv("OPENAI_API_KEY")
 	}
 	return ""
 }

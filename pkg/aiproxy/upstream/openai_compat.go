@@ -19,13 +19,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"yunion.io/x/onecloud/pkg/aiproxy/outbound"
 )
 
 // Request is one upstream chat call (OpenAI-compatible by default, or provider-native when URL/headers are set).
@@ -42,6 +47,13 @@ type Response struct {
 	StatusCode  int
 	Body        []byte
 	ContentType string
+}
+
+// RawResponse is a streaming upstream response whose body is forwarded as-is.
+type RawResponse struct {
+	StatusCode  int
+	ContentType string
+	Body        io.ReadCloser
 }
 
 // StreamChunk is one SSE event payload (bytes after "data: ").
@@ -61,6 +73,39 @@ type Error struct {
 	StatusCode int
 	Message    string
 	Body       []byte
+	ErrorClass string
+}
+
+func classifyUpstreamStatus(status int) string {
+	switch {
+	case status == 401 || status == 403:
+		return "auth"
+	case status == 429:
+		return "rate_limit"
+	case status == 402:
+		return "quota"
+	case status >= 500 && status <= 599:
+		return "server"
+	case status >= 400 && status <= 499:
+		return "client"
+	default:
+		return "upstream"
+	}
+}
+
+func transportError(ctx context.Context, err error) *Error {
+	class := "network_error"
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (ctx != nil && ctx.Err() != nil) {
+			class = "timeout"
+		}
+	}
+	msg := ""
+	body := []byte(nil)
+	if err != nil {
+		msg = err.Error()
+	}
+	return &Error{StatusCode: http.StatusBadGateway, Message: msg, Body: body, ErrorClass: class}
 }
 
 func (e *Error) Error() string {
@@ -117,12 +162,21 @@ var (
 
 func sharedHTTPClient() *http.Client {
 	httpClientOnce.Do(func() {
+		dialer := &net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+			Control: func(network, address string, c syscall.RawConn) error {
+				return outbound.ControlConn(network, address, c)
+			},
+		}
 		httpClient = &http.Client{
 			Transport: &http.Transport{
+				DialContext:         dialer.DialContext,
 				MaxIdleConns:        256,
 				MaxIdleConnsPerHost: 64,
 				IdleConnTimeout:     90 * time.Second,
 			},
+			CheckRedirect: outbound.CheckRedirect,
 		}
 	})
 	return httpClient
@@ -185,7 +239,7 @@ func errorFromResponse(resp *http.Response, body []byte) *Error {
 			msg = wrap.Error.Message
 		}
 	}
-	return &Error{StatusCode: status, Message: msg, Body: body}
+	return &Error{StatusCode: status, Message: msg, Body: body, ErrorClass: classifyUpstreamStatus(status)}
 }
 
 // ChatCompletion performs a non-streaming chat completions request.
@@ -197,15 +251,15 @@ func ChatCompletion(ctx context.Context, req *Request) (*Response, *Error) {
 func HTTPDo(ctx context.Context, method string, req *Request) (*Response, *Error) {
 	httpReq, err := newUpstreamHTTPRequest(ctx, method, req)
 	if err != nil {
-		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error()}
+		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error(), ErrorClass: "request_error"}
 	}
 	resp, err := sharedHTTPClient().Do(httpReq)
 	if err != nil {
-		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error()}
+		return nil, transportError(ctx, err)
 	}
 	body, err := readResponseBody(resp, 32<<20)
 	if err != nil {
-		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error()}
+		return nil, transportError(ctx, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, errorFromResponse(resp, body)
@@ -214,6 +268,27 @@ func HTTPDo(ctx context.Context, method string, req *Request) (*Response, *Error
 		StatusCode:  resp.StatusCode,
 		Body:        body,
 		ContentType: strings.TrimSpace(resp.Header.Get("Content-Type")),
+	}, nil
+}
+
+// HTTPStream opens a generic upstream request and returns the raw response body stream.
+func HTTPStream(ctx context.Context, method string, req *Request) (*RawResponse, *Error) {
+	httpReq, err := newUpstreamHTTPRequest(ctx, method, req)
+	if err != nil {
+		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error(), ErrorClass: "request_error"}
+	}
+	resp, err := sharedHTTPClient().Do(httpReq)
+	if err != nil {
+		return nil, transportError(ctx, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := readResponseBody(resp, 1<<20)
+		return nil, errorFromResponse(resp, body)
+	}
+	return &RawResponse{
+		StatusCode:  resp.StatusCode,
+		ContentType: strings.TrimSpace(resp.Header.Get("Content-Type")),
+		Body:        resp.Body,
 	}, nil
 }
 
@@ -255,22 +330,28 @@ func newUpstreamHTTPRequest(ctx context.Context, method string, req *Request) (*
 
 // ListModels performs a GET on the upstream models list endpoint.
 func ListModels(ctx context.Context, baseURL, apiKey string) (*Response, *Error) {
+	return ListModelsWithHeaders(ctx, baseURL, apiKey, nil)
+}
+
+// ListModelsWithHeaders performs a GET on the upstream models list endpoint with extra headers.
+func ListModelsWithHeaders(ctx context.Context, baseURL, apiKey string, headers map[string]string) (*Response, *Error) {
 	req := &Request{
 		BaseURL: strings.TrimSpace(baseURL),
 		URL:     ModelsURL(baseURL),
 		APIKey:  strings.TrimSpace(apiKey),
+		Headers: headers,
 	}
 	httpReq, err := newUpstreamGETRequest(ctx, req)
 	if err != nil {
-		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error()}
+		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error(), ErrorClass: "request_error"}
 	}
 	resp, err := sharedHTTPClient().Do(httpReq)
 	if err != nil {
-		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error()}
+		return nil, transportError(ctx, err)
 	}
 	body, err := readResponseBody(resp, 4<<20)
 	if err != nil {
-		return nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error()}
+		return nil, transportError(ctx, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, errorFromResponse(resp, body)
@@ -286,8 +367,11 @@ func ListModels(ctx context.Context, baseURL, apiKey string) (*Response, *Error)
 
 // ModelListEntry is one upstream model from GET /v1/models (and Gemini-style lists).
 type ModelListEntry struct {
-	ID            string
-	ContextWindow int
+	ID              string
+	ContextWindow   int
+	Description     string
+	Type            string
+	InputModalities []string
 }
 
 // ParseModelsListBody extracts upstream model ids from a list-models JSON body.
@@ -326,8 +410,11 @@ func ParseModelsListEntries(body []byte) ([]ModelListEntry, error) {
 				continue
 			}
 			entries = append(entries, ModelListEntry{
-				ID:            id,
-				ContextWindow: contextWindowFromModelObject(item),
+				ID:              id,
+				ContextWindow:   contextWindowFromModelObject(item),
+				Description:     firstNonEmptyModelText(item, "description", "name"),
+				Type:            jsonRawString(item["type"]),
+				InputModalities: inputModalitiesFromModelObject(item),
 			})
 		}
 	}
@@ -343,8 +430,11 @@ func ParseModelsListEntries(body []byte) ([]ModelListEntry, error) {
 				continue
 			}
 			entries = append(entries, ModelListEntry{
-				ID:            name,
-				ContextWindow: contextWindowFromModelObject(item),
+				ID:              name,
+				ContextWindow:   contextWindowFromModelObject(item),
+				Description:     firstNonEmptyModelText(item, "description", "displayName"),
+				Type:            jsonRawString(item["type"]),
+				InputModalities: inputModalitiesFromModelObject(item),
 			})
 		}
 	}
@@ -383,6 +473,68 @@ func jsonRawString(raw json.RawMessage) string {
 	return ""
 }
 
+func firstNonEmptyModelText(item map[string]json.RawMessage, keys ...string) string {
+	for _, key := range keys {
+		if text := strings.TrimSpace(jsonRawString(item[key])); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func inputModalitiesFromModelObject(item map[string]json.RawMessage) []string {
+	if len(item) == 0 {
+		return nil
+	}
+	rawModalities, ok := item["modalities"]
+	if !ok || len(rawModalities) == 0 {
+		return nil
+	}
+	var modalities struct {
+		Input []string `json:"input"`
+	}
+	if err := json.Unmarshal(rawModalities, &modalities); err != nil {
+		return nil
+	}
+	return normalizeModelInputModalities(modalities.Input)
+}
+
+func normalizeModelInputModalities(values []string) []string {
+	seen := make(map[string]struct{}, 5)
+	out := make([]string, 0, 5)
+	for _, raw := range values {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if lower == "" {
+			continue
+		}
+		modality := ""
+		switch {
+		case lower == "text" || strings.HasPrefix(lower, "text/"):
+			modality = "text"
+		case lower == "image" || strings.HasPrefix(lower, "image/"):
+			modality = "image"
+		case lower == "audio" || strings.HasPrefix(lower, "audio/"):
+			modality = "audio"
+		case lower == "video" || strings.HasPrefix(lower, "video/"):
+			modality = "video"
+		case lower == "file", strings.Contains(lower, "pdf"):
+			modality = "file"
+		}
+		if modality == "" {
+			continue
+		}
+		if _, ok := seen[modality]; ok {
+			continue
+		}
+		seen[modality] = struct{}{}
+		out = append(out, modality)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func contextWindowFromModelObject(item map[string]json.RawMessage) int {
 	if item == nil {
 		return 0
@@ -390,6 +542,14 @@ func contextWindowFromModelObject(item map[string]json.RawMessage) int {
 	for _, key := range []string{"context_length", "max_model_len", "context_window", "max_context_length", "max_input_tokens"} {
 		if n := jsonRawPositiveInt(item[key]); n > 0 {
 			return n
+		}
+	}
+	if rawLimit, ok := item["limit"]; ok && len(rawLimit) > 0 {
+		var limit map[string]json.RawMessage
+		if err := json.Unmarshal(rawLimit, &limit); err == nil {
+			if n := jsonRawPositiveInt(limit["context"]); n > 0 {
+				return n
+			}
 		}
 	}
 	return 0
@@ -519,12 +679,12 @@ type sseFrame struct {
 func openChatCompletionStream(ctx context.Context, req *Request) (*http.Request, *http.Response, *Error) {
 	httpReq, err := newUpstreamRequest(ctx, req)
 	if err != nil {
-		return nil, nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error()}
+		return nil, nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error(), ErrorClass: "request_error"}
 	}
 	httpReq.Header.Set("Accept", "text/event-stream")
 	resp, err := sharedHTTPClient().Do(httpReq)
 	if err != nil {
-		return nil, nil, &Error{StatusCode: http.StatusBadGateway, Message: err.Error()}
+		return nil, nil, transportError(ctx, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := readResponseBody(resp, 1<<20)
