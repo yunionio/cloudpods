@@ -52,6 +52,7 @@ const (
 	ContainerDeviceTypeHygonDcuHami    ContainerDeviceType = api.CONTAINER_DEV_HYGON_DCU_HAMI
 	ContainerDeviceTypeIluvatarGpu     ContainerDeviceType = api.CONTAINER_DEV_ILUVATAR_GPU
 	ContainerDeviceTypeTHeadPpu        ContainerDeviceType = api.CONTAINER_DEV_THEAD_PPU
+	ContainerDeviceTypeTHeadPpuHami    ContainerDeviceType = api.CONTAINER_DEV_THEAD_PPU_HAMI
 	ContainerDeviceTypeKunlunxinXpu    ContainerDeviceType = api.CONTAINER_DEV_KUNLUNXIN_XPU
 	ContainerDeviceTypeMthreadsGpu     ContainerDeviceType = api.CONTAINER_DEV_MTHREADS_GPU
 	ContainerDeviceTypeMthreadsGpuHami ContainerDeviceType = api.CONTAINER_DEV_MTHREADS_GPU_HAMI

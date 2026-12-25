@@ -424,14 +424,17 @@ func (man *isolatedDeviceManager) probeContainerIluvatarGPUs(enable bool) bool {
 	return true
 }
 
-func (man *isolatedDeviceManager) probeContainerTHeadPPUs(enable bool) bool {
-	if !enable {
-		log.Infof("t-head ppu probe skipped: enable_container_t_head_ppu=false")
+func (man *isolatedDeviceManager) probeContainerTHeadPPUs(enable, enableHami bool) bool {
+	devType := ContainerDeviceTypeTHeadPpu
+	if enableHami {
+		devType = ContainerDeviceTypeTHeadPpuHami
+	} else if !enable {
+		log.Infof("t-head ppu probe skipped: enable_container_t_head_ppu=false and enable_container_t_head_ppu_hami=false")
 		return false
 	}
-	devman, err := GetContainerDeviceManager(ContainerDeviceTypeTHeadPpu)
+	devman, err := GetContainerDeviceManager(devType)
 	if err != nil {
-		log.Errorf("no container device manager %s found: %v", ContainerDeviceTypeTHeadPpu, err)
+		log.Errorf("no container device manager %s found: %v", devType, err)
 		return false
 	}
 	devs, err := devman.ProbeDevices()
@@ -679,6 +682,7 @@ type SIsolatedDeviceProbeOptions struct {
 	EnableContainerHygonDCUHAMI    bool
 	EnableContainerIluvatarGPU     bool
 	EnableContainerTHeadPPU        bool
+	EnableContainerTHeadPPUHami    bool
 	EnableContainerKunlunxinXPU    bool
 	EnableContainerMthreadsGPU     bool
 	EnableContainerMthreadsGPUHami bool
@@ -717,7 +721,7 @@ func (man *isolatedDeviceManager) ProbePCIDevices(opts *SIsolatedDeviceProbeOpti
 		if man.probeContainerIluvatarGPUs(opts.EnableContainerIluvatarGPU) {
 			scanned = append(scanned, api.GPU_RUNTIME_VENDOR_ILUVATAR)
 		}
-		if man.probeContainerTHeadPPUs(opts.EnableContainerTHeadPPU) {
+		if man.probeContainerTHeadPPUs(opts.EnableContainerTHeadPPU, opts.EnableContainerTHeadPPUHami) {
 			scanned = append(scanned, api.GPU_RUNTIME_VENDOR_THEAD)
 		}
 		if man.probeContainerKunlunxinXPUs(opts.EnableContainerKunlunxinXPU) {
