@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"testing"
 
 	"yunion.io/x/jsonutils"
@@ -8,6 +9,61 @@ import (
 	apapi "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 )
+
+func TestNewAiRoutingModelItem(t *testing.T) {
+	item := newAiRoutingModelItem(" model-1 ", 20)
+	if item.AiModelId != "model-1" || item.Priority != 20 || item.Enabled == nil || !*item.Enabled {
+		t.Fatalf("unexpected item: %+v", item)
+	}
+	if item.Weight != nil {
+		t.Fatalf("weight should default on server, got %v", *item.Weight)
+	}
+	var wire map[string]interface{}
+	if err := json.Unmarshal([]byte(jsonutils.Marshal(item).String()), &wire); err != nil {
+		t.Fatalf("marshal item: %v", err)
+	}
+	if wire["ai_model_id"] != "model-1" || wire["priority"] != float64(20) || wire["enabled"] != true {
+		t.Fatalf("unexpected routing item payload: %#v", wire)
+	}
+	if _, ok := wire["ai_provider_id"]; ok {
+		t.Fatalf("routing item must not include removed ai_provider_id: %#v", wire)
+	}
+}
+
+func TestNewAiRoutingParams(t *testing.T) {
+	dep := &SLLMDeployment{}
+	dep.Id = "dep-1"
+	dep.Name = "my-qwen"
+	cases := []struct {
+		name      string
+		dep       *SLLMDeployment
+		modelKey  string
+		wantKey   string
+		routeName string
+	}{
+		{name: "explicit model key", dep: dep, modelKey: " my-qwen-qwen3 ", wantKey: "my-qwen-qwen3", routeName: "llm-dep-my-qwen"},
+		{name: "fallback to deployment name", dep: dep, modelKey: "", wantKey: "my-qwen", routeName: "llm-dep-my-qwen"},
+		{name: "fallback to name when deployment nil", dep: nil, modelKey: "", wantKey: "llm-dep-fallback", routeName: "llm-dep-fallback"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			params := newAiRoutingParams(tc.routeName, tc.dep, tc.modelKey)
+			var wire map[string]interface{}
+			if err := json.Unmarshal([]byte(params.String()), &wire); err != nil {
+				t.Fatalf("marshal params: %v", err)
+			}
+			if wire["name"] != tc.routeName || wire["model_key"] != tc.wantKey {
+				t.Fatalf("unexpected routing params: %#v", wire)
+			}
+			if _, ok := wire["model_pattern"]; ok {
+				t.Fatalf("routing params must not include removed model_pattern: %#v", wire)
+			}
+			if _, ok := wire["priority"]; ok {
+				t.Fatalf("routing params must not include removed top-level priority: %#v", wire)
+			}
+		})
+	}
+}
 
 func TestAiproxyModelConfigForCategories(t *testing.T) {
 	cases := []struct {

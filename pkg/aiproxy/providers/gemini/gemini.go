@@ -108,6 +108,18 @@ func (p *provider) BuildUpstreamRequest(ctx *providerapi.ChatContext, body *json
 	}, nil
 }
 
+type geminiUsageMetadata struct {
+	PromptTokenCount        int `json:"promptTokenCount"`
+	CandidatesTokenCount    int `json:"candidatesTokenCount"`
+	TotalTokenCount         int `json:"totalTokenCount"`
+	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+}
+
+func (u geminiUsageMetadata) hasTokens() bool {
+	return u.PromptTokenCount > 0 || u.CandidatesTokenCount > 0 ||
+		u.TotalTokenCount > 0 || u.CachedContentTokenCount > 0
+}
+
 func (p *provider) NormalizeResponse(body []byte) ([]byte, error) {
 	var resp struct {
 		Candidates []struct {
@@ -116,10 +128,7 @@ func (p *provider) NormalizeResponse(body []byte) ([]byte, error) {
 			} `json:"content"`
 			FinishReason string `json:"finishReason"`
 		} `json:"candidates"`
-		UsageMetadata struct {
-			PromptTokenCount     int `json:"promptTokenCount"`
-			CandidatesTokenCount int `json:"candidatesTokenCount"`
-		} `json:"usageMetadata"`
+		UsageMetadata geminiUsageMetadata `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return body, nil
@@ -132,18 +141,27 @@ func (p *provider) NormalizeResponse(body []byte) ([]byte, error) {
 			finish = resp.Candidates[0].FinishReason
 		}
 	}
-	out, err := openai.MarshalJSON(openai.NewChatCompletionWithTools(
+	usage := resp.UsageMetadata
+	out := openai.NewChatCompletionWithTools(
 		"",
 		"gemini-"+uuid.New().String(),
 		msg,
 		finish,
-		resp.UsageMetadata.PromptTokenCount,
-		resp.UsageMetadata.CandidatesTokenCount,
-	))
+		usage.PromptTokenCount,
+		usage.CandidatesTokenCount,
+	)
+	out["usage"] = openai.NewChatUsage(
+		usage.PromptTokenCount,
+		usage.CandidatesTokenCount,
+		usage.TotalTokenCount,
+		usage.CachedContentTokenCount,
+		0,
+	)
+	raw, err := openai.MarshalJSON(out)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return raw, nil
 }
 
 func (p *provider) OpenAIStreamPassthrough() bool {
@@ -161,38 +179,57 @@ func (p *provider) ConvertStreamEvent(eventType string, payload []byte, state *p
 			} `json:"content"`
 			FinishReason string `json:"finishReason"`
 		} `json:"candidates"`
+		UsageMetadata *geminiUsageMetadata `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(payload, &resp); err != nil {
 		return nil, nil
 	}
-	if len(resp.Candidates) == 0 {
+	if len(resp.Candidates) == 0 && resp.UsageMetadata == nil {
 		return nil, nil
 	}
-	c := resp.Candidates[0]
 	if state.ResponseID == "" {
 		state.ResponseID = "gemini-" + uuid.New().String()
 	}
 	var chunks []providerapi.StreamChunk
-	msg := openai.GeminiPartsToAssistant(c.Content.Parts)
-	if msg.Content != "" {
-		chunk, err := openai.MarshalJSON(openai.NewStreamChunk(state.Model, state.ResponseID, 0, msg.Content, ""))
-		if err != nil {
-			return nil, err
+	if len(resp.Candidates) > 0 {
+		c := resp.Candidates[0]
+		msg := openai.GeminiPartsToAssistant(c.Content.Parts)
+		if msg.Content != "" {
+			chunk, err := openai.MarshalJSON(openai.NewStreamChunk(state.Model, state.ResponseID, 0, msg.Content, ""))
+			if err != nil {
+				return nil, err
+			}
+			chunks = append(chunks, providerapi.StreamChunk{Data: chunk})
 		}
-		chunks = append(chunks, providerapi.StreamChunk{Data: chunk})
+		for _, tc := range msg.ToolCalls {
+			chunk, err := openai.MarshalJSON(openai.NewStreamChunkToolDelta(
+				state.Model, state.ResponseID, state.ToolIndex, tc, "",
+			))
+			if err != nil {
+				return nil, err
+			}
+			chunks = append(chunks, providerapi.StreamChunk{Data: chunk})
+			state.ToolIndex++
+		}
+		if c.FinishReason != "" {
+			chunk, err := openai.MarshalJSON(openai.NewStreamChunk(state.Model, state.ResponseID, 0, "", c.FinishReason))
+			if err != nil {
+				return nil, err
+			}
+			chunks = append(chunks, providerapi.StreamChunk{Data: chunk})
+		}
 	}
-	for _, tc := range msg.ToolCalls {
-		chunk, err := openai.MarshalJSON(openai.NewStreamChunkToolDelta(
-			state.Model, state.ResponseID, state.ToolIndex, tc, "",
+	if resp.UsageMetadata != nil && resp.UsageMetadata.hasTokens() {
+		u := resp.UsageMetadata
+		chunk, err := openai.MarshalJSON(openai.NewUsageStreamChunk(
+			state.Model,
+			state.ResponseID,
+			u.PromptTokenCount,
+			u.CandidatesTokenCount,
+			u.TotalTokenCount,
+			u.CachedContentTokenCount,
+			0,
 		))
-		if err != nil {
-			return nil, err
-		}
-		chunks = append(chunks, providerapi.StreamChunk{Data: chunk})
-		state.ToolIndex++
-	}
-	if c.FinishReason != "" {
-		chunk, err := openai.MarshalJSON(openai.NewStreamChunk(state.Model, state.ResponseID, 0, "", c.FinishReason))
 		if err != nil {
 			return nil, err
 		}
@@ -263,14 +300,16 @@ func (p *provider) NormalizeEmbeddingsResponse(body []byte) ([]byte, error) {
 		Embedding struct {
 			Values []float64 `json:"values"`
 		} `json:"embedding"`
+		UsageMetadata geminiUsageMetadata `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(body, &single); err == nil && len(single.Embedding.Values) > 0 {
-		return openai.NewEmbeddingsResponse("", [][]float64{single.Embedding.Values}, 0)
+		return openai.NewEmbeddingsResponse("", [][]float64{single.Embedding.Values}, single.UsageMetadata.PromptTokenCount)
 	}
 	var batch struct {
 		Embeddings []struct {
 			Values []float64 `json:"values"`
 		} `json:"embeddings"`
+		UsageMetadata geminiUsageMetadata `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(body, &batch); err != nil {
 		return body, nil
@@ -279,7 +318,7 @@ func (p *provider) NormalizeEmbeddingsResponse(body []byte) ([]byte, error) {
 	for i := range batch.Embeddings {
 		vectors[i] = batch.Embeddings[i].Values
 	}
-	return openai.NewEmbeddingsResponse("", vectors, 0)
+	return openai.NewEmbeddingsResponse("", vectors, batch.UsageMetadata.PromptTokenCount)
 }
 
 func modelRef(model string) string {

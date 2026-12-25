@@ -558,6 +558,36 @@ func firstResourceConfigCategory(rows []jsonutils.JSONObject) string {
 	return strings.TrimSpace(cat)
 }
 
+func effectiveAiRoutingModelKey(dep *SLLMDeployment, routingModelKey, fallback string) string {
+	if mk := strings.TrimSpace(routingModelKey); mk != "" {
+		return mk
+	}
+	if dep != nil {
+		if mk := strings.TrimSpace(deploymentRoutingModelKey(dep, "")); mk != "" {
+			return mk
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func newAiRoutingParams(name string, dep *SLLMDeployment, routingModelKey string) *jsonutils.JSONDict {
+	params := jsonutils.NewDict()
+	params.Set("name", jsonutils.NewString(strings.TrimSpace(name)))
+	if mk := effectiveAiRoutingModelKey(dep, routingModelKey, name); mk != "" {
+		params.Set("model_key", jsonutils.NewString(mk))
+	}
+	return params
+}
+
+func newAiRoutingModelItem(aiModelId string, priority int) apapi.AiRoutingModelItem {
+	enabled := true
+	return apapi.AiRoutingModelItem{
+		AiModelId: strings.TrimSpace(aiModelId),
+		Priority:  priority,
+		Enabled:   &enabled,
+	}
+}
+
 func ensureAiRouting(
 	session *mcclient.ClientSession,
 	name string,
@@ -567,12 +597,7 @@ func ensureAiRouting(
 	if dep == nil {
 		return "", errors.Wrap(httperrors.ErrInvalidStatus, "nil deployment")
 	}
-	params := jsonutils.NewDict()
-	params.Set("name", jsonutils.NewString(name))
-	params.Set("model_pattern", jsonutils.NewString(""))
-	if mk := strings.TrimSpace(routingModelKey); mk != "" {
-		params.Set("model_key", jsonutils.NewString(mk))
-	}
+	params := newAiRoutingParams(name, dep, routingModelKey)
 
 	routingId := strings.TrimSpace(dep.AiproxyRoutingId)
 	if routingId == "" {
@@ -589,7 +614,6 @@ func ensureAiRouting(
 		return routingId, nil
 	}
 
-	params.Set("priority", jsonutils.NewInt(100))
 	params.Set("enabled", jsonutils.JSONTrue)
 	params.Set("project_id", jsonutils.NewString(dep.ProjectId))
 	params.Set("domain_id", jsonutils.NewString(dep.DomainId))
@@ -727,13 +751,7 @@ func buildRoutingModelItems(
 		if modelId == "" {
 			return nil, nil, errors.Wrapf(httperrors.ErrNotFound, "ai_model for llm %s", llm.Id)
 		}
-		enabled := true
-		items = append(items, apapi.AiRoutingModelItem{
-			AiProviderId: binding.AiProviderId,
-			AiModelId:    modelId,
-			Priority:     priority,
-			Enabled:      &enabled,
-		})
+		items = append(items, newAiRoutingModelItem(modelId, priority))
 		priority += 10
 		bindings = append(bindings, *binding)
 	}
@@ -1188,13 +1206,7 @@ func UnsyncLlmInstance(ctx context.Context, userCred mcclient.TokenCredential, d
 		if modelId == "" {
 			continue
 		}
-		enabled := true
-		items = append(items, apapi.AiRoutingModelItem{
-			AiProviderId: b.AiProviderId,
-			AiModelId:    modelId,
-			Priority:     priority,
-			Enabled:      &enabled,
-		})
+		items = append(items, newAiRoutingModelItem(modelId, priority))
 		priority += 10
 		bindings = append(bindings, b)
 	}

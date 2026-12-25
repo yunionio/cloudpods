@@ -28,5 +28,8 @@ func init() {
 	cmd.Update(new(apoptions.AiRoutingUpdateOptions))
 	cmd.Delete(new(apoptions.AiRoutingDeleteOptions))
 	cmd.Perform("set-models", new(apoptions.AiRoutingSetModelsOptions))
+	cmd.Perform("preview", new(apoptions.AiRoutingPreviewOptions))
+	cmd.Perform("test", new(apoptions.AiRouteTestOptions))
+	cmd.Perform("recover-strategy", new(apoptions.AiRoutingRecoverStrategyOptions))
 	registerEnableDisable(cmd)
 }

@@ -38,6 +38,7 @@ const (
 	ProviderKeyOllama      = "ollama"
 	ProviderKeyOpenAI      = "openai"
 	ProviderKeyOpenrouter  = "openrouter"
+	ProviderKeyOpencodeGo  = "opencode-go"
 	ProviderKeyParasail    = "parasail"
 	ProviderKeyPerplexity  = "perplexity"
 	ProviderKeyReplicate   = "replicate"
@@ -50,82 +51,16 @@ const (
 	ProviderKeyZhipu       = "zhipu"
 )
 
-// OpenAICompatProviderKeys are catalog keys routed through openai.NewCompat.
-var OpenAICompatProviderKeys = []string{
-	ProviderKeyOpenAI,
-	ProviderKeyGroq,
-	ProviderKeyMistral,
-	// ProviderKeyCerebras, // uncommon
-	ProviderKeyDeepseek,
-	// ProviderKeyPerplexity, // uncommon
-	ProviderKeyOpenrouter,
-	// ProviderKeyFireworks, // uncommon
-	// ProviderKeyNebius, // uncommon
-	// ProviderKeyXai, // uncommon
-	// ProviderKeyParasail, // uncommon
-	ProviderKeySGLang,
-	ProviderKeyHuggingface,
-	ProviderKeyOllama,
-	ProviderKeyXiaomi,
-	ProviderKeyMoonshot,
-	ProviderKeyZhipu,
-}
-
-var nativeMessagesAdapterProviderKeys = map[string]struct{}{
-	ProviderKeyGemini: {},
-	// ProviderKeyCohere: {}, // uncommon
-	// ProviderKeyBaidu:  {}, // uncommon
-	// ProviderKeyAliyun: {}, // uncommon
-}
-
-var nativeResponsesProviderKeys = map[string]struct{}{
-	ProviderKeyOpenAI: {},
-	ProviderKeyAzure:  {},
-}
-
-// IsNativeResponsesProvider reports whether provider_key proxies upstream /v1/responses directly.
-func IsNativeResponsesProvider(providerKey string) bool {
-	key := strings.ToLower(strings.TrimSpace(providerKey))
-	_, ok := nativeResponsesProviderKeys[key]
-	return ok
-}
-
-// IsNativeMessagesAdapterProvider reports whether provider_key uses a dedicated
-// non-OpenAI-chat upstream API that cannot be reached via Anthropic-to-OpenAI translation.
-func IsNativeMessagesAdapterProvider(providerKey string) bool {
-	key := strings.ToLower(strings.TrimSpace(providerKey))
-	_, ok := nativeMessagesAdapterProviderKeys[key]
-	return ok
-}
-
 const (
 	ProviderAPIModeOpenAI    = "openai"
 	ProviderAPIModeAnthropic = "anthropic"
+	ProviderAPIModeGemini    = "gemini"
 )
-
-// DualAPIProviderKeys lists provider_key values that support openai and anthropic upstream APIs.
-var DualAPIProviderKeys = map[string]struct{}{
-	ProviderKeyCustom:   {},
-	ProviderKeyDeepseek: {},
-	ProviderKeyZhipu:    {},
-}
-
-// IsCustomProviderKey reports whether provider_key is the user-defined custom gateway type.
-func IsCustomProviderKey(providerKey string) bool {
-	return strings.ToLower(strings.TrimSpace(providerKey)) == ProviderKeyCustom
-}
-
-// SupportsDualAPIMode reports whether provider_key may use config.api_mode.
-func SupportsDualAPIMode(providerKey string) bool {
-	key := strings.ToLower(strings.TrimSpace(providerKey))
-	_, ok := DualAPIProviderKeys[key]
-	return ok
-}
 
 // IsValidProviderAPIMode reports whether mode is a supported api_mode value.
 func IsValidProviderAPIMode(mode string) bool {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "", ProviderAPIModeOpenAI, ProviderAPIModeAnthropic:
+	case "", ProviderAPIModeOpenAI, ProviderAPIModeAnthropic, ProviderAPIModeGemini:
 		return true
 	default:
 		return false
