@@ -432,8 +432,13 @@ func ensureUniqueAiRoutingModelKey(projectID, modelKey, excludeID string) error 
 }
 
 func (routing *SAiRouting) PerformDisable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformDisableInput) (jsonutils.JSONObject, error) {
+	wasEnabled := routing.GetEnabled()
 	if err := db.EnabledPerformEnable(routing, ctx, userCred, false); err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if wasEnabled {
+		actionID := disabledHealthActionID("disable-ai-routing", userCred)
+		recordRoutingDisabledHealthEvent(routing, actionID)
 	}
 	return nil, nil
 }

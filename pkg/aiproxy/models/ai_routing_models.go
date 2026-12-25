@@ -302,8 +302,13 @@ func (rm *SAiRoutingModel) PerformDisable(
 	query jsonutils.JSONObject,
 	input apis.PerformDisableInput,
 ) (jsonutils.JSONObject, error) {
+	wasEnabled := rm.GetEnabled()
 	if err := db.EnabledPerformEnable(rm, ctx, userCred, false); err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if wasEnabled {
+		actionID := disabledHealthActionID("disable-ai-routing-target", userCred)
+		recordRoutingTargetDisabledHealthEvent(rm, actionID)
 	}
 	return nil, nil
 }
