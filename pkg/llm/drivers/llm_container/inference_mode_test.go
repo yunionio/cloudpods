@@ -16,8 +16,8 @@ func TestDefaultServingArgsSGLang(t *testing.T) {
 		wantKeys []string
 	}{
 		{"embedding", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, []string{"enable-metrics", "is-embedding"}},
-		{"llm", []string{api.LLM_MODEL_CATEGORY_LLM}, []string{"enable-metrics"}},
-		{"empty", nil, []string{"enable-metrics"}},
+		{"llm", []string{api.LLM_MODEL_CATEGORY_LLM}, []string{"enable-metrics", "enable-cache-report"}},
+		{"empty", nil, []string{"enable-metrics", "enable-cache-report"}},
 		// SGLang rerank flags are ambiguous (cross-encoder vs decoder-only).
 		{"reranker", []string{api.LLM_MODEL_CATEGORY_RERANKER}, []string{"enable-metrics"}},
 	}
@@ -36,30 +36,34 @@ func TestDefaultServingArgsSGLang(t *testing.T) {
 
 func TestDefaultServingArgsVLLMVersionGate(t *testing.T) {
 	cases := []struct {
+		name    string
 		version string
 		cats    []string
-		want    bool
+		want    []string
 	}{
-		{"0.11.0", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, true},
-		{"v0.10.0", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, true},
-		{"0.10", []string{api.LLM_MODEL_CATEGORY_RERANKER}, true},
-		{"0.9.2", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, false},
-		{"", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, false},
-		{"garbage", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, false},
-		{"1.0.0", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, true},
-		{"0.11.0", []string{api.LLM_MODEL_CATEGORY_LLM}, false},
-		{"0.11.0", nil, false},
+		{"embedding 0.11", "0.11.0", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, []string{"runner"}},
+		{"embedding v0.10", "v0.10.0", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, []string{"runner"}},
+		{"reranker 0.10", "0.10", []string{api.LLM_MODEL_CATEGORY_RERANKER}, []string{"runner"}},
+		{"embedding 0.9", "0.9.2", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, nil},
+		{"embedding empty version", "", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, nil},
+		{"embedding invalid version", "garbage", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, nil},
+		{"embedding 1.0", "1.0.0", []string{api.LLM_MODEL_CATEGORY_EMBEDDING}, []string{"runner"}},
+		{"llm", "0.11.0", []string{api.LLM_MODEL_CATEGORY_LLM}, []string{"enable-prompt-tokens-details"}},
+		{"default category", "0.11.0", nil, []string{"enable-prompt-tokens-details"}},
 	}
 	for _, c := range cases {
 		got := defaultServingArgs(string(api.LLM_CONTAINER_VLLM), c.version, c.cats)
-		if c.want {
-			if len(got) != 1 || got[0].Key != "runner" || got[0].Value != "pooling" {
-				t.Fatalf("version=%q cats=%v: got %v", c.version, c.cats, got)
-			}
-			continue
+		if len(got) != len(c.want) {
+			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
 		}
-		if len(got) != 0 {
-			t.Fatalf("version=%q cats=%v: expected no args, got %v", c.version, c.cats, got)
+		for i, key := range c.want {
+			wantValue := ""
+			if key == "runner" {
+				wantValue = "pooling"
+			}
+			if got[i].Key != key || got[i].Value != wantValue {
+				t.Fatalf("%s: arg %d = %+v, want --%s=%q", c.name, i, got[i], key, wantValue)
+			}
 		}
 	}
 }
