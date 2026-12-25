@@ -24,6 +24,7 @@ import (
 
 	"yunion.io/x/jsonutils"
 
+	"yunion.io/x/onecloud/pkg/aiproxy/chatlog"
 	"yunion.io/x/onecloud/pkg/aiproxy/models"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers"
 	"yunion.io/x/onecloud/pkg/aiproxy/upstream"
@@ -71,7 +72,7 @@ func completionsHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 
 	vk := extractVirtualKey(r)
 	userCred := auth.AdminCredential()
-	up, err := models.ResolveChatUpstream(ctx, userCred, vk, dict, extractRoutingId(r))
+	up, err := models.ResolveChatUpstreamForProtocol(ctx, userCred, vk, dict, extractRoutingId(r), api.ProviderAPIModeOpenAI)
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
 		fillAPILogFromUpstream(rec, up)
@@ -89,10 +90,10 @@ func completionsHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := models.TakeVirtualKeyRequestsPerMinute(up.VirtualKeyId, up.RequestsPerMinute); err != nil {
+	if err := models.AdmitVirtualKeyRequest(ctx, up.VirtualKeyId, time.Now().UTC()); err != nil {
 		dbg.Error("rate limit: %v", err)
-		failAPILogRecord(rec, http.StatusInternalServerError, "rate_limit", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		failAPILogRecord(rec, aiProxyErrorStatus(err), aiProxyErrorCode(err), err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 	var vkLim *api.SAiVirtualKeyLimits
@@ -115,14 +116,10 @@ func completionsHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		httperrors.InvalidInputError(ctx, w, "%v", err)
 		return
 	}
+	markAPILogCompletionsForwardMode(rec, up, compProv)
 
 	isStream := rec.Stream
-	if _, err := compProv.BuildCompletionsRequest(&providers.ChatContext{
-		ProviderKey:   up.ProviderKey,
-		BaseURL:       up.BaseURL,
-		APIKey:        up.APIKey,
-		UpstreamModel: up.UpstreamModel,
-	}, dict, isStream); err != nil {
+	if _, err := compProv.BuildCompletionsRequest(up.ProviderContext(), dict, isStream); err != nil {
 		dbg.Error("provider request: %v", err)
 		failAPILogRecord(rec, http.StatusBadRequest, "provider_request", err)
 		httperrors.InvalidInputError(ctx, w, "provider request: %v", err)
@@ -136,6 +133,9 @@ func completionsHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 
 	if !isStream {
 		resp, uerr := completionsWithKeyFailover(ctx, up, dict, isStream, timeout, dbg)
+		fillAPILogFromUpstream(rec, up)
+		compProv, _ = providers.GetCompletions(up.ProviderKey)
+		markAPILogCompletionsForwardMode(rec, up, compProv)
 		if uerr != nil {
 			dbg.Error("upstream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 			recordUpstreamError(rec, uerr)
@@ -155,7 +155,9 @@ func completionsHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	ch, uerr := completionsStreamWithKeyFailover(ctx, up, dict, isStream, compProv, timeout, dbg)
+	ch, uerr := completionsStreamWithKeyFailover(ctx, up, dict, isStream, timeout, dbg)
+	fillAPILogFromUpstream(rec, up)
+	markAPILogCompletionsForwardMode(rec, up, nil)
 	if uerr != nil {
 		dbg.Error("upstream stream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 		recordUpstreamError(rec, uerr)
@@ -182,12 +184,13 @@ func completionsHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		if bytes.Contains(chunk.Data, []byte(`"usage"`)) {
 			noteStreamUsage(rec, chunk.Data, &sawUsage)
 		}
+		appendAPILogStreamOutput(rec, chunk.Data)
 		if isUpstreamErrorChunk(chunk.Data) {
 			dbg.Error("upstream stream error chunk: %s", truncateLogBytes(chunk.Data, proxyDebugLogMax))
 			streamOK = false
 			rec.Success = false
 			rec.ErrorCode, rec.ErrorMessage = parseUpstreamErrorInfo(chunk.Data)
-			models.RecordAiKeyFailure(up.AiKeyId, parseUpstreamErrorStatus(chunk.Data))
+			models.RecordAiKeyFailureWithReason(up.AiKeyId, parseUpstreamErrorStatus(chunk.Data), rec.RequestID, rec.ErrorMessage)
 			clientSeq++
 			dbg.ClientStreamData(clientSeq, chunk.Data)
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk.Data)
@@ -203,8 +206,27 @@ func completionsHandler(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	flushIf(w)
 	finishAPILogStream(rec, streamOK, sawUsage)
 	if streamOK {
-		models.RecordAiKeySuccess(up.AiKeyId)
+		models.RecordAiKeySuccess(up.AiKeyId, rec.RequestID)
 	}
+}
+
+func markAPILogCompletionsForwardMode(rec *chatlog.Record, up *models.ChatUpstream, compProv providers.CompletionsProvider) {
+	if rec == nil || up == nil {
+		return
+	}
+	if compProv == nil {
+		resolved, err := providers.GetCompletions(up.ProviderKey)
+		if err != nil {
+			return
+		}
+		compProv = resolved
+	}
+	passthrough := compProv.OpenAICompletionsStreamPassthrough()
+	adapter := ""
+	if !passthrough {
+		adapter = "completions_" + up.ProviderKey
+	}
+	markAPILogForwardMode(rec, passthrough, adapter)
 }
 
 func completionsWithKeyFailover(
@@ -220,30 +242,25 @@ func completionsWithKeyFailover(
 		tried[up.AiKeyId] = true
 	}
 	var last *upstream.Error
-	for attempt := 0; attempt < models.MaxAiKeyFailoverAttempts; attempt++ {
+	for attempt := 0; attempt < up.MaxAttemptsOr(); attempt++ {
 		upReq, err := buildCompletionsUpstream(up, dict, stream)
 		if err != nil {
-			return nil, &upstream.Error{StatusCode: http.StatusBadRequest, Message: err.Error()}
+			return nil, recordBuildAttemptFailure(up, err)
 		}
 		dbg.UpstreamRequest(upReq)
+		att := up.NewAttemptRecord("business")
+		started := time.Now()
 		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		resp, uerr := upstream.ChatCompletion(reqCtx, upReq)
 		cancel()
+		idx := completeUpstreamAttempt(up, &att, started, uerr)
 		if uerr == nil {
-			models.RecordAiKeySuccess(up.AiKeyId)
+			models.RecordAiKeySuccess(up.AiKeyId, aiRequestIDFromContext(ctx))
 			return resp, nil
 		}
 		last = uerr
-		status := upstreamErrorStatusCode(uerr)
-		models.RecordAiKeyFailure(up.AiKeyId, status)
-		if up.AiKeyId == "" || !models.IsRetryableAiKeyUpstreamStatus(status) || attempt+1 >= models.MaxAiKeyFailoverAttempts {
+		if !advanceUpstreamFailover(ctx, up, uerr, attempt, idx, tried) {
 			break
-		}
-		if err := models.RepickUpstreamAPIKey(up, tried); err != nil {
-			break
-		}
-		if up.AiKeyId != "" {
-			tried[up.AiKeyId] = true
 		}
 	}
 	return nil, last
@@ -254,7 +271,6 @@ func completionsStreamWithKeyFailover(
 	up *models.ChatUpstream,
 	dict *jsonutils.JSONDict,
 	stream bool,
-	compProv providers.CompletionsProvider,
 	timeout time.Duration,
 	dbg *ProxyDebugSession,
 ) (<-chan upstream.StreamChunk, *upstream.Error) {
@@ -263,20 +279,37 @@ func completionsStreamWithKeyFailover(
 		tried[up.AiKeyId] = true
 	}
 	var last *upstream.Error
-	for attempt := 0; attempt < models.MaxAiKeyFailoverAttempts; attempt++ {
+	for attempt := 0; attempt < up.MaxAttemptsOr(); attempt++ {
 		upReq, err := buildCompletionsUpstream(up, dict, stream)
 		if err != nil {
-			return nil, &upstream.Error{StatusCode: http.StatusBadRequest, Message: err.Error()}
+			return nil, recordBuildAttemptFailure(up, err)
 		}
 		dbg.UpstreamRequest(upReq)
+		att := up.NewAttemptRecord("business")
+		started := time.Now()
 		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		var ch <-chan upstream.StreamChunk
 		var uerr *upstream.Error
-		if compProv.OpenAICompletionsStreamPassthrough() {
+		currentProv, pErr := providers.GetCompletions(up.ProviderKey)
+		if pErr != nil {
+			cancel()
+			att.Outcome = "failure"
+			att.ErrorClass = "request_error"
+			att.ErrorCode = "provider_not_supported"
+			att.ErrorMessage = pErr.Error()
+			up.AppendAttempt(att)
+			return nil, &upstream.Error{StatusCode: http.StatusBadRequest, Message: pErr.Error(), ErrorClass: "request_error"}
+		}
+		if currentProv.OpenAICompletionsStreamPassthrough() {
 			ch, uerr = upstream.ChatCompletionStream(reqCtx, upReq)
 		} else {
 			cancel()
-			return nil, &upstream.Error{StatusCode: http.StatusBadRequest, Message: "streaming completions not supported for provider"}
+			att.Outcome = "failure"
+			att.ErrorClass = "client"
+			att.ErrorCode = "stream_not_supported"
+			att.ErrorMessage = "streaming completions not supported for provider"
+			up.AppendAttempt(att)
+			return nil, &upstream.Error{StatusCode: http.StatusBadRequest, Message: att.ErrorMessage, ErrorClass: "client"}
 		}
 		if uerr != nil {
 			cancel()
@@ -296,20 +329,13 @@ func completionsStreamWithKeyFailover(
 			}()
 			ch = out
 		}
+		idx := completeUpstreamAttempt(up, &att, started, uerr)
 		if uerr == nil {
 			return ch, nil
 		}
 		last = uerr
-		status := upstreamErrorStatusCode(uerr)
-		models.RecordAiKeyFailure(up.AiKeyId, status)
-		if up.AiKeyId == "" || !models.IsRetryableAiKeyUpstreamStatus(status) || attempt+1 >= models.MaxAiKeyFailoverAttempts {
+		if !advanceUpstreamFailover(ctx, up, uerr, attempt, idx, tried) {
 			break
-		}
-		if err := models.RepickUpstreamAPIKey(up, tried); err != nil {
-			break
-		}
-		if up.AiKeyId != "" {
-			tried[up.AiKeyId] = true
 		}
 	}
 	return nil, last
@@ -320,12 +346,7 @@ func buildCompletionsUpstream(up *models.ChatUpstream, dict *jsonutils.JSONDict,
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := compProv.BuildCompletionsRequest(&providers.ChatContext{
-		ProviderKey:   up.ProviderKey,
-		BaseURL:       up.BaseURL,
-		APIKey:        up.APIKey,
-		UpstreamModel: up.UpstreamModel,
-	}, dict, isStream)
+	httpReq, err := compProv.BuildCompletionsRequest(up.ProviderContext(), dict, isStream)
 	if err != nil {
 		return nil, err
 	}

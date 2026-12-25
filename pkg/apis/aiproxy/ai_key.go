@@ -15,79 +15,75 @@
 package aiproxy
 
 import (
-	"encoding/json"
+	"time"
 
 	"yunion.io/x/onecloud/pkg/apis"
 )
 
-// SAiKeyRouting constrains which client request models may use an ai_key, and relative priority.
-// Matching uses the JSON body "model" string (same as ai_routing.model_pattern: exact match, case-insensitive,
-// or prefix* glob when the pattern ends with "*").
-//
-// AllowedModelKeys: when non-empty, the requested model must match at least one entry.
-// When empty, any model is allowed unless blocked by BlockedModelKeys.
-//
-// BlockedModelKeys: requested model must not match any entry (evaluated after allow-list pass).
-//
-// Weight in routing is legacy; prefer the ai_key.weight column. When ai_key.weight is unset (0), routing.weight is used.
-type SAiKeyRouting struct {
-	AllowedModelKeys []string `json:"allowed_model_keys,omitempty"`
-	BlockedModelKeys []string `json:"blocked_model_keys,omitempty"`
-	Weight           int      `json:"weight,omitempty"`
-}
-
-// String implements gotypes.ISerializable for sqlchemy JSON/compound columns.
-func (r *SAiKeyRouting) String() string {
-	if r == nil {
-		return "{}"
-	}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
-}
-
-// IsZero implements gotypes.ISerializable.
-func (r *SAiKeyRouting) IsZero() bool {
-	if r == nil {
-		return true
-	}
-	return len(r.AllowedModelKeys) == 0 && len(r.BlockedModelKeys) == 0 && r.Weight == 0
-}
+const (
+	AiKeySourceManual         = "manual"
+	AiKeySourceProviderCreate = "provider_create"
+)
 
 type AiKeyListInput struct {
 	apis.VirtualResourceListInput
 	apis.EnabledResourceBaseListInput
 
 	AiProviderId string `json:"ai_provider_id"`
+	Priority     int    `json:"priority"`
+	Weight       int    `json:"weight"`
 }
 
 type AiKeyCreateInput struct {
 	apis.VirtualResourceCreateInput
 	apis.EnabledBaseResourceCreateInput
 
-	AiProviderId string         `json:"ai_provider_id"`
-	Secret       string         `json:"secret"`
-	Weight       int            `json:"weight"`
-	Routing      *SAiKeyRouting `json:"routing"`
+	AiProviderId     string   `json:"ai_provider_id"`
+	Secret           string   `json:"secret"`
+	Weight           int      `json:"weight"`
+	Priority         int      `json:"priority,omitzero"`
+	AllowedModelKeys []string `json:"allowed_model_keys,omitempty"`
+	BlockedModelKeys []string `json:"blocked_model_keys,omitempty"`
+	// Source records how the credential was created (manual/provider_create).
+	Source string `json:"source,omitempty"`
 }
 
 type AiKeyUpdateInput struct {
 	apis.VirtualResourceBaseUpdateInput
 
-	AiProviderId string         `json:"ai_provider_id"`
-	Secret       string         `json:"secret"`
-	Weight       int            `json:"weight,omitzero"`
-	Routing      *SAiKeyRouting `json:"routing"`
-	Enabled      *bool          `json:"enabled"`
+	AiProviderId     string   `json:"ai_provider_id"`
+	Secret           string   `json:"secret"`
+	Weight           *int     `json:"weight,omitempty"`
+	Priority         *int     `json:"priority,omitempty"`
+	AllowedModelKeys []string `json:"allowed_model_keys,omitempty"`
+	BlockedModelKeys []string `json:"blocked_model_keys,omitempty"`
+	Enabled          *bool    `json:"enabled"`
 }
 
 type AiKeyDetails struct {
 	apis.VirtualResourceDetails
 
-	AiProviderId   string         `json:"ai_provider_id"`
-	AiProviderName string         `json:"ai_provider_name"`
-	Weight         int            `json:"weight"`
-	Routing        *SAiKeyRouting `json:"routing"`
+	AiProviderId     string   `json:"ai_provider_id"`
+	AiProviderName   string   `json:"ai_provider_name"`
+	Weight           int      `json:"weight"`
+	Priority         int      `json:"priority"`
+	Source           string   `json:"source"`
+	AllowedModelKeys []string `json:"allowed_model_keys"`
+	BlockedModelKeys []string `json:"blocked_model_keys"`
+
+	HealthStatus      string    `json:"health_status"`
+	HealthReasonClass string    `json:"health_reason_class,omitempty"`
+	CooldownUntil     time.Time `json:"cooldown_until,omitempty"`
+	LastStatusCode    int       `json:"last_status_code,omitempty"`
+	LastError         string    `json:"last_error,omitempty"`
+	LastSuccessAt     time.Time `json:"last_success_at,omitempty"`
+	LastFailureAt     time.Time `json:"last_failure_at,omitempty"`
+	ConsecutiveFailed int       `json:"consecutive_failures"`
+}
+
+type AiKeyRecoverInput struct{}
+
+type AiKeyRecoverOutput struct {
+	Id           string `json:"id"`
+	HealthStatus string `json:"health_status"`
 }

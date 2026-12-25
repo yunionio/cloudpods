@@ -22,7 +22,7 @@ import (
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/pkg/errors"
 
-	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 	"yunion.io/x/onecloud/pkg/mcclient"
 	apmodules "yunion.io/x/onecloud/pkg/mcclient/modules/aiproxy"
 )
@@ -32,39 +32,14 @@ func CatalogModelID(providerKey, modelKey string) string {
 }
 
 func DefaultModelForProvider(providerKey string) string {
-	switch providerKey {
-	case api.ProviderKeyAliyun:
-		return "qwen-turbo"
-	case api.ProviderKeyXiaomi:
-		return "mimo-v2-flash"
-	case api.ProviderKeyMoonshot:
-		return "kimi-k2.6"
-	case api.ProviderKeyDeepseek:
-		return "deepseek-v4-flash"
-	case api.ProviderKeyZhipu:
-		return "glm-5.2"
-	case api.ProviderKeyOpenAI:
-		return "gpt-4o-mini"
-	case api.ProviderKeyAnthropic:
-		return "claude-sonnet-4-5"
-	default:
-		return ""
-	}
+	return spec.Get(providerKey).DefaultModelKey()
 }
 
 func DefaultPromptForProvider(providerKey string) string {
-	switch providerKey {
-	case api.ProviderKeyAliyun:
-		return "用一句话介绍通义千问"
-	case api.ProviderKeyXiaomi:
-		return "用一句话介绍小米 MiMo"
-	case api.ProviderKeyMoonshot:
-		return "用一句话介绍 Kimi"
-	case api.ProviderKeyZhipu:
-		return "用一句话介绍 Z.AI GLM"
-	default:
-		return "用一句话介绍这个模型"
+	if prompt := spec.Get(providerKey).DefaultPrompt(); prompt != "" {
+		return prompt
 	}
+	return "用一句话介绍这个模型"
 }
 
 func ListCatalogProviderKeys(session *mcclient.ClientSession) ([]string, error) {

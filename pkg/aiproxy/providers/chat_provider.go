@@ -15,16 +15,55 @@
 package providers
 
 import (
+	"yunion.io/x/jsonutils"
+
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/anthropic"
-	apapi "yunion.io/x/onecloud/pkg/apis/aiproxy"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/gemini"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 )
+
+type sessionHeaderProvider struct {
+	Provider
+	providerKey string
+}
+
+func (p sessionHeaderProvider) BuildUpstreamRequest(ctx *ChatContext, body *jsonutils.JSONDict, stream bool) (*HTTPRequest, error) {
+	req, err := p.Provider.BuildUpstreamRequest(ctx, body, stream)
+	if err == nil {
+		ApplyHTTPRequestHeaders(p.providerKey, ctx, req)
+	}
+	return req, err
+}
+
+func (p sessionHeaderProvider) OpenAIStreamPassthroughForContext(ctx *ChatContext) bool {
+	if c, ok := p.Provider.(ContextualStreamPassthrough); ok {
+		return c.OpenAIStreamPassthroughForContext(ctx)
+	}
+	return p.Provider.OpenAIStreamPassthrough()
+}
 
 // ChatProviderForUpstream returns the provider adapter for chat/completions upstream calls.
 func ChatProviderForUpstream(providerKey, apiMode string) Provider {
-	if apiMode == apapi.ProviderAPIModeAnthropic && apapi.SupportsDualAPIMode(providerKey) {
-		return anthropic.OpenAINativeBridge()
+	providerSpec := spec.Get(providerKey)
+	var prov Provider
+	switch providerSpec.ChatAdapterMode(apiMode) {
+	case spec.ChatAdapterGemini:
+		prov = gemini.New()
+	case spec.ChatAdapterAnthropicBridge:
+		prov = anthropic.OpenAINativeBridge()
+	default:
+		prov = Get(providerKey)
 	}
-	return Get(providerKey)
+	if providerSpec.NeedsSessionID() {
+		return sessionHeaderProvider{Provider: prov, providerKey: providerKey}
+	}
+	return prov
+}
+
+// ChatForwardAdapter identifies the translation adapter used for an OpenAI chat request.
+// It returns an empty string when the provider forwards the request directly.
+func ChatForwardAdapter(providerKey, apiMode string) string {
+	return spec.Get(providerKey).ChatForwardAdapter(apiMode)
 }
 
 // ChatContextFromUpstream builds a provider ChatContext from resolved upstream fields.

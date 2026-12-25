@@ -52,6 +52,7 @@ func (a translationAdapter) BuildUpstreamRequest(ctx *providerapi.ChatContext, b
 		BaseURL:       ctx.BaseURL,
 		APIKey:        ctx.APIKey,
 		UpstreamModel: ctx.UpstreamModel,
+		SessionID:     ctx.SessionID,
 	}, openaiBody, stream)
 }
 

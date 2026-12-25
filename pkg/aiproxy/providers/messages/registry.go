@@ -16,10 +16,9 @@ package messages
 
 import (
 	"fmt"
-	"strings"
 
 	"yunion.io/x/onecloud/pkg/aiproxy/providerapi"
-	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 )
 
 var (
@@ -28,19 +27,22 @@ var (
 
 // GetAdapter returns the MessagesAdapter for a resolved catalog provider_key and api_mode.
 func GetAdapter(providerKey, apiMode string) (providerapi.MessagesAdapter, error) {
-	key := strings.ToLower(strings.TrimSpace(providerKey))
-	mode := strings.ToLower(strings.TrimSpace(apiMode))
-	if mode == "" {
-		mode = api.ProviderAPIModeOpenAI
-	}
-	if key == api.ProviderKeyAnthropic {
+	providerSpec := spec.Get(providerKey)
+	switch providerSpec.MessagesAdapterMode(apiMode) {
+	case spec.MessagesAdapterPassthrough:
 		return passthrough, nil
-	}
-	if api.IsNativeMessagesAdapterProvider(key) {
+	case spec.MessagesAdapterTranslate:
+		return translationAdapter{providerKey: providerKey}, nil
+	default:
 		return nil, fmt.Errorf("provider %q does not support anthropic messages API", providerKey)
 	}
-	if mode == api.ProviderAPIModeAnthropic && api.SupportsDualAPIMode(key) {
-		return passthrough, nil
+}
+
+// ForwardAdapterName identifies the translation adapter for an Anthropic messages request.
+// It returns an empty string for passthrough adapters.
+func ForwardAdapterName(adapter providerapi.MessagesAdapter) string {
+	if adapter == nil || adapter.AnthropicStreamPassthrough() {
+		return ""
 	}
-	return translationAdapter{providerKey: providerKey}, nil
+	return "messages_to_openai_chat"
 }

@@ -27,5 +27,9 @@ func init() {
 	cmd.Show(new(apoptions.AiVirtualKeyShowOptions))
 	cmd.Update(new(apoptions.AiVirtualKeyUpdateOptions))
 	cmd.Delete(new(apoptions.AiVirtualKeyDeleteOptions))
+	cmd.Perform("rotate", new(apoptions.AiVirtualKeyRotateOptions))
+	cmd.Perform("revoke", new(apoptions.AiVirtualKeyRevokeOptions))
+	cmd.Perform("reveal", new(apoptions.AiVirtualKeyRevealOptions))
+	cmd.Perform("set-routes", new(apoptions.AiVirtualKeySetRoutesOptions))
 	registerEnableDisable(cmd)
 }

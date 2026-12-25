@@ -27,10 +27,13 @@ func init() {
 	gotypes.RegisterSerializable(reflect.TypeOf((*SAiModelConfig)(nil)), func() gotypes.ISerializable {
 		return &SAiModelConfig{}
 	})
-	gotypes.RegisterSerializable(reflect.TypeOf((*SAiKeyRouting)(nil)), func() gotypes.ISerializable {
-		return &SAiKeyRouting{}
-	})
 	gotypes.RegisterSerializable(reflect.TypeOf((*SAiVirtualKeyLimits)(nil)), func() gotypes.ISerializable {
 		return &SAiVirtualKeyLimits{}
+	})
+	gotypes.RegisterSerializable(reflect.TypeOf((*SAiModelPricing)(nil)), func() gotypes.ISerializable {
+		return &SAiModelPricing{}
+	})
+	gotypes.RegisterSerializable(reflect.TypeOf((*AiRouteStrategy)(nil)), func() gotypes.ISerializable {
+		return &AiRouteStrategy{}
 	})
 }
