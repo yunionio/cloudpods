@@ -157,10 +157,24 @@ func doRestoreDisk(ctx context.Context, dc IDiskCreator, input *SDiskCreateByDis
 	}
 }
 
-func doRestoreQCOW2Disk(ctx context.Context, diskInfo api.DiskAllocateInput, destImgPath string, format string, backupPath string) error {
+func checkRestoredBackupImage(backupPath string) (*qemuimg.SQemuImage, error) {
 	img, err := qemuimg.NewQemuImage(backupPath)
 	if err != nil {
-		return errors.Wrap(err, "NewQemuImage")
+		return nil, errors.Wrap(err, "NewQemuImage")
+	}
+	if img.Format != qemuimgfmt.QCOW2 {
+		return nil, errors.Wrapf(qemuimg.ErrUnsupportedFormat, "disk backup format %s", img.Format)
+	}
+	if err := img.CheckNoBackingFile(); err != nil {
+		return nil, err
+	}
+	return img, nil
+}
+
+func doRestoreQCOW2Disk(ctx context.Context, diskInfo api.DiskAllocateInput, destImgPath string, format string, backupPath string) error {
+	img, err := checkRestoredBackupImage(backupPath)
+	if err != nil {
+		return errors.Wrap(err, "check backup image")
 	}
 	if diskInfo.Encryption {
 		img.SetPassword(diskInfo.EncryptInfo.Key)
@@ -442,6 +456,12 @@ func DoInstanceUnpackBackup(ctx context.Context, backupInfo SStorageUnpackInstan
 			backupId := db.DefaultUUIDGenerator()
 			backupIds[i] = backupId
 			packageDiskPath := path.Join(packagePath, fmt.Sprintf("%s_%d", PackageDiskFilename, i))
+			diskMeta := metadata.DiskMetadatas[i]
+			if diskMeta.DiskConfig == nil || diskMeta.DiskConfig.BackupAsTar == nil {
+				if err := qemuimg.CheckDiskBackupImage(packageDiskPath); err != nil {
+					return nil, nil, errors.Wrapf(err, "check unpacked disk backup %s", packageDiskPath)
+				}
+			}
 			err := backupstorage.SaveBackupFromFile(ctx, packageDiskPath, backupId, "", backupStorage)
 			if err != nil {
 				return nil, nil, errors.Wrapf(err, "SaveBackupFrom %s %s", packageDiskPath, backupId)
