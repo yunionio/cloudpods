@@ -16,6 +16,7 @@ package deepseek
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"yunion.io/x/jsonutils"
@@ -92,6 +93,69 @@ func TestPatchBackfillReasoningContent(t *testing.T) {
 	}
 	if wire.Messages[1]["reasoning_content"] != "think" {
 		t.Fatalf("existing reasoning_content mutated: %#v", wire.Messages[1])
+	}
+}
+
+func TestChatVisionContentPreserved(t *testing.T) {
+	body := jsonutils.NewDict()
+	body.Set("model", jsonutils.NewString("deepseek-flash"))
+	content := jsonutils.NewArray(
+		jsonutils.Marshal(map[string]interface{}{
+			"type": "text",
+			"text": "describe this image",
+		}),
+		jsonutils.Marshal(map[string]interface{}{
+			"type": "image_url",
+			"image_url": map[string]interface{}{
+				"url":    "https://example.com/a.png",
+				"detail": "low",
+			},
+		}),
+		jsonutils.Marshal(map[string]interface{}{
+			"type": "image_url",
+			"image_url": map[string]interface{}{
+				"url": "data:image/png;base64,abc123",
+			},
+		}),
+		jsonutils.Marshal(map[string]interface{}{
+			"type":    "file",
+			"file_id": "file-api-123",
+		}),
+		jsonutils.Marshal(map[string]interface{}{
+			"type":      "file",
+			"file_data": "data:image/jpeg;base64,xyz",
+			"filename":  "x.jpg",
+		}),
+	)
+	user := jsonutils.NewDict()
+	user.Set("role", jsonutils.NewString("user"))
+	user.Set("content", content)
+	body.Set("messages", jsonutils.NewArray(user))
+
+	req, err := New().BuildUpstreamRequest(&providerapi.ChatContext{
+		ProviderKey:   "deepseek",
+		BaseURL:       "https://api.deepseek.com",
+		APIKey:        "sk-test",
+		UpstreamModel: "deepseek-flash",
+	}, body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL != "https://api.deepseek.com/v1/chat/completions" {
+		t.Fatalf("url = %q", req.URL)
+	}
+	got := string(req.Body)
+	for _, want := range []string{
+		`"image_url"`,
+		`"https://example.com/a.png"`,
+		`"data:image/png;base64,abc123"`,
+		`"file_id":"file-api-123"`,
+		`"file_data":"data:image/jpeg;base64,xyz"`,
+		`"filename":"x.jpg"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("vision content %s not preserved: %s", want, got)
+		}
 	}
 }
 

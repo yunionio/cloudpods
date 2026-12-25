@@ -21,7 +21,6 @@ import (
 	"yunion.io/x/pkg/errors"
 
 	"yunion.io/x/onecloud/pkg/mcclient"
-	apmodules "yunion.io/x/onecloud/pkg/mcclient/modules/aiproxy"
 	modules "yunion.io/x/onecloud/pkg/mcclient/modules/identity"
 )
 
@@ -37,50 +36,11 @@ func PickProxyNodeBaseURL(accessAddress, address string) string {
 	return normalizeAiproxyBaseURL(address)
 }
 
-// ResolveRoutingProxyNodeURL returns the ai_proxy_node access URL bound to an ai_routing.
-func ResolveRoutingProxyNodeURL(session *mcclient.ClientSession, routingNameOrID string) (string, error) {
-	routingNameOrID = strings.TrimSpace(routingNameOrID)
-	if routingNameOrID == "" {
-		return "", nil
-	}
-	obj, err := apmodules.AiRoutings.Get(session, routingNameOrID, nil)
-	if err != nil {
-		return "", errors.Wrapf(err, "ai-routing-show %s", routingNameOrID)
-	}
-	nodeID, _ := obj.GetString("ai_proxy_node_id")
-	nodeID = strings.TrimSpace(nodeID)
-	if nodeID == "" {
-		return "", nil
-	}
-	nodeObj, err := apmodules.AiProxyNodes.Get(session, nodeID, nil)
-	if err != nil {
-		return "", errors.Wrapf(err, "ai-proxy-node-show %s", nodeID)
-	}
-	access, _ := nodeObj.GetString("access_address")
-	addr, _ := nodeObj.GetString("address")
-	url := PickProxyNodeBaseURL(access, addr)
-	if url == "" {
-		return "", nil
-	}
-	return url, nil
-}
-
 // ResolveAiproxyURLForRouting resolves the client-facing aiproxy base URL.
-// When routing is set, prefers the bound ai_proxy_node access_address over Keystone public endpoint.
+// Routing is no longer bound to a specific ai_proxy_node; use override/env/Keystone service endpoint.
 func ResolveAiproxyURLForRouting(session *mcclient.ClientSession, override, routing string) (string, error) {
-	if override = normalizeAiproxyBaseURL(override); override != "" {
-		return override, nil
-	}
-	if routing = strings.TrimSpace(routing); routing != "" {
-		url, err := ResolveRoutingProxyNodeURL(session, routing)
-		if err != nil {
-			return "", err
-		}
-		if url != "" {
-			return url, nil
-		}
-	}
-	return ResolveAiproxyURL(session, "")
+	_ = routing
+	return ResolveAiproxyURL(session, override)
 }
 
 func ResolveAiproxyURL(session *mcclient.ClientSession, override string) (string, error) {

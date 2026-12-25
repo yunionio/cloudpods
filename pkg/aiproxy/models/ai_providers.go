@@ -16,7 +16,6 @@ package models
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"yunion.io/x/jsonutils"
@@ -24,6 +23,7 @@ import (
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/sqlchemy"
 
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 	"yunion.io/x/onecloud/pkg/apis"
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db"
@@ -64,6 +64,19 @@ func init() {
 		),
 	}
 	AiProviderManager.SetVirtualObject(AiProviderManager)
+}
+
+func (p *SAiProvider) EffectiveConfig() *api.SAiProviderConfig {
+	if p == nil {
+		return nil
+	}
+	if p.Config != nil {
+		return p.Config
+	}
+	if spec.Get(p.ProviderKey).DefaultBaseURL() != "" {
+		return &api.SAiProviderConfig{}
+	}
+	return nil
 }
 
 func (manager *SAiProviderManager) InitializeData() error {
@@ -127,7 +140,7 @@ func (p *SAiProvider) PerformDisable(ctx context.Context, userCred mcclient.Toke
 	return nil, nil
 }
 
-// PerformSetModels imports selected catalog models. Existing model_key rows are skipped.
+// PerformSetModels imports selected models. Existing model_key rows are skipped.
 func (p *SAiProvider) PerformSetModels(
 	ctx context.Context,
 	userCred mcclient.TokenCredential,
@@ -139,12 +152,19 @@ func (p *SAiProvider) PerformSetModels(
 		return nil, err
 	}
 	if len(specs) == 0 {
-		return nil, errors.Wrap(httperrors.ErrInputParameter, "models or model_keys is required")
+		return nil, errors.Wrap(httperrors.ErrInputParameter, "models is required")
 	}
-	if err := createSelectedProviderModelSpecs(ctx, userCred, p.GetOwnerId(), p, specs); err != nil {
+	added, skipped, err := applyProviderModelSpecs(ctx, userCred, p.GetOwnerId(), p, specs)
+	if err != nil {
 		return nil, err
 	}
-	return nil, nil
+	out := api.AiProviderSetModelsOutput{
+		Added:        added,
+		Skipped:      skipped,
+		AddedCount:   len(added),
+		SkippedCount: len(skipped),
+	}
+	return jsonutils.Marshal(out), nil
 }
 
 func (manager *SAiProviderManager) FetchCustomizeColumns(
@@ -157,11 +177,29 @@ func (manager *SAiProviderManager) FetchCustomizeColumns(
 ) []api.AiProviderDetails {
 	rows := make([]api.AiProviderDetails, len(objs))
 	baseRows := manager.SVirtualResourceBaseManager.FetchCustomizeColumns(ctx, userCred, query, objs, fields, isList)
+	providerIds := make([]string, len(objs))
 	for i := range objs {
 		rows[i].VirtualResourceDetails = baseRows[i]
 		prov := objs[i].(*SAiProvider)
+		rows[i].ProviderKey = prov.ProviderKey
+		rows[i].Config = prov.Config
 		rows[i].LlmDeploymentId = prov.LlmDeploymentId
 		rows[i].LlmId = prov.LlmId
+		providerIds[i] = prov.Id
+	}
+	summaries, err := buildAiProviderSummaries(providerIds)
+	if err != nil {
+		log.Errorf("buildAiProviderSummaries: %v", err)
+		return rows
+	}
+	for i := range objs {
+		prov := objs[i].(*SAiProvider)
+		summary := summaries[prov.Id]
+		rows[i].ModelCount = summary.ModelCount
+		rows[i].EnabledModelCount = summary.EnabledModelCount
+		rows[i].KeyCount = summary.KeyCount
+		rows[i].UsableKeyCount = summary.UsableKeyCount
+		rows[i].Incomplete = summary.UsableKeyCount == 0 || summary.EnabledModelCount == 0
 	}
 	return rows
 }
@@ -190,17 +228,6 @@ func (manager *SAiProviderManager) ValidateCreateData(
 		return input, err
 	}
 
-	input.Secret = strings.TrimSpace(input.Secret)
-
-	if api.IsCustomProviderKey(input.ProviderKey) {
-		if input.Secret == "" {
-			return input, errors.Wrap(httperrors.ErrInputParameter, "secret is required for provider_key custom")
-		}
-		if input.Config == nil || strings.TrimSpace(input.Config.ResolvedBaseURL()) == "" {
-			return input, errors.Wrap(httperrors.ErrInputParameter, "config.base_url is required for provider_key custom")
-		}
-	}
-
 	if input.Enabled == nil && input.Disabled == nil {
 		input.SetEnabled()
 	}
@@ -215,25 +242,11 @@ func (manager *SAiProviderManager) ValidateCreateData(
 		return input, err
 	}
 
-	if strings.TrimSpace(input.Secret) != "" {
-		specs, err := normalizeProviderModelSpecs(api.AiProviderSetModelsInput{
-			ModelKeys: input.ModelKeys,
-			Models:    input.Models,
-		})
-		if err != nil {
-			return input, err
-		}
-		if len(specs) == 0 {
-			return input, errors.Wrap(httperrors.ErrInputParameter, "models or model_keys is required when secret is provided")
-		}
-		input.Models = specs
-		input.ModelKeys = nil
-		if err := probeProviderConnectivity(ctx, input.ProviderKey, input.Secret, input.Config); err != nil {
-			return input, err
-		}
+	normalized, nerr := normalizeProviderCreateBundleInput(&input)
+	if nerr != nil {
+		return input, nerr
 	}
-
-	return input, nil
+	return *normalized, nil
 }
 
 func (p *SAiProvider) CustomizeCreate(
@@ -257,62 +270,19 @@ func (p *SAiProvider) PostCreate(
 	data jsonutils.JSONObject,
 ) {
 	p.SVirtualResourceBase.PostCreate(ctx, userCred, ownerId, query, data)
-
-	input := api.AiProviderCreateInput{}
-	if err := data.Unmarshal(&input); err != nil {
-		log.Errorf("ai_provider PostCreate unmarshal: %v", err)
+	input, err := parseProviderCreateBundleInput(data)
+	if err != nil {
+		log.Errorf("ai_provider %s PostCreate parse bundle: %v", p.Id, err)
+		cleanupFailedProviderCreate(ctx, userCred, p)
 		return
 	}
-	if specs, err := normalizeProviderModelSpecs(api.AiProviderSetModelsInput{
-		ModelKeys: input.ModelKeys,
-		Models:    input.Models,
-	}); err != nil {
-		log.Errorf("ai_provider %s normalize models: %v", p.Id, err)
-	} else if len(specs) > 0 {
-		if err := createSelectedProviderModelSpecs(ctx, userCred, ownerId, p, specs); err != nil {
-			log.Errorf("ai_provider %s create selected models: %v", p.Id, err)
-		}
-	} else if err := createCatalogModelsForUserProvider(ctx, userCred, ownerId, p); err != nil {
-		log.Errorf("ai_provider %s create catalog models: %v", p.Id, err)
-	}
-
-	secret := strings.TrimSpace(input.Secret)
-	if secret == "" {
-		secret, _ = data.GetString("secret")
-		secret = strings.TrimSpace(secret)
-	}
-	if secret == "" {
+	if input.Key == nil && len(input.Models) == 0 {
 		return
 	}
-	if err := createInitialAiKey(ctx, userCred, ownerId, p, secret); err != nil {
-		log.Errorf("ai_provider %s create initial ai_key: %v", p.Id, err)
+	if err := createProviderBundleResources(ctx, userCred, ownerId, p, input); err != nil {
+		log.Errorf("ai_provider %s PostCreate create bundle: %v", p.Id, err)
+		cleanupFailedProviderCreate(ctx, userCred, p)
 	}
-}
-
-func createInitialAiKey(
-	ctx context.Context,
-	userCred mcclient.TokenCredential,
-	ownerId mcclient.IIdentityProvider,
-	prov *SAiProvider,
-	secret string,
-) error {
-	if prov == nil || strings.TrimSpace(prov.Id) == "" {
-		return errors.Error("ai_provider is nil or has no id")
-	}
-	secret = strings.TrimSpace(secret)
-	if secret == "" {
-		return nil
-	}
-	dataDict := jsonutils.NewDict()
-	dataDict.Set("ai_provider_id", jsonutils.NewString(prov.Id))
-	dataDict.Set("secret", jsonutils.NewString(secret))
-	dataDict.Set("weight", jsonutils.NewInt(1))
-	dataDict.Set("enabled", jsonutils.JSONTrue)
-	dataDict.Set("generate_name", jsonutils.NewString(fmt.Sprintf("%s-key", prov.Name)))
-	if _, err := db.DoCreate(AiKeyManager, ctx, userCred, nil, dataDict, ownerId); err != nil {
-		return errors.Wrap(err, "create ai_key for provider")
-	}
-	return nil
 }
 
 func (p *SAiProvider) ValidateUpdateData(
@@ -360,37 +330,7 @@ func (p *SAiProvider) ValidateUpdateData(
 }
 
 func aiProviderReferrerManagers() []db.IModelManager {
-	return []db.IModelManager{AiRoutingModelManager}
-}
-
-func deleteAiKeysByProviderId(ctx context.Context, providerId string) error {
-	providerId = strings.TrimSpace(providerId)
-	if providerId == "" {
-		return httperrors.NewInputParameterError("ai_provider_id is required")
-	}
-	_, err := sqlchemy.GetDB().Exec(
-		fmt.Sprintf("delete from %s where ai_provider_id = ?", AiKeyManager.TableSpec().Name()),
-		providerId,
-	)
-	if err != nil {
-		return errors.Wrap(err, "delete ai_keys")
-	}
-	return nil
-}
-
-func deleteAiModelsByProviderId(ctx context.Context, providerId string) error {
-	providerId = strings.TrimSpace(providerId)
-	if providerId == "" {
-		return httperrors.NewInputParameterError("ai_provider_id is required")
-	}
-	_, err := sqlchemy.GetDB().Exec(
-		fmt.Sprintf("delete from %s where ai_provider_id = ?", AiModelManager.TableSpec().Name()),
-		providerId,
-	)
-	if err != nil {
-		return errors.Wrap(err, "delete ai_models")
-	}
-	return nil
+	return []db.IModelManager{AiModelManager, AiKeyManager}
 }
 
 func countAiProviderReferences(ctx context.Context, providerId string) (map[db.IModelManager]int, error) {
@@ -434,16 +374,4 @@ func (p *SAiProvider) ValidateDeleteCondition(ctx context.Context, info jsonutil
 		return errors.NewAggregate(errs)
 	}
 	return p.SVirtualResourceBase.ValidateDeleteCondition(ctx, info)
-}
-
-func (p *SAiProvider) CustomizeDelete(
-	ctx context.Context,
-	userCred mcclient.TokenCredential,
-	query jsonutils.JSONObject,
-	data jsonutils.JSONObject,
-) error {
-	if err := deleteAiKeysByProviderId(ctx, p.Id); err != nil {
-		return err
-	}
-	return deleteAiModelsByProviderId(ctx, p.Id)
 }

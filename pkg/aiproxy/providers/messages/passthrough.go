@@ -22,7 +22,9 @@ import (
 	"yunion.io/x/jsonutils"
 
 	"yunion.io/x/onecloud/pkg/aiproxy/providerapi"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers/openai"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 )
 
 const anthropicAPIVersion = "2023-06-01"
@@ -45,16 +47,22 @@ func (passthroughAdapter) BuildUpstreamRequest(ctx *providerapi.ChatContext, bod
 	if base == "" {
 		base = "https://api.anthropic.com"
 	}
-	return &providerapi.HTTPRequest{
-		Method: http.MethodPost,
-		URL:    openai.JoinURL(base, "/v1/messages"),
-		Headers: map[string]string{
-			"x-api-key":         strings.TrimSpace(ctx.APIKey),
-			"anthropic-version": anthropicAPIVersion,
-			"Content-Type":      "application/json",
-		},
-		Body: []byte(dup.String()),
-	}, nil
+	base = spec.Get(ctx.ProviderKey).AnthropicBaseURL(base)
+	headers := map[string]string{
+		"anthropic-version": anthropicAPIVersion,
+		"Content-Type":      "application/json",
+	}
+	for key, value := range spec.Get(ctx.ProviderKey).AnthropicAuthHeaders(ctx.APIKey) {
+		headers[key] = value
+	}
+	req := &providerapi.HTTPRequest{
+		Method:  http.MethodPost,
+		URL:     openai.JoinURL(base, "/v1/messages"),
+		Headers: headers,
+		Body:    []byte(dup.String()),
+	}
+	providers.ApplyHTTPRequestHeaders(ctx.ProviderKey, ctx, req)
+	return req, nil
 }
 
 func (passthroughAdapter) NormalizeResponse(_ providerapi.Provider, body []byte) ([]byte, error) {

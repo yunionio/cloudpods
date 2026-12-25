@@ -17,6 +17,8 @@ package models
 import (
 	"context"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -45,9 +47,23 @@ type SAiVirtualKey struct {
 	// OwnerId is the user that owns this virtual key within the project.
 	OwnerId string `width:"128" charset:"ascii" index:"true" list:"user" nullable:"false" create:"optional" update:"user"`
 	// VirtualKey stores the client token encrypted at rest with the row id.
-	VirtualKey string `width:"512" charset:"ascii" nullable:"false" list:"user" create:"optional" update:"user" get:"user"`
+	// Response serialization always overwrites it with the one-time create plaintext
+	// or an empty string, so the stored ciphertext is never returned.
+	VirtualKey string `width:"512" charset:"ascii" nullable:"false" list:"user" create:"optional" get:"user" log:"skip"`
 	// VirtualKeyHash is SHA256 of the plaintext token for auth lookup.
 	VirtualKeyHash string `width:"64" charset:"ascii" nullable:"true" unique:"true"`
+	// SecretPrefix is the display-only prefix of the plaintext key; plaintext is never returned by list/get.
+	SecretPrefix string `width:"16" charset:"ascii" nullable:"true" list:"user"`
+	// AllowAllRoutes authorizes this key for every enabled route in its project.
+	AllowAllRoutes bool      `default:"false" nullable:"false" list:"user" create:"optional" update:"user"`
+	ExpiresAt      time.Time `nullable:"true" list:"user" create:"optional" update:"user"`
+	RevokedAt      time.Time `nullable:"true" list:"user"`
+	LastUsedAt     time.Time `nullable:"true" list:"user"`
+	// PreviousHash/PreviousExpiresAt implement the rotate grace window.
+	PreviousHash      string    `width:"64" charset:"ascii" nullable:"true" index:"true" log:"skip"`
+	PreviousExpiresAt time.Time `nullable:"true"`
+	// AuthzVersion marks keys created after the route-authorization model; 0 means legacy.
+	AuthzVersion int `default:"0" nullable:"false" log:"skip"`
 	// Limits constrains allowed providers, per-request max_tokens, and request rate.
 	Limits *api.SAiVirtualKeyLimits `length:"medium" charset:"utf8" list:"user" create:"optional" update:"user"`
 }
@@ -55,6 +71,16 @@ type SAiVirtualKey struct {
 type SAiVirtualKeyManager struct {
 	db.SVirtualResourceBaseManager
 	db.SEnabledResourceBaseManager
+
+	// pendingSecrets holds one-time plaintext secrets between create and the create response.
+	pendingSecrets sync.Map
+}
+
+const pendingSecretTTL = 30 * time.Second
+
+type pendingSecret struct {
+	value     string
+	expiresAt time.Time
 }
 
 var AiVirtualKeyManager *SAiVirtualKeyManager
@@ -72,13 +98,39 @@ func init() {
 }
 
 func (manager *SAiVirtualKeyManager) InitializeData() error {
-	return migrateAiVirtualKeys()
+	if err := migrateAiVirtualKeys(); err != nil {
+		return err
+	}
+	return migrateAiVirtualKeyAuthz()
+}
+
+// migrateAiVirtualKeyAuthz keeps keys created before route authorization usable
+// by marking them allow_all_routes=true once. New keys are created with AuthzVersion=1.
+func migrateAiVirtualKeyAuthz() error {
+	rows := make([]SAiVirtualKey, 0)
+	if err := AiVirtualKeyManager.Query().Equals("authz_version", 0).All(&rows); err != nil {
+		return errors.Wrap(err, "list legacy ai_virtual_keys for authz migration")
+	}
+	for i := range rows {
+		m := &rows[i]
+		m.SetModelManager(AiVirtualKeyManager, m)
+		_, err := db.Update(m, func() error {
+			m.AllowAllRoutes = true
+			m.AuthzVersion = 1
+			return nil
+		})
+		if err != nil {
+			return errors.Wrapf(err, "migrate ai_virtual_key %s authz", m.Id)
+		}
+	}
+	return nil
 }
 
 func (m *SAiVirtualKey) BeforeInsert() {
 	if len(m.Id) == 0 {
 		m.Id = db.DefaultUUIDGenerator()
 	}
+	m.AuthzVersion = 1
 	if err := m.sealVirtualKey(); err != nil {
 		log.Errorf("ai_virtual_key sealVirtualKey: %v", err)
 	}
@@ -91,11 +143,22 @@ func (m *SAiVirtualKey) BeforeUpdate() {
 	plain := strings.TrimSpace(decryptAtRest(m.Id, m.VirtualKey))
 	if plain != "" {
 		m.VirtualKeyHash = virtualKeyDigest(plain)
+		if m.SecretPrefix == "" {
+			m.SecretPrefix = virtualKeyPrefixOf(plain)
+		}
 	}
 }
 
 func (m *SAiVirtualKey) GetVirtualKey() string {
 	return decryptAtRest(m.Id, m.VirtualKey)
+}
+
+func virtualKeyPrefixOf(plain string) string {
+	plain = strings.TrimSpace(plain)
+	if len(plain) <= 8 {
+		return plain
+	}
+	return plain[:8]
 }
 
 // sealVirtualKey encrypts VirtualKey as plaintext and sets VirtualKeyHash.
@@ -109,6 +172,9 @@ func (m *SAiVirtualKey) sealVirtualKey() error {
 		return nil
 	}
 	m.VirtualKeyHash = virtualKeyDigest(plain)
+	if m.SecretPrefix == "" {
+		m.SecretPrefix = virtualKeyPrefixOf(plain)
+	}
 	enc, err := encryptAtRest(m.Id, plain)
 	if err != nil {
 		return err
@@ -123,6 +189,7 @@ func migrateAiVirtualKeys() error {
 	q = q.Filter(sqlchemy.OR(
 		sqlchemy.NOT(sqlchemy.Startswith(q.Field("virtual_key"), atRestPrefix)),
 		sqlchemy.IsNullOrEmpty(q.Field("virtual_key_hash")),
+		sqlchemy.IsNullOrEmpty(q.Field("secret_prefix")),
 	))
 	if err := q.All(&keys); err != nil {
 		return errors.Wrap(err, "list ai_virtual_keys for migrate")
@@ -135,6 +202,9 @@ func migrateAiVirtualKeys() error {
 				plain := strings.TrimSpace(decryptAtRest(m.Id, m.VirtualKey))
 				if plain != "" {
 					m.VirtualKeyHash = virtualKeyDigest(plain)
+					if m.SecretPrefix == "" {
+						m.SecretPrefix = virtualKeyPrefixOf(plain)
+					}
 				}
 				return nil
 			}
@@ -145,6 +215,42 @@ func migrateAiVirtualKeys() error {
 		}
 	}
 	return nil
+}
+
+// OnCreateComplete keeps the plaintext only for the immediate create response.
+// Subsequent list/get reads return SecretPrefix instead of the plaintext.
+func (manager *SAiVirtualKeyManager) OnCreateComplete(
+	ctx context.Context,
+	items []db.IModel,
+	userCred mcclient.TokenCredential,
+	ownerId mcclient.IIdentityProvider,
+	query jsonutils.JSONObject,
+	data []jsonutils.JSONObject,
+) {
+	now := time.Now()
+	manager.cleanupPendingSecrets(now)
+	for _, item := range items {
+		vk, ok := item.(*SAiVirtualKey)
+		if !ok {
+			continue
+		}
+		if plain := strings.TrimSpace(vk.GetVirtualKey()); plain != "" {
+			manager.pendingSecrets.Store(vk.Id, pendingSecret{
+				value:     plain,
+				expiresAt: now.Add(pendingSecretTTL),
+			})
+		}
+	}
+}
+
+func (manager *SAiVirtualKeyManager) cleanupPendingSecrets(now time.Time) {
+	manager.pendingSecrets.Range(func(key, value interface{}) bool {
+		entry, ok := value.(pendingSecret)
+		if !ok || now.After(entry.expiresAt) {
+			manager.pendingSecrets.CompareAndDelete(key, value)
+		}
+		return true
+	})
 }
 
 func (m *SAiVirtualKey) GetOwnerId() mcclient.IIdentityProvider {
@@ -253,11 +359,27 @@ func (manager *SAiVirtualKeyManager) FetchCustomizeColumns(
 	for i := range objs {
 		rows[i].VirtualResourceDetails = virtRows[i]
 		vk := objs[i].(*SAiVirtualKey)
-		plain := vk.GetVirtualKey()
-		vk.VirtualKey = plain
-		rows[i].VirtualKey = plain
+		rows[i].SecretPrefix = vk.SecretPrefix
+		rows[i].AllowAllRoutes = vk.AllowAllRoutes
+		rows[i].ExpiresAt = vk.ExpiresAt
+		rows[i].RevokedAt = vk.RevokedAt
+		rows[i].LastUsedAt = vk.LastUsedAt
+		rows[i].VirtualKey = manager.virtualKeyForResponse(vk, isList)
 		if strings.TrimSpace(vk.OwnerId) != "" {
 			userIds[i] = vk.OwnerId
+		}
+		if healthDBReady() {
+			if routeIDs, rerr := ApiKeyAuthorizedRouteIds(ctx, vk.Id); rerr == nil {
+				rows[i].AuthorizedRouteIds = routeIDs
+			}
+			if used, amount, resetAt, qerr := VirtualKeyQuotaUsage(vk, time.Now().UTC()); qerr == nil && amount > 0 {
+				rows[i].QuotaUsed = used
+				rows[i].QuotaAmount = amount
+				if amount > used {
+					rows[i].QuotaRemaining = amount - used
+				}
+				rows[i].QuotaResetAt = resetAt
+			}
 		}
 	}
 	userMaps, err := db.FetchIdNameMap2(db.UserCacheManager, userIds)
@@ -269,6 +391,31 @@ func (manager *SAiVirtualKeyManager) FetchCustomizeColumns(
 		rows[i].OwnerName, _ = userMaps[userIds[i]]
 	}
 	return rows
+}
+
+// virtualKeyForResponse returns the plaintext once for create, empty otherwise,
+// and clears the in-memory model field so the framework's model merge cannot leak ciphertext.
+func (manager *SAiVirtualKeyManager) virtualKeyForResponse(vk *SAiVirtualKey, isList bool) string {
+	secret := manager.createResponseSecret(vk.Id, isList)
+	vk.VirtualKey = secret
+	return secret
+}
+
+// createResponseSecret returns the plaintext only once, for the create response.
+// Entries expire so an unexpected serialization path cannot retain secrets in memory.
+func (manager *SAiVirtualKeyManager) createResponseSecret(id string, isList bool) string {
+	if isList || id == "" {
+		return ""
+	}
+	v, ok := manager.pendingSecrets.LoadAndDelete(id)
+	if !ok {
+		return ""
+	}
+	entry, ok := v.(pendingSecret)
+	if !ok || time.Now().After(entry.expiresAt) {
+		return ""
+	}
+	return entry.value
 }
 
 func (m *SAiVirtualKey) PerformEnable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformEnableInput) (jsonutils.JSONObject, error) {
@@ -352,29 +499,9 @@ func (m *SAiVirtualKey) ValidateUpdateData(
 	if err := validateAiVirtualKeyLimits(ctx, userCred, input.Limits); err != nil {
 		return input, err
 	}
-	// Client virtual_key is always plaintext; encrypt before persist (do not reseal in BeforeUpdate).
+	// Secret material is immutable after creation; rotation is a separate action.
 	if vk := strings.TrimSpace(input.VirtualKey); vk != "" {
-		if !strings.HasPrefix(vk, virtualKeyPrefix) {
-			return input, errors.Wrapf(httperrors.ErrInputParameter, "virtual_key must start with %q", virtualKeyPrefix)
-		}
-		if len(vk) > 128 {
-			return input, errors.Wrap(httperrors.ErrInputParameter, "virtual_key too long")
-		}
-		if digest := virtualKeyDigest(vk); digest != strings.TrimSpace(m.VirtualKeyHash) {
-			exists, err := aiVirtualKeyExists(vk)
-			if err != nil {
-				return input, err
-			}
-			if exists {
-				return input, errors.Wrap(httperrors.ErrConflict, "virtual_key already exists")
-			}
-		}
-		enc, err := encryptAtRest(m.Id, vk)
-		if err != nil {
-			return input, err
-		}
-		input.VirtualKey = enc
-		m.VirtualKeyHash = virtualKeyDigest(vk)
+		return input, errors.Wrap(httperrors.ErrInputParameter, "virtual_key cannot be updated; create a new key or rotate")
 	}
 	return input, nil
 }
@@ -389,6 +516,14 @@ func validateAiVirtualKeyLimits(ctx context.Context, userCred mcclient.TokenCred
 	if lim.RequestsPerMinute < 0 {
 		return errors.Wrap(httperrors.ErrInputParameter, "limits.requests_per_minute must be >= 0")
 	}
+	if lim.TokensPerMinute < 0 {
+		return errors.Wrap(httperrors.ErrInputParameter, "limits.tokens_per_minute must be >= 0")
+	}
+	quota, err := api.NormalizeVirtualKeyQuota(lim.Quota)
+	if err != nil {
+		return errors.Wrap(httperrors.ErrInputParameter, err.Error())
+	}
+	lim.Quota = quota
 	if len(lim.AllowedAiProviderIds) == 0 {
 		return nil
 	}

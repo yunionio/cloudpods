@@ -25,6 +25,7 @@ import (
 	"yunion.io/x/onecloud/pkg/aiproxy/models"
 	"yunion.io/x/onecloud/pkg/aiproxy/providers"
 	"yunion.io/x/onecloud/pkg/aiproxy/upstream"
+	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 )
@@ -69,7 +70,7 @@ func imagesGenerationsHandler(ctx context.Context, w http.ResponseWriter, r *htt
 
 	vk := extractVirtualKey(r)
 	userCred := auth.AdminCredential()
-	up, err := models.ResolveChatUpstream(ctx, userCred, vk, dict, extractRoutingId(r))
+	up, err := models.ResolveChatUpstreamForProtocol(ctx, userCred, vk, dict, extractRoutingId(r), api.ProviderAPIModeOpenAI)
 	if err != nil {
 		dbg.Error("resolve upstream: %v", err)
 		fillAPILogFromUpstream(rec, up)
@@ -79,6 +80,7 @@ func imagesGenerationsHandler(ctx context.Context, w http.ResponseWriter, r *htt
 	}
 	dbg.RoutingResolved(dict, up)
 	fillAPILogFromUpstream(rec, up)
+	markAPILogForwardMode(rec, true, "")
 
 	if err := up.AllowsKind(models.UpstreamKindImages); err != nil {
 		dbg.Error("capability check: %v", err)
@@ -87,20 +89,15 @@ func imagesGenerationsHandler(ctx context.Context, w http.ResponseWriter, r *htt
 		return
 	}
 
-	if err := models.TakeVirtualKeyRequestsPerMinute(up.VirtualKeyId, up.RequestsPerMinute); err != nil {
+	if err := models.AdmitVirtualKeyRequest(ctx, up.VirtualKeyId, time.Now().UTC()); err != nil {
 		dbg.Error("rate limit: %v", err)
-		failAPILogRecord(rec, http.StatusInternalServerError, "rate_limit", err)
-		httperrors.GeneralServerError(ctx, w, err)
+		failAPILogRecord(rec, aiProxyErrorStatus(err), aiProxyErrorCode(err), err)
+		writeAIProxyError(ctx, w, err)
 		return
 	}
 
 	imgProv := providers.GetImages(up.ProviderKey)
-	if _, err := imgProv.BuildImagesGenerationsRequest(&providers.ChatContext{
-		ProviderKey:   up.ProviderKey,
-		BaseURL:       up.BaseURL,
-		APIKey:        up.APIKey,
-		UpstreamModel: up.UpstreamModel,
-	}, dict); err != nil {
+	if _, err := imgProv.BuildImagesGenerationsRequest(up.ProviderContext(), dict); err != nil {
 		dbg.Error("provider request: %v", err)
 		failAPILogRecord(rec, http.StatusBadRequest, "provider_request", err)
 		httperrors.InvalidInputError(ctx, w, "provider request: %v", err)
@@ -108,6 +105,8 @@ func imagesGenerationsHandler(ctx context.Context, w http.ResponseWriter, r *htt
 	}
 
 	resp, uerr := imagesGenerationsWithKeyFailover(ctx, up, dict, 180*time.Second, dbg)
+	fillAPILogFromUpstream(rec, up)
+	imgProv = providers.GetImages(up.ProviderKey)
 	if uerr != nil {
 		dbg.Error("upstream error status=%d body=%s", uerr.StatusCode, truncateLogBytes(uerr.Body, proxyDebugLogMax))
 		recordUpstreamError(rec, uerr)
@@ -138,30 +137,25 @@ func imagesGenerationsWithKeyFailover(
 		tried[up.AiKeyId] = true
 	}
 	var last *upstream.Error
-	for attempt := 0; attempt < models.MaxAiKeyFailoverAttempts; attempt++ {
+	for attempt := 0; attempt < up.MaxAttemptsOr(); attempt++ {
 		upReq, err := buildImagesGenerationsUpstream(up, dict)
 		if err != nil {
-			return nil, &upstream.Error{StatusCode: http.StatusBadRequest, Message: err.Error()}
+			return nil, recordBuildAttemptFailure(up, err)
 		}
 		dbg.UpstreamRequest(upReq)
+		att := up.NewAttemptRecord("business")
+		started := time.Now()
 		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		resp, uerr := upstream.ChatCompletion(reqCtx, upReq)
 		cancel()
+		idx := completeUpstreamAttempt(up, &att, started, uerr)
 		if uerr == nil {
-			models.RecordAiKeySuccess(up.AiKeyId)
+			models.RecordAiKeySuccess(up.AiKeyId, aiRequestIDFromContext(ctx))
 			return resp, nil
 		}
 		last = uerr
-		status := upstreamErrorStatusCode(uerr)
-		models.RecordAiKeyFailure(up.AiKeyId, status)
-		if up.AiKeyId == "" || !models.IsRetryableAiKeyUpstreamStatus(status) || attempt+1 >= models.MaxAiKeyFailoverAttempts {
+		if !advanceUpstreamFailover(ctx, up, uerr, attempt, idx, tried) {
 			break
-		}
-		if err := models.RepickUpstreamAPIKey(up, tried); err != nil {
-			break
-		}
-		if up.AiKeyId != "" {
-			tried[up.AiKeyId] = true
 		}
 	}
 	return nil, last
@@ -169,12 +163,7 @@ func imagesGenerationsWithKeyFailover(
 
 func buildImagesGenerationsUpstream(up *models.ChatUpstream, dict *jsonutils.JSONDict) (*upstream.Request, error) {
 	imgProv := providers.GetImages(up.ProviderKey)
-	httpReq, err := imgProv.BuildImagesGenerationsRequest(&providers.ChatContext{
-		ProviderKey:   up.ProviderKey,
-		BaseURL:       up.BaseURL,
-		APIKey:        up.APIKey,
-		UpstreamModel: up.UpstreamModel,
-	}, dict)
+	httpReq, err := imgProv.BuildImagesGenerationsRequest(up.ProviderContext(), dict)
 	if err != nil {
 		return nil, err
 	}

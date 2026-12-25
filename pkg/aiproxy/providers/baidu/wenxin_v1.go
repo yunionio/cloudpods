@@ -98,17 +98,13 @@ func normalizeWenxinV1ChatResponse(body []byte) ([]byte, error) {
 		return body, nil
 	}
 	var resp struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		Created int64  `json:"created"`
-		Result  string `json:"result"`
-		Usage   struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
-		ErrorCode int    `json:"error_code"`
-		ErrorMsg  string `json:"error_msg"`
+		ID        string              `json:"id"`
+		Object    string              `json:"object"`
+		Created   int64               `json:"created"`
+		Result    string              `json:"result"`
+		Usage     openai.UsagePayload `json:"usage"`
+		ErrorCode int                 `json:"error_code"`
+		ErrorMsg  string              `json:"error_msg"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return body, nil
@@ -119,18 +115,28 @@ func normalizeWenxinV1ChatResponse(body []byte) ([]byte, error) {
 	if resp.Result == "" && resp.ID == "" {
 		return body, nil
 	}
-	out, err := openai.MarshalJSON(openai.NewChatCompletion(
+	promptTokens := resp.Usage.ChatPromptTokens()
+	completionTokens := resp.Usage.ChatCompletionTokens()
+	out := openai.NewChatCompletion(
 		"",
 		resp.ID,
 		resp.Result,
 		"stop",
-		resp.Usage.PromptTokens,
-		resp.Usage.CompletionTokens,
-	))
+		promptTokens,
+		completionTokens,
+	)
+	out["usage"] = openai.NewChatUsage(
+		promptTokens,
+		completionTokens,
+		resp.Usage.TotalTokens,
+		resp.Usage.CacheReadTokens(),
+		resp.Usage.CacheCreationTokens(),
+	)
+	raw, err := openai.MarshalJSON(out)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return raw, nil
 }
 
 func convertWenxinV1StreamEvent(payload []byte, state *providerapi.StreamState) ([]providerapi.StreamChunk, error) {
@@ -138,10 +144,11 @@ func convertWenxinV1StreamEvent(payload []byte, state *providerapi.StreamState) 
 		return nil, nil
 	}
 	var chunk struct {
-		ID      string `json:"id"`
-		Result  string `json:"result"`
-		IsEnd   bool   `json:"is_end"`
-		IsTrunc bool   `json:"is_truncated"`
+		ID      string               `json:"id"`
+		Result  string               `json:"result"`
+		IsEnd   bool                 `json:"is_end"`
+		IsTrunc bool                 `json:"is_truncated"`
+		Usage   *openai.UsagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(payload, &chunk); err != nil {
 		return nil, nil
@@ -153,14 +160,50 @@ func convertWenxinV1StreamEvent(payload []byte, state *providerapi.StreamState) 
 	if chunk.IsEnd {
 		finish = "stop"
 	}
-	if chunk.Result == "" && finish == "" {
+	hasUsage := false
+	promptTokens := 0
+	completionTokens := 0
+	totalTokens := 0
+	cacheRead := 0
+	cacheCreation := 0
+	if chunk.Usage != nil {
+		promptTokens = chunk.Usage.ChatPromptTokens()
+		completionTokens = chunk.Usage.ChatCompletionTokens()
+		totalTokens = chunk.Usage.TotalTokens
+		cacheRead = chunk.Usage.CacheReadTokens()
+		cacheCreation = chunk.Usage.CacheCreationTokens()
+		hasUsage = promptTokens > 0 || completionTokens > 0 || totalTokens > 0 || cacheRead > 0 || cacheCreation > 0
+	}
+	if chunk.Result == "" && finish == "" && !hasUsage {
 		return nil, nil
 	}
-	data, err := openai.MarshalJSON(openai.NewStreamChunk(state.Model, state.ResponseID, 0, chunk.Result, finish))
-	if err != nil {
-		return nil, err
+	var chunks []providerapi.StreamChunk
+	if chunk.Result != "" || finish != "" {
+		data, err := openai.MarshalJSON(openai.NewStreamChunk(state.Model, state.ResponseID, 0, chunk.Result, finish))
+		if err != nil {
+			return nil, err
+		}
+		chunks = append(chunks, providerapi.StreamChunk{Data: data})
 	}
-	return []providerapi.StreamChunk{{Data: data}}, nil
+	if hasUsage {
+		data, err := openai.MarshalJSON(openai.NewUsageStreamChunk(
+			state.Model,
+			state.ResponseID,
+			promptTokens,
+			completionTokens,
+			totalTokens,
+			cacheRead,
+			cacheCreation,
+		))
+		if err != nil {
+			return nil, err
+		}
+		chunks = append(chunks, providerapi.StreamChunk{Data: data})
+	}
+	if len(chunks) == 0 {
+		return nil, nil
+	}
+	return chunks, nil
 }
 
 func buildWenxinV1EmbeddingsRequest(ctx *providerapi.ChatContext, body *jsonutils.JSONDict) (*providerapi.HTTPRequest, error) {
