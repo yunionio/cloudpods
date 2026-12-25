@@ -29,46 +29,15 @@ import (
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 )
 
-func TestNormalizeAiRoutingRouterBackend(t *testing.T) {
-	got, err := normalizeAiRoutingRouterBackend("", "http://127.0.0.1:9", "")
-	if err != nil || got != api.AiRoutingRouterBackendHTTP {
-		t.Fatalf("url default = %q err=%v", got, err)
+func TestDecisionBackendKindUsesProviderAdapterKey(t *testing.T) {
+	if got := decisionBackendKind("systemone"); got != decisionBackendSystemOne {
+		t.Fatalf("systemone kind = %q", got)
 	}
-	got, err = normalizeAiRoutingRouterBackend("", "http://127.0.0.1:8090/v1/decisions", "")
-	if err != nil || got != api.AiRoutingRouterBackendDecisions {
-		t.Fatalf("decisions url default = %q err=%v", got, err)
+	if got := decisionBackendKind("my-decisions-adapter"); got != decisionBackendDecisions {
+		t.Fatalf("decisions kind = %q", got)
 	}
-	got, err = normalizeAiRoutingRouterBackend("", "", "decision-model")
-	if err != nil || got != api.AiRoutingRouterBackendSystemOne {
-		t.Fatalf("decision-model default = %q err=%v", got, err)
-	}
-	got, err = normalizeAiRoutingRouterBackend("", "", "qwen-flash")
-	if err != nil || got != api.AiRoutingRouterBackendChat {
-		t.Fatalf("chat default = %q err=%v", got, err)
-	}
-	if _, err := normalizeAiRoutingRouterBackend("weird", "", ""); err == nil {
-		t.Fatal("expected unsupported backend error")
-	}
-}
-
-func TestValidateAiRoutingRouterConfig(t *testing.T) {
-	if err := validateAiRoutingRouterConfig(false, api.AiRoutingRouterBackendHTTP, "", "", ""); err != nil {
-		t.Fatalf("disabled should skip: %v", err)
-	}
-	if err := validateAiRoutingRouterConfig(true, api.AiRoutingRouterBackendHTTP, "", "", ""); err == nil {
-		t.Fatal("http requires router_url")
-	}
-	if err := validateAiRoutingRouterConfig(true, api.AiRoutingRouterBackendChat, "", "p1", ""); err == nil {
-		t.Fatal("chat requires provider+model")
-	}
-	if err := validateAiRoutingRouterConfig(true, api.AiRoutingRouterBackendSystemOne, "", "p1", "m1"); err != nil {
-		t.Fatalf("systemone ok: %v", err)
-	}
-	if err := validateAiRoutingRouterConfig(true, api.AiRoutingRouterBackendDecisions, "", "", ""); err == nil {
-		t.Fatal("decisions requires url or provider+model")
-	}
-	if err := validateAiRoutingRouterConfig(true, api.AiRoutingRouterBackendDecisions, "http://127.0.0.1:8090/v1/decisions", "", ""); err != nil {
-		t.Fatalf("decisions url ok: %v", err)
+	if got := decisionBackendKind("openai"); got != decisionBackendChat {
+		t.Fatalf("chat kind = %q", got)
 	}
 }
 
@@ -212,44 +181,6 @@ func TestParseChatDecisionContent(t *testing.T) {
 	}
 	if out.Model != "qwen-plus" || out.Reason != "ok" {
 		t.Fatalf("out=%#v", out)
-	}
-}
-
-func TestHttpDecisionRouterSelect(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/route" {
-			t.Fatalf("path=%s", r.URL.Path)
-		}
-		var req map[string]interface{}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		cands, _ := req["candidates"].([]interface{})
-		if len(cands) != 2 {
-			t.Fatalf("candidates=%v", cands)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"model":      "a",
-			"confidence": 0.66,
-			"reason":     "pick-a",
-		})
-	}))
-	defer srv.Close()
-
-	router := &httpDecisionRouter{routerURL: srv.URL, routePath: "/v1/route", timeoutSec: 2}
-	out, err := router.Select(context.Background(), DecisionInput{
-		Model:      "auto",
-		Candidates: []DecisionCandidate{{Name: "a"}, {Name: "b"}},
-		Messages:   jsonutils.Marshal([]map[string]string{{"role": "user", "content": "hi"}}),
-	})
-	if err != nil {
-		t.Fatalf("select: %v", err)
-	}
-	if out.Model != "a" || out.Reason != "pick-a" {
-		t.Fatalf("out=%#v", out)
-	}
-	if out.DecisionModel != "http-router" || out.RequestBody == "" || out.ResponseBody == "" {
-		t.Fatalf("missing decision io: %#v", out)
 	}
 }
 
@@ -442,78 +373,17 @@ func TestChatDecisionRouterSelect(t *testing.T) {
 	}
 }
 
-func TestPickUnmatchedDecisionRouting(t *testing.T) {
-	routings := []SAiRouting{
-		{Priority: 5, RouterEnabled: true, RouterOnUnmatched: false},
-		{Priority: 20, RouterEnabled: true, RouterOnUnmatched: true, AiProxyNodeId: "primary"},
-		{Priority: 10, RouterEnabled: true, RouterOnUnmatched: true, AiProxyNodeId: "primary"},
-	}
-	picked := pickUnmatchedDecisionRouting(routings, "primary")
-	if picked == nil || picked.Priority != 10 {
-		t.Fatalf("picked=%#v", picked)
-	}
-	if pickUnmatchedDecisionRouting(routings, "other") != nil {
-		t.Fatal("expected nil for other node without unbound routing")
-	}
-}
-
 func TestRouterFallbackPick(t *testing.T) {
 	first := &SAiRoutingModel{AiModelId: "m1"}
-	routing := &SAiRouting{RouterFallbackPolicy: api.AiRoutingRouterFallbackPriority}
+	routing := &SAiRouting{Strategy: &api.AiRouteStrategy{Type: api.AiRouteStrategyTypeDecision, ModelID: "dm", OnError: api.AiRouteStrategyOnErrorPriority}}
 	got, err := routerFallbackPick(routing, first, context.Canceled)
 	if err != nil || got != first {
 		t.Fatalf("priority fallback got=%v err=%v", got, err)
 	}
-	routing.RouterFallbackPolicy = api.AiRoutingRouterFallbackFailClosed
+	routing.Strategy.OnError = api.AiRouteStrategyOnErrorFail
 	got, err = routerFallbackPick(routing, first, context.Canceled)
 	if err == nil || got != nil {
 		t.Fatalf("fail_closed got=%v err=%v", got, err)
-	}
-}
-
-func TestPickAiRoutingModelOutsideCandidateFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"model": "not-in-pool"})
-	}))
-	defer srv.Close()
-
-	routing := &SAiRouting{
-		RouterEnabled:        true,
-		RouterBackend:        api.AiRoutingRouterBackendHTTP,
-		RouterUrl:            srv.URL,
-		RouterRoutePath:      "/v1/route",
-		RouterFallbackPolicy: api.AiRoutingRouterFallbackPriority,
-		RouterTimeoutSeconds: 2,
-	}
-	routing.Id = "routing-outside-cand"
-	decisionBreakerReset(decisionCircuitKey(routing))
-	entries := []SAiRoutingModel{
-		{Priority: 20, AiModelId: "m1", ModelPattern: "slow"},
-		{Priority: 5, AiModelId: "m2", ModelPattern: "fast"},
-	}
-	modelsById := map[string]*SAiModel{
-		"m1": {ModelKey: "slow"},
-		"m2": {ModelKey: "fast"},
-	}
-	picked, rlog, err := pickAiRoutingModelFromEntriesWithLog(
-		context.Background(),
-		nil,
-		routing,
-		"",
-		"auto",
-		false,
-		nil,
-		entries,
-		modelsById,
-	)
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if picked == nil || picked.AiModelId != "m2" {
-		t.Fatalf("expected priority fallback m2, got %#v", picked)
-	}
-	if rlog == nil || rlog.Method != "priority_fallback" {
-		t.Fatalf("rlog=%#v", rlog)
 	}
 }
 
@@ -534,20 +404,12 @@ func TestDecisionBreakerTripAndExpire(t *testing.T) {
 }
 
 func TestPickAiRoutingModelCircuitOpenSkipsRouter(t *testing.T) {
-	hits := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		http.Error(w, "should not be called", http.StatusBadGateway)
-	}))
-	defer srv.Close()
-
 	routing := &SAiRouting{
-		RouterEnabled:        true,
-		RouterBackend:        api.AiRoutingRouterBackendHTTP,
-		RouterUrl:            srv.URL,
-		RouterRoutePath:      "/v1/route",
-		RouterFallbackPolicy: api.AiRoutingRouterFallbackPriority,
-		RouterTimeoutSeconds: 2,
+		Strategy: &api.AiRouteStrategy{
+			Type:    api.AiRouteStrategyTypeDecision,
+			ModelID: "dm",
+			OnError: api.AiRouteStrategyOnErrorPriority,
+		},
 	}
 	routing.Id = "routing-circuit-open"
 	key := decisionCircuitKey(routing)
@@ -555,8 +417,8 @@ func TestPickAiRoutingModelCircuitOpenSkipsRouter(t *testing.T) {
 	decisionBreakerTripForTest(key, "insufficient_quota", "Free quota exhausted", time.Minute)
 
 	entries := []SAiRoutingModel{
-		{Priority: 20, AiModelId: "m1", ModelPattern: "slow"},
-		{Priority: 5, AiModelId: "m2", ModelPattern: "fast"},
+		{Priority: 20, AiModelId: "m1"},
+		{Priority: 5, AiModelId: "m2"},
 	}
 	modelsById := map[string]*SAiModel{
 		"m1": {ModelKey: "slow"},
@@ -566,18 +428,12 @@ func TestPickAiRoutingModelCircuitOpenSkipsRouter(t *testing.T) {
 		context.Background(),
 		nil,
 		routing,
-		"",
-		"auto",
-		false,
 		nil,
 		entries,
 		modelsById,
 	)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
-	}
-	if hits != 0 {
-		t.Fatalf("router should be skipped while circuit open, hits=%d", hits)
 	}
 	if picked == nil || picked.AiModelId != "m2" {
 		t.Fatalf("expected priority pick m2, got %#v", picked)
@@ -590,134 +446,34 @@ func TestPickAiRoutingModelCircuitOpenSkipsRouter(t *testing.T) {
 	}
 }
 
-func TestPickAiRoutingModelTripsCircuitOnQuota(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"error":{"code":"insufficient_quota","message":"Free quota exhausted"}}`, http.StatusForbidden)
-	}))
-	defer srv.Close()
-
+func TestPickAiRoutingModelCooldownFallbackAndFailClosed(t *testing.T) {
 	routing := &SAiRouting{
-		RouterEnabled:        true,
-		RouterBackend:        api.AiRoutingRouterBackendHTTP,
-		RouterUrl:            srv.URL,
-		RouterRoutePath:      "/v1/route",
-		RouterFallbackPolicy: api.AiRoutingRouterFallbackPriority,
-		RouterTimeoutSeconds: 2,
+		Strategy: &api.AiRouteStrategy{
+			Type:    api.AiRouteStrategyTypeDecision,
+			ModelID: "dm",
+			OnError: api.AiRouteStrategyOnErrorPriority,
+		},
+		StrategyCooldownUntil: time.Now().UTC().Add(time.Minute),
+		StrategyLastError:     "quota done",
 	}
-	routing.Id = "routing-trip-quota"
-	key := decisionCircuitKey(routing)
-	decisionBreakerReset(key)
+	routing.Id = "routing-cooldown"
+	entries := []SAiRoutingModel{{Priority: 1, AiModelId: "m1"}}
+	modelsById := map[string]*SAiModel{"m1": {ModelKey: "fast"}}
 
-	entries := []SAiRoutingModel{{Priority: 1, AiModelId: "m2", ModelPattern: "fast"}}
-	modelsById := map[string]*SAiModel{"m2": {ModelKey: "fast"}}
-	_, rlog, err := pickAiRoutingModelFromEntriesWithLog(
-		context.Background(), nil, routing, "", "auto", false, nil, entries, modelsById,
-	)
-	if err != nil {
-		t.Fatalf("err: %v", err)
+	picked, rlog, err := pickAiRoutingModelFromEntriesWithLog(context.Background(), nil, routing, nil, entries, modelsById)
+	if err != nil || picked == nil || picked.AiModelId != "m1" {
+		t.Fatalf("priority fallback picked=%v err=%v", picked, err)
 	}
-	if rlog.Method != "priority_fallback" || rlog.Reason != "priority_fallback:insufficient_quota" {
+	if rlog == nil || rlog.Reason != "strategy_cooldown" {
 		t.Fatalf("rlog=%#v", rlog)
 	}
-	open, class, _, _ := decisionBreakerCheck(key)
-	if !open || class != "insufficient_quota" {
-		t.Fatalf("expected circuit open after quota failure, open=%v class=%q", open, class)
-	}
 
-	hits := 0
-	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		_ = json.NewEncoder(w).Encode(map[string]string{"model": "fast"})
-	}))
-	defer srv2.Close()
-	routing.RouterUrl = srv2.URL
-	_, rlog2, err := pickAiRoutingModelFromEntriesWithLog(
-		context.Background(), nil, routing, "", "auto", false, nil, entries, modelsById,
-	)
-	if err != nil {
-		t.Fatalf("second err: %v", err)
+	routing.Strategy.OnError = api.AiRouteStrategyOnErrorFail
+	picked, rlog, err = pickAiRoutingModelFromEntriesWithLog(context.Background(), nil, routing, nil, entries, modelsById)
+	if err == nil || picked != nil {
+		t.Fatalf("fail_closed must not pick, picked=%v err=%v", picked, err)
 	}
-	if hits != 0 || rlog2.Method != "circuit_open" {
-		t.Fatalf("second call should use circuit, hits=%d rlog=%#v", hits, rlog2)
-	}
-}
-
-func TestNormalizeAiRoutingRouterUpdatePartialEnableKeepsStoredConfig(t *testing.T) {
-	routing := &SAiRouting{
-		RouterEnabled: false,
-		RouterBackend: api.AiRoutingRouterBackendHTTP,
-		RouterUrl:     "http://127.0.0.1:20000",
-	}
-	enabled := true
-	input := &api.AiRoutingUpdateInput{RouterEnabled: &enabled}
-	if err := normalizeAiRoutingRouterUpdate(context.Background(), nil, routing, input); err != nil {
-		t.Fatalf("enabling router must keep the stored backend/url: %v", err)
-	}
-	if input.RouterUrl != nil || input.RouterBackend != nil ||
-		input.RouterAiProviderId != nil || input.RouterAiModelId != nil {
-		t.Fatalf("omitted router fields must stay nil so stored values are preserved: %+v", input)
-	}
-	// Explicitly recompute the stored effective routing to make sure the update enables it.
-	if err := validateAiRoutingRouterConfig(*input.RouterEnabled, routing.RouterBackend, routing.RouterUrl, "", ""); err != nil {
-		t.Fatalf("stored config should still validate: %v", err)
-	}
-}
-
-func TestNormalizeAiRoutingRouterUpdateClearsUrl(t *testing.T) {
-	routing := &SAiRouting{
-		RouterEnabled: true,
-		RouterBackend: api.AiRoutingRouterBackendHTTP,
-		RouterUrl:     "http://127.0.0.1:20000",
-	}
-	empty := ""
-	input := &api.AiRoutingUpdateInput{RouterUrl: &empty}
-	if err := normalizeAiRoutingRouterUpdate(context.Background(), nil, routing, input); err == nil {
-		t.Fatal("clearing router_url on an enabled http routing must be rejected")
-	}
-}
-
-func TestNormalizeAiRoutingRouterUpdatePreferenceOnly(t *testing.T) {
-	routing := &SAiRouting{
-		RouterEnabled: true,
-		RouterBackend: api.AiRoutingRouterBackendHTTP,
-		RouterUrl:     "http://127.0.0.1:20000",
-	}
-	pref := " Cost "
-	input := &api.AiRoutingUpdateInput{RouterPreference: &pref}
-	if err := normalizeAiRoutingRouterUpdate(context.Background(), nil, routing, input); err != nil {
-		t.Fatalf("preference-only update: %v", err)
-	}
-	if input.RouterPreference == nil || *input.RouterPreference != api.AiRoutingRouterPreferenceCost {
-		t.Fatalf("preference should be normalized, got %v", input.RouterPreference)
-	}
-	if input.RouterUrl != nil || input.RouterBackend != nil {
-		t.Fatalf("omitted fields must stay nil: %+v", input)
-	}
-}
-
-func TestNormalizeAiRoutingRouterUpdateBackendRequiresBoundModel(t *testing.T) {
-	routing := &SAiRouting{
-		RouterEnabled: true,
-		RouterBackend: api.AiRoutingRouterBackendHTTP,
-		RouterUrl:     "http://127.0.0.1:20000",
-	}
-	backend := api.AiRoutingRouterBackendSystemOne
-	input := &api.AiRoutingUpdateInput{RouterBackend: &backend}
-	err := normalizeAiRoutingRouterUpdate(context.Background(), nil, routing, input)
-	if err == nil {
-		t.Fatal("switching to systemone without router_ai_provider_id/router_ai_model_id must fail")
-	}
-}
-
-func TestNormalizeAiRoutingRouterCreateWithoutRouterConfig(t *testing.T) {
-	input := &api.AiRoutingCreateInput{}
-	if err := normalizeAiRoutingRouterCreate(context.Background(), nil, input); err != nil {
-		t.Fatalf("plain create: %v", err)
-	}
-	if input.RouterBackend != "" {
-		t.Fatalf("a routing without any router config must not stamp a default backend, got %q", input.RouterBackend)
-	}
-	if input.RouterPreference != api.AiRoutingRouterPreferenceBalanced {
-		t.Fatalf("preference should default to balanced, got %q", input.RouterPreference)
+	if rlog == nil || rlog.Reason != "fail_closed:strategy_cooldown" {
+		t.Fatalf("rlog=%#v", rlog)
 	}
 }

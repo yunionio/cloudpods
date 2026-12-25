@@ -35,6 +35,13 @@ func InitDB() error {
 		AiRoutingManager,
 		AiRoutingModelManager,
 		AiProxyNodeManager,
+		AiApiKeyRouteManager,
+		AiApiKeyCounterManager,
+		AiUsageLedgerManager,
+		AiUsageRollupManager,
+		AiUsageLatencyHistManager,
+		AiHealthEventManager,
+		AiRequestInflightManager,
 	} {
 		err := manager.InitializeData()
 		if err != nil {

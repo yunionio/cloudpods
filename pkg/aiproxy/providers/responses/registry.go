@@ -16,53 +16,54 @@ package responses
 
 import (
 	"fmt"
-	"strings"
 
 	"yunion.io/x/onecloud/pkg/aiproxy/providerapi"
-	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
+	"yunion.io/x/onecloud/pkg/aiproxy/providers/spec"
 )
 
 // UsesAnthropicTranslation reports whether Responses requests are translated to Anthropic Messages upstream.
 func UsesAnthropicTranslation(providerKey, apiMode string) bool {
-	key := strings.ToLower(strings.TrimSpace(providerKey))
-	mode := strings.ToLower(strings.TrimSpace(apiMode))
-	if mode == "" {
-		mode = api.ProviderAPIModeOpenAI
-	}
-	if key == api.ProviderKeyAnthropic {
-		return true
-	}
-	return mode == api.ProviderAPIModeAnthropic && api.SupportsDualAPIMode(key)
+	return spec.Get(providerKey).ResponsesAdapterMode(apiMode) == spec.ResponsesAdapterAnthropicTranslation
 }
 
 // GetAdapter returns the ResponsesAdapter for a resolved catalog provider_key and api_mode.
 func GetAdapter(providerKey, apiMode string) (providerapi.ResponsesAdapter, error) {
-	key := strings.ToLower(strings.TrimSpace(providerKey))
-	mode := strings.ToLower(strings.TrimSpace(apiMode))
-	if mode == "" {
-		mode = api.ProviderAPIModeOpenAI
-	}
-	if api.IsNativeResponsesProvider(key) {
-		if key == api.ProviderKeyAzure {
-			return azurePassthrough{}, nil
-		}
-		return passthroughAdapter{}, nil
-	}
-	if UsesAnthropicTranslation(providerKey, apiMode) {
+	providerSpec := spec.Get(providerKey)
+	switch providerSpec.ResponsesAdapterMode(apiMode) {
+	case spec.ResponsesAdapterAnthropicTranslation:
 		return anthropicTranslationAdapter{}, nil
-	}
-	switch key {
-	case api.ProviderKeyGemini:
+	case spec.ResponsesAdapterGeminiTranslation:
 		return geminiTranslationAdapter{}, nil
+	case spec.ResponsesAdapterAzurePassthrough:
+		return azurePassthrough{}, nil
+	case spec.ResponsesAdapterPassthrough:
+		return newPassthroughAdapter(providerSpec), nil
 	default:
-		return chatTranslationAdapter{providerKey: providerKey, apiMode: mode}, nil
+		return chatTranslationAdapter{providerKey: providerKey, apiMode: apiMode}, nil
+	}
+}
+
+// ForwardAdapterName identifies the translation adapter for a Responses request.
+// It returns an empty string for native passthrough adapters.
+func ForwardAdapterName(adapter providerapi.ResponsesAdapter) string {
+	if adapter == nil || adapter.ResponsesStreamPassthrough() {
+		return ""
+	}
+	switch adapter.(type) {
+	case anthropicTranslationAdapter:
+		return "responses_to_anthropic"
+	case geminiTranslationAdapter:
+		return "responses_to_gemini"
+	case chatTranslationAdapter:
+		return "responses_to_chat"
+	default:
+		return "responses_translation"
 	}
 }
 
 // GetAdapterOrError rejects unknown native-only providers explicitly.
 func GetAdapterOrError(providerKey, apiMode string) (providerapi.ResponsesAdapter, error) {
-	key := strings.ToLower(strings.TrimSpace(providerKey))
-	if key == "" {
+	if providerKey == "" {
 		return nil, fmt.Errorf("empty provider_key")
 	}
 	return GetAdapter(providerKey, apiMode)

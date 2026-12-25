@@ -14,7 +14,10 @@
 
 package upstream
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestModelsURL(t *testing.T) {
 	cases := []struct {
@@ -63,6 +66,44 @@ func TestParseModelsListBodyGemini(t *testing.T) {
 	}
 	if len(keys) != 2 || keys[0] != "gemini-2.0-flash" || keys[1] != "gemini-pro" {
 		t.Fatalf("keys: %#v", keys)
+	}
+}
+
+func TestParseModelsListEntriesOpencodeMetadata(t *testing.T) {
+	body := []byte(`{
+		"object": "list",
+		"data": [{
+			"id": "deepseek-v4.1-flash",
+			"object": "model",
+			"name": "DeepSeek V4.1 Flash 1214",
+			"description": "DeepSeek V4.1 Flash coding model",
+			"type": "chat",
+			"limit": {"context": 1000000, "output": 384000},
+			"modalities": {"input": ["text", "image/jpeg", "image/png", "video/mp4", "application/pdf"], "output": ["text"]}
+		}, {
+			"id": "text-embedding-3-small",
+			"type": "embedding",
+			"limit": {"context": 8192},
+			"modalities": {"input": ["text"]}
+		}]
+	}`)
+	entries, err := ParseModelsListEntries(body)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries: %#v", entries)
+	}
+	if entries[0].ID != "deepseek-v4.1-flash" || entries[0].ContextWindow != 1000000 ||
+		entries[0].Description != "DeepSeek V4.1 Flash coding model" || entries[0].Type != "chat" {
+		t.Fatalf("first entry = %#v", entries[0])
+	}
+	wantModalities := []string{"text", "image", "video", "file"}
+	if strings.Join(entries[0].InputModalities, ",") != strings.Join(wantModalities, ",") {
+		t.Fatalf("modalities = %#v, want %#v", entries[0].InputModalities, wantModalities)
+	}
+	if entries[1].Type != "embedding" || entries[1].ContextWindow != 8192 {
+		t.Fatalf("embedding entry = %#v", entries[1])
 	}
 }
 

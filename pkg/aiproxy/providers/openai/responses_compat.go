@@ -461,11 +461,7 @@ func ChatCompletionToResponses(body []byte, state *ResponsesConvertState) ([]byt
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
+		Usage UsagePayload `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("invalid OpenAI response: %w", err)
@@ -528,11 +524,7 @@ func ChatCompletionToResponses(body []byte, state *ResponsesConvertState) ([]byt
 		"model":       resp.Model,
 		"output":      output,
 		"output_text": text,
-		"usage": map[string]interface{}{
-			"input_tokens":  resp.Usage.PromptTokens,
-			"output_tokens": resp.Usage.CompletionTokens,
-			"total_tokens":  resp.Usage.TotalTokens,
-		},
+		"usage":       OpenAIUsageToResponses(resp.Usage),
 	}
 	return json.Marshal(out)
 }

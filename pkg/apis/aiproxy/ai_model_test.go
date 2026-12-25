@@ -16,31 +16,6 @@ package aiproxy
 
 import "testing"
 
-func TestSAiModelConfigVisualEnabled(t *testing.T) {
-	cfg := &SAiModelConfig{
-		Extensions: &SAiModelExtensions{
-			Visual: &SAiModelVisualConfig{Enabled: true},
-		},
-	}
-	if !cfg.VisualEnabled() {
-		t.Fatal("expected visual enabled")
-	}
-	mods := cfg.InputModalitiesForCatalog()
-	if len(mods) != 2 || mods[1] != "image" {
-		t.Fatalf("modalities = %#v", mods)
-	}
-	if cfg.IsZero() {
-		t.Fatal("expected non-zero config")
-	}
-	if cfg.String() == "{}" {
-		t.Fatal("expected non-empty String()")
-	}
-	var empty *SAiModelConfig
-	if !empty.IsZero() {
-		t.Fatal("nil config should be zero")
-	}
-}
-
 func TestSAiModelConfigNativeInputModalities(t *testing.T) {
 	cfg := &SAiModelConfig{InputModalities: []string{" Text", "Image", "image"}}
 	mods := cfg.InputModalitiesForCatalog()
@@ -52,5 +27,23 @@ func TestSAiModelConfigNativeInputModalities(t *testing.T) {
 	}
 	if cfg.IsZero() {
 		t.Fatal("expected non-zero config with modalities")
+	}
+}
+
+func TestSAiModelConfigIsZeroAndString(t *testing.T) {
+	cfg := &SAiModelConfig{}
+	if !cfg.IsZero() {
+		t.Fatal("empty config should be zero")
+	}
+	cfg.Category = ModelCategoryLLM
+	if cfg.IsZero() {
+		t.Fatal("config with category should be non-zero")
+	}
+	if cfg.String() == "{}" {
+		t.Fatal("expected non-empty String()")
+	}
+	var empty *SAiModelConfig
+	if !empty.IsZero() {
+		t.Fatal("nil config should be zero")
 	}
 }

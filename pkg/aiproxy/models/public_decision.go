@@ -17,6 +17,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -90,11 +91,7 @@ func RunPublicDecision(
 	if err != nil {
 		return nil, err
 	}
-	rpm := 0
-	if vk.Limits != nil {
-		rpm = vk.Limits.RequestsPerMinute
-	}
-	if err := TakeVirtualKeyRequestsPerMinute(vk.Id, rpm); err != nil {
+	if err := AdmitVirtualKeyRequest(ctx, vk.Id, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 	parsed, err := parsePublicDecisionRequest(rawBody)
@@ -113,8 +110,15 @@ func RunPublicDecision(
 	if routing == nil {
 		return nil, errors.Wrap(httperrors.ErrNotFound, "no ai_routing with decision router for this virtual key on this aiproxy node")
 	}
-	if !routing.RouterEnabled {
-		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_routing decision router is disabled")
+	allowed, err := virtualKeyAllowsRoute(vk, routing.Id)
+	if err != nil {
+		return nil, errors.Wrap(err, "check ai_api_key route authorization")
+	}
+	if !allowed {
+		return nil, errors.Wrap(httperrors.ErrForbidden, "ai_routing not allowed for this virtual key")
+	}
+	if !routeStrategyIsDecision(routing) {
+		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "ai_routing decision strategy is not configured")
 	}
 
 	cands := parsed.Candidates
@@ -128,9 +132,10 @@ func RunPublicDecision(
 		return nil, errors.Wrap(httperrors.ErrInvalidStatus, "decision has no candidate models")
 	}
 
+	strategy := EffectiveRouteStrategy(routing)
 	pref := parsed.Preference
 	if pref == "" {
-		if p, err := normalizeAiRoutingRouterPreference(routing.RouterPreference); err == nil {
+		if p, err := normalizeAiRoutingRouterPreference(strategy.Preference); err == nil {
 			pref = p
 		} else {
 			pref = api.AiRoutingRouterPreferenceBalanced
@@ -143,9 +148,12 @@ func RunPublicDecision(
 
 	timeoutSec := parsed.TimeoutSec
 	if timeoutSec <= 0 {
-		timeoutSec = routing.RouterTimeoutSeconds
+		timeoutSec = strategy.TimeoutSeconds
 	}
 
+	if !routing.StrategyCooldownUntil.IsZero() && routing.StrategyCooldownUntil.After(time.Now().UTC()) {
+		return nil, errors.Wrapf(httperrors.ErrResourceBusy, "route strategy cooldown until %s: %s", routing.StrategyCooldownUntil.UTC().Format(time.RFC3339), routing.StrategyLastError)
+	}
 	circuitKey := decisionCircuitKey(routing)
 	if open, class, msg, remaining := decisionBreakerCheck(circuitKey); open {
 		return nil, errors.Wrapf(
@@ -179,10 +187,11 @@ func RunPublicDecision(
 	decisionBreakerReset(circuitKey)
 	out, err = applyPublicDecisionSelection(out, cands)
 	if err != nil {
+		_ = markRouteStrategyFailureDB(ctx, routing.Id, err.Error(), fmt.Sprintf("decision-%d", start.UnixNano()))
 		return nil, err
 	}
-
-	backend, _ := normalizeAiRoutingRouterBackend(routing.RouterBackend, routing.RouterUrl, "")
+	_ = markRouteStrategySuccessDB(ctx, routing.Id, start)
+	backend := decisionBackendLabel(ctx, userCred, routing)
 	return buildPublicDecisionResult(out, routing, backend, pref, latency), nil
 }
 
@@ -211,12 +220,11 @@ func applyPublicDecisionSelection(out *DecisionResult, candidates []DecisionCand
 }
 
 func resolvePublicDecisionRouting(routings []SAiRouting, headerRoutingId, bodyRoutingId, model string) (*SAiRouting, error) {
-	nodeId := CurrentProxyNodeId()
 	for _, rid := range []string{strings.TrimSpace(headerRoutingId), strings.TrimSpace(bodyRoutingId)} {
 		if rid == "" {
 			continue
 		}
-		routing, err := pickRoutingById(routings, rid, nodeId)
+		routing, err := pickRoutingById(routings, rid)
 		if err != nil {
 			return nil, err
 		}
@@ -226,7 +234,7 @@ func resolvePublicDecisionRouting(routings []SAiRouting, headerRoutingId, bodyRo
 		return nil, errors.Wrapf(httperrors.ErrNotFound, "ai_routing %q not found for this virtual key", rid)
 	}
 	if strings.TrimSpace(model) != "" {
-		routing, err := pickRoutingForRequest(routings, model, nodeId)
+		routing, err := pickRoutingForRequest(routings, model)
 		if err != nil {
 			return nil, err
 		}
@@ -234,24 +242,7 @@ func resolvePublicDecisionRouting(routings []SAiRouting, headerRoutingId, bodyRo
 			return routing, nil
 		}
 	}
-	if routing := pickUnmatchedDecisionRouting(routings, nodeId); routing != nil {
-		return routing, nil
-	}
-	// Last resort: highest-priority router_enabled routing on this node.
-	var best *SAiRouting
-	for i := range routings {
-		r := &routings[i]
-		if !r.RouterEnabled {
-			continue
-		}
-		if !proxyNodeScopeMatches(r.AiProxyNodeId, nodeId) {
-			continue
-		}
-		if best == nil || r.Priority < best.Priority {
-			best = r
-		}
-	}
-	return best, nil
+	return nil, nil
 }
 
 func loadRoutingDecisionCandidates(ctx context.Context, userCred mcclient.TokenCredential, routing *SAiRouting) ([]DecisionCandidate, error) {
@@ -276,15 +267,20 @@ func loadRoutingDecisionCandidates(ctx context.Context, userCred mcclient.TokenC
 	built := buildAiRoutingModelCandidates(routing, ptrs, modelsById)
 	out := make([]DecisionCandidate, 0, len(built))
 	for _, c := range built {
-		dc := DecisionCandidate{Name: c.modelName}
+		dc := DecisionCandidate{Name: c.modelName, TargetID: c.targetID}
 		if c.entry != nil {
+			dc.TargetID = c.entry.Id
 			dc.Priority = c.entry.Priority
-			dc.CostTier = c.entry.CostTier
-			dc.CapabilityTier = c.entry.CapabilityTier
+		}
+		if c.model != nil {
+			dc.CostTier = c.model.CostTier
+			if dc.CostTier == "" {
+				dc.CostTier = api.DeriveModelCostTier(c.model.Pricing)
+			}
+			dc.CapabilityTier = c.model.CapabilityTier
 		}
 		out = append(out, dc)
 	}
-	fillDecisionCandidateTiers(out)
 	return out, nil
 }
 
@@ -394,7 +390,6 @@ func parsePublicDecisionCandidates(candidatesRaw, questionsRaw json.RawMessage) 
 	if len(out) == 0 {
 		return nil, false, nil
 	}
-	fillDecisionCandidateTiers(out)
 	return out, true, nil
 }
 
@@ -412,7 +407,6 @@ func parseCandidateList(raw json.RawMessage) ([]DecisionCandidate, error) {
 		if len(out) == 0 {
 			return nil, errors.Wrap(httperrors.ErrInputParameter, "candidates is empty")
 		}
-		fillDecisionCandidateTiers(out)
 		return out, nil
 	}
 	var asObjs []struct {
@@ -441,7 +435,6 @@ func parseCandidateList(raw json.RawMessage) ([]DecisionCandidate, error) {
 	if len(out) == 0 {
 		return nil, errors.Wrap(httperrors.ErrInputParameter, "candidates is empty")
 	}
-	fillDecisionCandidateTiers(out)
 	return out, nil
 }
 

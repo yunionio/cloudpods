@@ -16,6 +16,7 @@ package models
 
 import (
 	"testing"
+	"time"
 
 	"yunion.io/x/jsonutils"
 
@@ -45,5 +46,28 @@ func TestEnforceVirtualKeyMaxOutputTokens(t *testing.T) {
 	}
 	if mt, _ := body.Int("max_output_tokens"); mt != 8000 {
 		t.Fatalf("max_output_tokens = %d", mt)
+	}
+}
+
+func TestNormalizeRotateGraceSeconds(t *testing.T) {
+	zero := 0
+	d, err := normalizeRotateGraceSeconds(&zero)
+	if err != nil || d != 0 {
+		t.Fatalf("grace=0 => %v, %v", d, err)
+	}
+	d, err = normalizeRotateGraceSeconds(nil)
+	if err != nil || d != time.Hour {
+		t.Fatalf("omitted => %v, %v", d, err)
+	}
+	hour := 3600
+	d, err = normalizeRotateGraceSeconds(&hour)
+	if err != nil || d != time.Hour {
+		t.Fatalf("grace=3600 => %v, %v", d, err)
+	}
+	for _, bad := range []int{-1, 86401} {
+		v := bad
+		if _, err := normalizeRotateGraceSeconds(&v); err == nil {
+			t.Fatalf("expected error for grace=%d", bad)
+		}
 	}
 }
