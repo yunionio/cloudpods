@@ -659,7 +659,7 @@ func HasTHeadDevices(llm *SLLM, sku *SLLMSku) bool {
 		if strings.EqualFold(d.Vendor, computeapi.GPU_VENDOR_THEAD) {
 			return true
 		}
-		if d.DevType == computeapi.CONTAINER_DEV_THEAD_PPU {
+		if d.DevType == computeapi.CONTAINER_DEV_THEAD_PPU || d.DevType == computeapi.CONTAINER_DEV_THEAD_PPU_HAMI {
 			return true
 		}
 	}

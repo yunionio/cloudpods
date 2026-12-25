@@ -99,6 +99,13 @@ func TestNormalizeLLMSkuDeviceLegacyTypes(t *testing.T) {
 			wantVendor:      computeapi.GPU_VENDOR_THEAD,
 		},
 		{
+			name:            "THEAD_PPU_HAMI",
+			in:              api.Device{DevType: computeapi.CONTAINER_DEV_THEAD_PPU_HAMI},
+			wantDevType:     computeapi.GPU_TYPE,
+			wantSharingMode: computeapi.DEVICE_SHARING_MODE_HAMI,
+			wantVendor:      computeapi.GPU_VENDOR_THEAD,
+		},
+		{
 			name:            "KUNLUNXIN_XPU",
 			in:              api.Device{DevType: computeapi.CONTAINER_DEV_KUNLUNXIN_XPU},
 			wantDevType:     computeapi.GPU_TYPE,
