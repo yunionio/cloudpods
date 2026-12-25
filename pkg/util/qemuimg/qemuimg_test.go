@@ -14,7 +14,12 @@
 
 package qemuimg
 
-import "testing"
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestGetQemuImgVersion(t *testing.T) {
 	verStr := `qemu-img version 1.5.3, Copyright (c) 2004-2008 Fabrice Bellard`
@@ -193,5 +198,105 @@ func TestCheckNoBackingFile(t *testing.T) {
 	img.BackFilePath = "nbd://127.0.0.1:10809/disk"
 	if err := img.CheckNoBackingFile(); err == nil {
 		t.Fatal("expected error when backing file is set")
+	}
+}
+
+func TestCheckNoBackingFileRejectsDataFile(t *testing.T) {
+	img := &SQemuImage{
+		Path:         "/var/lib/glance/images/disk",
+		DataFilePath: "/etc/hostname",
+	}
+	if err := img.CheckNoBackingFile(); err != ErrDataFileNotAllowed {
+		t.Fatalf("expected data file rejection, got %v", err)
+	}
+}
+
+func TestCheckNoBackingFileAllowsSelfContainedVmdkExtent(t *testing.T) {
+	img := &SQemuImage{
+		Path:        "/var/lib/glance/images/disk",
+		Filename:    "/var/lib/glance/images/disk",
+		ExtentPaths: []string{"/var/lib/glance/images/disk"},
+	}
+	if err := img.CheckNoBackingFile(); err != nil {
+		t.Fatalf("self-contained vmdk: %v", err)
+	}
+
+	img.ExtentPaths = []string{"disk"}
+	if err := img.CheckNoBackingFile(); err != nil {
+		t.Fatalf("relative extent of the image itself: %v", err)
+	}
+}
+
+func TestCheckNoBackingFileRejectsExternalVmdkExtent(t *testing.T) {
+	img := &SQemuImage{
+		Path:        "/var/lib/glance/images/disk",
+		Filename:    "/var/lib/glance/images/disk",
+		ExtentPaths: []string{"/etc/hostname"},
+	}
+	if err := img.CheckNoBackingFile(); err != ErrExternalExtentNotAllowed {
+		t.Fatalf("expected external extent rejection, got %v", err)
+	}
+
+	img.ExtentPaths = []string{"../../../../etc/hostname"}
+	if err := img.CheckNoBackingFile(); err != ErrExternalExtentNotAllowed {
+		t.Fatalf("expected escaped extent rejection, got %v", err)
+	}
+
+	img.ExtentPaths = []string{""}
+	if err := img.CheckNoBackingFile(); err != ErrExternalExtentNotAllowed {
+		t.Fatalf("expected empty extent rejection, got %v", err)
+	}
+}
+
+func writeQcow2Header(t *testing.T, version uint32, backingFileSize uint32, incompat uint64) string {
+	t.Helper()
+	hdr := make([]byte, qcow2HeaderV3MinSize)
+	copy(hdr[:4], qcow2Magic)
+	binary.BigEndian.PutUint32(hdr[qcow2VersionOffset:qcow2VersionOffset+4], version)
+	binary.BigEndian.PutUint32(hdr[qcow2BackingFileSizeOf:qcow2BackingFileSizeOf+4], backingFileSize)
+	if version >= 3 {
+		binary.BigEndian.PutUint64(hdr[qcow2IncompatOffset:qcow2IncompatOffset+8], incompat)
+	}
+	path := filepath.Join(t.TempDir(), "backup.qcow2")
+	if err := os.WriteFile(path, hdr, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCheckQcow2SelfContained(t *testing.T) {
+	path := writeQcow2Header(t, 3, 0, 0)
+	if err := CheckQcow2SelfContained(path); err != nil {
+		t.Fatalf("self-contained qcow2: %v", err)
+	}
+
+	path = writeQcow2Header(t, 3, 16, 0)
+	if err := CheckQcow2SelfContained(path); err != ErrBackingFileNotAllowed {
+		t.Fatalf("expected backing file rejection, got %v", err)
+	}
+
+	path = writeQcow2Header(t, 3, 0, qcow2IncompatDataFile)
+	if err := CheckQcow2SelfContained(path); err != ErrDataFileNotAllowed {
+		t.Fatalf("expected data file rejection, got %v", err)
+	}
+
+	rawPath := filepath.Join(t.TempDir(), "backup.raw")
+	if err := os.WriteFile(rawPath, []byte("not-qcow2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckQcow2SelfContained(rawPath); err == nil {
+		t.Fatal("expected non-qcow2 rejection")
+	}
+}
+
+func TestCheckDiskBackupImageHeaderFallback(t *testing.T) {
+	path := writeQcow2Header(t, 3, 0, 0)
+	if err := CheckDiskBackupImage(path); err != nil {
+		t.Fatalf("self-contained backup: %v", err)
+	}
+
+	path = writeQcow2Header(t, 2, 8, 0)
+	if err := CheckDiskBackupImage(path); err != ErrBackingFileNotAllowed {
+		t.Fatalf("expected backing file rejection, got %v", err)
 	}
 }

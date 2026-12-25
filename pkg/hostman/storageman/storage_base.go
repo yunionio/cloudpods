@@ -41,7 +41,6 @@ import (
 	modules "yunion.io/x/onecloud/pkg/mcclient/modules/compute"
 	"yunion.io/x/onecloud/pkg/mcclient/modules/image"
 	"yunion.io/x/onecloud/pkg/util/procutils"
-	"yunion.io/x/onecloud/pkg/util/qemuimg"
 )
 
 const (
@@ -499,10 +498,10 @@ func (s *SBaseStorage) GetBackupDir() string {
 func (s *SBaseStorage) CreateDiskFromBackup(ctx context.Context, disk IDisk, input *SDiskCreateByDiskinfo) error {
 	info := input.DiskInfo
 	backupPath := path.Join(s.GetBackupDir(), info.Backup.BackupId)
-	img, err := qemuimg.NewQemuImage(backupPath)
+	img, err := checkRestoredBackupImage(backupPath)
 	if err != nil {
-		log.Errorf("unable to new qemu image for %s: %s", backupPath, err.Error())
-		return errors.Wrapf(err, "unable to new qemu image for %s", backupPath)
+		log.Errorf("unable to check qemu image for %s: %s", backupPath, err.Error())
+		return errors.Wrapf(err, "unable to check qemu image for %s", backupPath)
 	}
 	_, err = img.Clone(disk.GetPath(), qemuimgfmt.QCOW2, false)
 	return err
