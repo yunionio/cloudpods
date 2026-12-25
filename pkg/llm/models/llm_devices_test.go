@@ -111,6 +111,17 @@ func TestHasIluvatarDevices(t *testing.T) {
 }
 
 func TestHasTHeadDevices(t *testing.T) {
+	hamiSku := &SLLMSku{
+		SLLMSkuBase: SLLMSkuBase{
+			Devices: &api.Devices{
+				{DevType: computeapi.CONTAINER_DEV_THEAD_PPU_HAMI},
+			},
+		},
+	}
+	if !HasTHeadDevices(nil, hamiSku) {
+		t.Fatal("expected T-Head PPU HAMI sku to be detected")
+	}
+
 	theadSku := &SLLMSku{
 		SLLMSkuBase: SLLMSkuBase{
 			Devices: &api.Devices{
