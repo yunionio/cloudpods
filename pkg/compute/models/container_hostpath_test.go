@@ -61,3 +61,18 @@ func TestValidateHostPathAutoCreate(t *testing.T) {
 		t.Fatalf("canon permissions %q", cfg.Permissions)
 	}
 }
+
+func TestValidateContainerMountPath(t *testing.T) {
+	got, err := ValidateContainerMountPath("/data/config.yaml")
+	if err != nil {
+		t.Fatalf("valid path: %v", err)
+	}
+	if got != "/data/config.yaml" {
+		t.Fatalf("got %q", got)
+	}
+	for _, p := range []string{"/data;id", "/data$(id)", "/data`id`", "/data|id", "/data /x", "relative"} {
+		if _, err := ValidateContainerMountPath(p); err == nil {
+			t.Fatalf("expected error for %q", p)
+		}
+	}
+}

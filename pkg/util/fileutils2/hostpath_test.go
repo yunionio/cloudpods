@@ -40,6 +40,50 @@ func TestCleanHostBindPath(t *testing.T) {
 	}
 }
 
+func TestCleanContainerMountPath(t *testing.T) {
+	got, err := CleanContainerMountPath("/data/config.yaml")
+	if err != nil {
+		t.Fatalf("valid path: %v", err)
+	}
+	if got != "/data/config.yaml" {
+		t.Fatalf("got %q", got)
+	}
+	got, err = CleanContainerMountPath("/")
+	if err != nil {
+		t.Fatalf("root mount path: %v", err)
+	}
+	if got != "/" {
+		t.Fatalf("got %q", got)
+	}
+	got, err = CleanContainerMountPath("/data/../etc/nginx.conf")
+	if err != nil {
+		t.Fatalf("cleaned path: %v", err)
+	}
+	if got != "/etc/nginx.conf" {
+		t.Fatalf("got %q", got)
+	}
+	for _, p := range []string{
+		"",
+		"relative",
+		"/data;id",
+		"/data$(id)",
+		"/data`id`",
+		"/data|id",
+		"/data&id",
+		"/data /tmp/x",
+		"/data\nid",
+		"/foo:bar",
+		"/data/$HOME",
+		"/data/(x)",
+		"/data/'x'",
+		"/data/\"x\"",
+	} {
+		if _, err := CleanContainerMountPath(p); err == nil {
+			t.Fatalf("expected error for %q", p)
+		}
+	}
+}
+
 func TestIsRestrictedHostBindPath(t *testing.T) {
 	for _, p := range []string{"/etc", "/etc/shadow", "/root/.ssh", "/proc/1", "/var/lib/mysql", "/dev/sda"} {
 		if !IsRestrictedHostBindPath(p) {

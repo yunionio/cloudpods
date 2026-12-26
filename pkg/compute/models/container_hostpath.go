@@ -62,3 +62,13 @@ func ValidateRelSubpath(path string) (string, error) {
 	}
 	return clean, nil
 }
+
+// ValidateContainerMountPath cleans an absolute container mount path and rejects
+// shell metacharacters.
+func ValidateContainerMountPath(path string) (string, error) {
+	clean, err := fileutils2.CleanContainerMountPath(path)
+	if err != nil {
+		return "", httperrors.NewInputParameterError("invalid mount_path: %v", err)
+	}
+	return clean, nil
+}

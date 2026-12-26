@@ -503,6 +503,11 @@ func (m *SContainerManager) ValidateSpecVolumeMount(ctx context.Context, userCre
 	if vm.MountPath == "" {
 		return nil, httperrors.NewNotEmptyError("mount_path is required")
 	}
+	cleanMountPath, err := ValidateContainerMountPath(vm.MountPath)
+	if err != nil {
+		return nil, err
+	}
+	vm.MountPath = cleanMountPath
 	drv, err := GetContainerVolumeMountDriverWithError(vm.Type)
 	if err != nil {
 		return nil, errors.Wrapf(err, "get container volume mount driver %s", vm.Type)

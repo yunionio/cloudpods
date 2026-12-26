@@ -63,6 +63,50 @@ func CleanHostBindPath(p string) (string, error) {
 	return clean, nil
 }
 
+// containerMountPathUnsafe reports whether r is unsafe in a container mount path.
+// Shell metacharacters, whitespace, and ':' are rejected.
+func containerMountPathUnsafe(r rune) bool {
+	if r < 32 || r == 127 {
+		return true
+	}
+	switch r {
+	case ' ', '\t', ':', ';', '&', '|', '$', '`', '(', ')', '<', '>',
+		'{', '}', '[', ']', '!', '\\', '\'', '"', '*', '?', '~', '#', '\n', '\r':
+		return true
+	}
+	return false
+}
+
+// CleanContainerMountPath returns a cleaned absolute container mount path.
+// The path must be absolute and must not contain shell metacharacters.
+func CleanContainerMountPath(p string) (string, error) {
+	if strings.ContainsRune(p, 0) {
+		return "", errors.Errorf("path contains NUL")
+	}
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", errors.Errorf("path is empty")
+	}
+	for _, r := range p {
+		if containerMountPathUnsafe(r) {
+			return "", errors.Errorf("path %q contains invalid character %q", p, r)
+		}
+	}
+	if !filepath.IsAbs(p) {
+		return "", errors.Errorf("path %q must be absolute", p)
+	}
+	clean := filepath.Clean(p)
+	if !filepath.IsAbs(clean) {
+		return "", errors.Errorf("path %q is not absolute after cleaning", p)
+	}
+	for _, r := range clean {
+		if containerMountPathUnsafe(r) {
+			return "", errors.Errorf("path %q contains invalid character %q", clean, r)
+		}
+	}
+	return clean, nil
+}
+
 // IsRestrictedHostBindPath reports whether a cleaned absolute path is under a
 // host location that ordinary users must not bind into a container.
 func IsRestrictedHostBindPath(p string) bool {

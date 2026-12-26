@@ -15,9 +15,7 @@
 package volume_mount
 
 import (
-	"encoding/base64"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"yunion.io/x/pkg/errors"
@@ -25,7 +23,7 @@ import (
 	"yunion.io/x/onecloud/pkg/apis"
 	hostapi "yunion.io/x/onecloud/pkg/apis/host"
 	"yunion.io/x/onecloud/pkg/httperrors"
-	"yunion.io/x/onecloud/pkg/util/procutils"
+	"yunion.io/x/onecloud/pkg/util/fileutils2"
 )
 
 func init() {
@@ -43,10 +41,26 @@ func (t text) GetType() apis.ContainerVolumeMountType {
 	return apis.CONTAINER_VOLUME_MOUNT_TYPE_TEXT
 }
 
+func textHostFileName(ctrId, mountPath string) (string, error) {
+	clean, err := fileutils2.CleanContainerMountPath(mountPath)
+	if err != nil {
+		return "", httperrors.NewInputParameterError("invalid mount_path: %v", err)
+	}
+	name := fmt.Sprintf("%s-%s", ctrId, strings.ReplaceAll(clean, "/", "_"))
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+		return "", httperrors.NewInputParameterError("invalid text volume file name")
+	}
+	return name, nil
+}
+
 func (t text) GetRuntimeMountHostPath(pod IPodInfo, ctrId string, vm *hostapi.ContainerVolumeMount) (string, error) {
 	ti := vm.Text
 	if ti == nil {
 		return "", httperrors.NewNotEmptyError("text is nil")
+	}
+	fileName, err := textHostFileName(ctrId, vm.MountPath)
+	if err != nil {
+		return "", err
 	}
 	if err := EnsureDir(pod.GetVolumesDir()); err != nil {
 		return "", errors.Wrapf(err, "mkdir %s", pod.GetVolumesDir())
@@ -56,9 +70,12 @@ func (t text) GetRuntimeMountHostPath(pod IPodInfo, ctrId string, vm *hostapi.Co
 	if rootFsPath != "" {
 		dirPath = rootFsPath
 	}
-	mntPath := filepath.Join(dirPath, fmt.Sprintf("%s-%s", ctrId, strings.ReplaceAll(vm.MountPath, "/", "_")))
-	if err := EnsureDir(filepath.Dir(mntPath)); err != nil {
-		return "", errors.Wrapf(err, "mkdir %s", filepath.Dir(mntPath))
+	mntPath, err := fileutils2.JoinInside(dirPath, fileName)
+	if err != nil {
+		return "", errors.Wrapf(err, "text volume path %s", fileName)
+	}
+	if err := EnsureDir(dirPath); err != nil {
+		return "", errors.Wrapf(err, "mkdir %s", dirPath)
 	}
 	if err := t.writeContent(ti, mntPath); err != nil {
 		return "", errors.Wrapf(err, "write content %s to %s", ti, mntPath)
@@ -67,10 +84,8 @@ func (t text) GetRuntimeMountHostPath(pod IPodInfo, ctrId string, vm *hostapi.Co
 }
 
 func (t text) writeContent(ti *apis.ContainerVolumeMountText, path string) error {
-	b64Content := base64.StdEncoding.EncodeToString([]byte(ti.Content))
-	out, err := procutils.NewRemoteCommandAsFarAsPossible("sh", "-c", fmt.Sprintf("echo %s | base64 -d > %s", b64Content, path)).Output()
-	if err != nil {
-		return errors.Wrapf(err, "write content to %s: %s", path, out)
+	if err := WriteFile(path, ti.Content); err != nil {
+		return errors.Wrapf(err, "write content to %s", path)
 	}
 	return nil
 }

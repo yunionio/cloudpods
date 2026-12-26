@@ -204,6 +204,11 @@ func (p *SPodDriver) validateContainerVolumeMount(ctx context.Context, userCred 
 	if vm.MountPath == "" {
 		return httperrors.NewNotEmptyError("mount_path is required")
 	}
+	cleanMountPath, err := models.ValidateContainerMountPath(vm.MountPath)
+	if err != nil {
+		return err
+	}
+	vm.MountPath = cleanMountPath
 	drv, err := models.GetContainerVolumeMountDriverWithError(vm.Type)
 	if err != nil {
 		return errors.Wrapf(err, "get container volume mount driver %s", vm.Type)
