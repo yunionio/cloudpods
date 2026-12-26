@@ -21,8 +21,10 @@ import (
 	"io/ioutil"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"yunion.io/x/log"
 
@@ -41,13 +43,33 @@ type TFTPHandler struct {
 }
 
 func NewTFTPHandler(rootDir string, baremetalManager IBaremetalManager) (*TFTPHandler, error) {
-	if _, err := os.Stat(rootDir); err != nil {
-		return nil, fmt.Errorf("TFTP root dir %q  stat error: %v", rootDir, err)
+	resolvedRoot, err := canonicalizeTFTPRoot(rootDir)
+	if err != nil {
+		return nil, err
 	}
 	return &TFTPHandler{
-		RootDir:          rootDir,
+		RootDir:          resolvedRoot,
 		BaremetalManager: baremetalManager,
 	}, nil
+}
+
+func canonicalizeTFTPRoot(rootDir string) (string, error) {
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return "", fmt.Errorf("TFTP root dir %q abs error: %v", rootDir, err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("TFTP root dir %q resolve error: %v", rootDir, err)
+	}
+	st, err := os.Stat(resolvedRoot)
+	if err != nil {
+		return "", fmt.Errorf("TFTP root dir %q  stat error: %v", rootDir, err)
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("TFTP root dir %q is not a directory", rootDir)
+	}
+	return resolvedRoot, nil
 }
 
 // Handle is called when client starts file download from server
@@ -103,8 +125,13 @@ func (h *TFTPHandler) sendPxeLinuxCfgResponse(mac net.HardwareAddr, _ net.Addr) 
 }
 
 func (h *TFTPHandler) sendFile(filename string, _ net.Addr) (io.ReadCloser, int64, error) {
-	filename = h.getFilePath(filename)
+	if mapped, ok := options.Options.TftpFileMap[filename]; ok {
+		return openRegularFile(mapped)
+	}
+	return h.openRootFile(filename)
+}
 
+func openRegularFile(filename string) (io.ReadCloser, int64, error) {
 	st, err := os.Stat(filename)
 	if err != nil {
 		log.Errorf("TFTP stat file %q error: %v", filename, err)
@@ -119,14 +146,102 @@ func (h *TFTPHandler) sendFile(filename string, _ net.Addr) (io.ReadCloser, int6
 		log.Errorf("TFTP open file %q error: %v", filename, err)
 		return nil, 0, err
 	}
-	return file, st.Size(), err
+	return file, st.Size(), nil
 }
 
-func (h *TFTPHandler) getFilePath(fileName string) string {
-	if path, ok := options.Options.TftpFileMap[fileName]; ok {
-		return path
+func (h *TFTPHandler) openRootFile(filename string) (io.ReadCloser, int64, error) {
+	rel, err := sanitizeTFTPRelPath(filename)
+	if err != nil {
+		log.Errorf("TFTP reject file %q: %v", filename, err)
+		return nil, 0, err
 	}
-	return filepath.Join(h.RootDir, fileName)
+
+	resolved, err := resolveTFTPFile(h.RootDir, rel)
+	if err != nil {
+		log.Errorf("TFTP resolve file %q error: %v", filename, err)
+		return nil, 0, err
+	}
+
+	root, err := os.OpenRoot(h.RootDir)
+	if err != nil {
+		log.Errorf("TFTP open root %q error: %v", h.RootDir, err)
+		return nil, 0, err
+	}
+	defer root.Close()
+
+	file, err := root.Open(rel)
+	if err != nil {
+		log.Errorf("TFTP open file %q error: %v", resolved, err)
+		return nil, 0, err
+	}
+	st, err := file.Stat()
+	if err != nil {
+		file.Close()
+		log.Errorf("TFTP stat file %q error: %v", resolved, err)
+		return nil, 0, err
+	}
+	if !st.Mode().IsRegular() {
+		file.Close()
+		return nil, 0, fmt.Errorf("requested path %q is not a file", filename)
+	}
+	return file, st.Size(), nil
+}
+
+// sanitizeTFTPRelPath converts an RRQ filename into a relative path under the
+// TFTP root. Parent-directory segments are rejected. A leading slash is treated
+// as relative to the root so PXE clients that request "/pxelinux.0" still work.
+func sanitizeTFTPRelPath(fileName string) (string, error) {
+	if fileName == "" {
+		return "", fmt.Errorf("empty tftp filename")
+	}
+	if strings.ContainsRune(fileName, 0) {
+		return "", fmt.Errorf("tftp filename contains NUL")
+	}
+	slashName := filepath.ToSlash(fileName)
+	for strings.HasPrefix(slashName, "/") {
+		slashName = strings.TrimPrefix(slashName, "/")
+	}
+	if slashName == "" {
+		return "", fmt.Errorf("invalid tftp filename %q", fileName)
+	}
+	for _, seg := range strings.Split(slashName, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("tftp filename %q contains parent directory", fileName)
+		}
+	}
+	clean := path.Clean(slashName)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
+		return "", fmt.Errorf("invalid tftp filename %q", fileName)
+	}
+	return filepath.FromSlash(clean), nil
+}
+
+func resolveTFTPFile(rootDir, rel string) (string, error) {
+	joined := filepath.Join(rootDir, rel)
+	absJoined, err := filepath.Abs(joined)
+	if err != nil {
+		return "", fmt.Errorf("abs tftp path %q: %v", rel, err)
+	}
+	if !pathInsideRoot(rootDir, absJoined) {
+		return "", fmt.Errorf("tftp path %q escapes root", rel)
+	}
+	resolved, err := filepath.EvalSymlinks(absJoined)
+	if err != nil {
+		return "", err
+	}
+	if !pathInsideRoot(rootDir, resolved) {
+		return "", fmt.Errorf("tftp path %q escapes root", rel)
+	}
+	return resolved, nil
+}
+
+func pathInsideRoot(root, target string) bool {
+	root = filepath.Clean(root)
+	target = filepath.Clean(target)
+	if target == root {
+		return true
+	}
+	return strings.HasPrefix(target, root+string(filepath.Separator))
 }
 
 func (h *TFTPHandler) transferLog(clientAddr net.Addr, path string, err error) {
