@@ -32,19 +32,32 @@ const vllmRunnerMinVersionMinor = 10
 // vLLM: `--runner pooling` is only supported on newer builds; `--runner auto`
 // already detects most pooling models, so we inject it only when the SKU
 // declares a sufficiently new backend version. vLLM serves /metrics on the API
-// port without extra flags.
+// port without extra flags. Chat models need `--enable-prompt-tokens-details`
+// so streaming and non-streaming usage report `prompt_tokens_details.cached_tokens`;
+// without it aiproxy request records show a zero prompt-cache hit rate even when
+// prefix caching is active.
+//
+// SGLang similarly gates `prompt_tokens_details.cached_tokens` behind
+// `--enable-cache-report` (default off), so aiproxy cannot attribute prefix-cache
+// hits without it.
 //
 // vLLM-Omni: image / text_to_speech categories need `--omni`.
 func defaultServingArgs(llmType, backendVersion string, cats []string) []runtimeArg {
 	switch strings.ToLower(strings.TrimSpace(llmType)) {
 	case string(api.LLM_CONTAINER_SGLANG):
 		out := []runtimeArg{{Key: "enable-metrics"}}
+		if len(cats) == 0 || api.HasLLMModelCategory(cats, api.LLM_MODEL_CATEGORY_LLM) {
+			out = append(out, runtimeArg{Key: "enable-cache-report"})
+		}
 		if api.IsLLMEmbeddingCategory(cats) {
 			out = append(out, runtimeArg{Key: "is-embedding"})
 		}
 		return out
 	case string(api.LLM_CONTAINER_VLLM):
 		var out []runtimeArg
+		if len(cats) == 0 || api.HasLLMModelCategory(cats, api.LLM_MODEL_CATEGORY_LLM) {
+			out = append(out, runtimeArg{Key: "enable-prompt-tokens-details"})
+		}
 		if api.IsLLMOmniCategory(cats) {
 			out = append(out, runtimeArg{Key: "omni"})
 		}
