@@ -15,8 +15,11 @@
 package qemuimg
 
 import (
+	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -37,8 +40,10 @@ import (
 )
 
 var (
-	ErrUnsupportedFormat     = errors.Error("unsupported format")
-	ErrBackingFileNotAllowed = errors.Error("image backing file is not allowed")
+	ErrUnsupportedFormat        = errors.Error("unsupported format")
+	ErrBackingFileNotAllowed    = errors.Error("image backing file is not allowed")
+	ErrDataFileNotAllowed       = errors.Error("image data file is not allowed")
+	ErrExternalExtentNotAllowed = errors.Error("image external extent is not allowed")
 
 	convertWorkInOrder = false
 	convertCoroutines  = 16
@@ -91,6 +96,9 @@ type SQemuImage struct {
 	ActualSizeBytes int64
 	ClusterSize     int
 	BackFilePath    string
+	DataFilePath    string
+	ExtentPaths     []string
+	Filename        string
 	Compat          string
 	Encrypted       bool
 	Subformat       string
@@ -205,6 +213,7 @@ func (img *SQemuImage) parse() error {
 					Format      string `json:"format"`
 				} `json:"extents"`
 				Compat        string `json:"compat"`
+				DataFile      string `json:"data-file"`
 				LazyRefcounts int    `json:"lazy-refcounts"`
 				RefcountBits  int    `json:"refcount-bits"`
 				Corrupt       bool   `json:"corrupt"`
@@ -231,6 +240,7 @@ func (img *SQemuImage) parse() error {
 	img.ClusterSize = info.ClusterSize
 	img.Compat = info.FormatSpecific.Data.Compat
 	img.Encrypted = info.Encrypted
+	img.Filename = info.Filename
 	backing := info.FullBackingFilename
 	if backing == "" {
 		backing = info.BackingFilename
@@ -238,6 +248,18 @@ func (img *SQemuImage) parse() error {
 	img.BackFilePath, err = ParseQemuFilepath(backing)
 	if err != nil {
 		return errors.Wrap(err, "ParseQemuFilepath")
+	}
+	img.DataFilePath, err = ParseQemuFilepath(info.FormatSpecific.Data.DataFile)
+	if err != nil {
+		return errors.Wrap(err, "ParseQemuFilepath data-file")
+	}
+	img.ExtentPaths = img.ExtentPaths[:0]
+	for i := range info.FormatSpecific.Data.Extents {
+		extentPath, err := ParseQemuFilepath(info.FormatSpecific.Data.Extents[i].Filename)
+		if err != nil {
+			return errors.Wrap(err, "ParseQemuFilepath extent")
+		}
+		img.ExtentPaths = append(img.ExtentPaths, extentPath)
 	}
 	img.Subformat = info.CreateType
 	if img.Subformat == "" {
@@ -272,11 +294,121 @@ func (img *SQemuImage) IsChained() bool {
 	return len(img.BackFilePath) > 0
 }
 
+// CheckNoBackingFile rejects images that qemu-img would open besides the image
+// file itself: a backing file, a qcow2 external data file, or a VMDK extent
+// whose filename is not the image.
 func (img *SQemuImage) CheckNoBackingFile() error {
 	if img.IsChained() {
 		return ErrBackingFileNotAllowed
 	}
+	if len(img.DataFilePath) > 0 {
+		return ErrDataFileNotAllowed
+	}
+	for _, extent := range img.ExtentPaths {
+		if !img.extentRefersToSelf(extent) {
+			return ErrExternalExtentNotAllowed
+		}
+	}
 	return nil
+}
+
+func (img *SQemuImage) extentRefersToSelf(extent string) bool {
+	if len(extent) == 0 {
+		return false
+	}
+	extentPath := resolveImageReference(img.Path, extent)
+	if sameCleanPath(extentPath, img.Path) {
+		return true
+	}
+	if len(img.Filename) > 0 && sameCleanPath(extentPath, img.Filename) {
+		return true
+	}
+	return false
+}
+
+func resolveImageReference(imagePath, ref string) string {
+	parsed, err := ParseQemuFilepath(ref)
+	if err == nil && len(parsed) > 0 {
+		ref = parsed
+	}
+	if filepath.IsAbs(ref) {
+		return filepath.Clean(ref)
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(cleanImagePath(imagePath)), ref))
+}
+
+func sameCleanPath(a, b string) bool {
+	return cleanImagePath(a) == cleanImagePath(b)
+}
+
+func cleanImagePath(p string) string {
+	parsed, err := ParseQemuFilepath(p)
+	if err == nil && len(parsed) > 0 {
+		p = parsed
+	}
+	if !filepath.IsAbs(p) {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+	}
+	return filepath.Clean(p)
+}
+
+const (
+	qcow2Magic             = "QFI\xfb"
+	qcow2HeaderMinSize     = 72
+	qcow2HeaderV3MinSize   = 104
+	qcow2IncompatDataFile  = 1 << 2
+	qcow2BackingFileSizeOf = 16
+	qcow2VersionOffset     = 4
+	qcow2IncompatOffset    = 72
+)
+
+// CheckQcow2SelfContained inspects a qcow2 header without qemu-img.
+// Disk backup import runs on the region service, which may not have qemu-img.
+func CheckQcow2SelfContained(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return errors.Wrapf(err, "open %s", path)
+	}
+	defer f.Close()
+
+	hdr := make([]byte, qcow2HeaderV3MinSize)
+	n, err := io.ReadFull(f, hdr[:qcow2HeaderMinSize])
+	if err != nil {
+		return errors.Wrapf(err, "read qcow2 header of %s", path)
+	}
+	if n < qcow2HeaderMinSize || string(hdr[:4]) != qcow2Magic {
+		return errors.Wrapf(ErrUnsupportedFormat, "disk backup %s is not qcow2", path)
+	}
+	if binary.BigEndian.Uint32(hdr[qcow2BackingFileSizeOf:qcow2BackingFileSizeOf+4]) > 0 {
+		return ErrBackingFileNotAllowed
+	}
+	version := binary.BigEndian.Uint32(hdr[qcow2VersionOffset : qcow2VersionOffset+4])
+	if version >= 3 {
+		if _, err := io.ReadFull(f, hdr[qcow2HeaderMinSize:]); err != nil {
+			return errors.Wrapf(err, "read qcow2 v3 header of %s", path)
+		}
+		incompat := binary.BigEndian.Uint64(hdr[qcow2IncompatOffset : qcow2IncompatOffset+8])
+		if incompat&qcow2IncompatDataFile != 0 {
+			return ErrDataFileNotAllowed
+		}
+	}
+	return nil
+}
+
+// CheckDiskBackupImage rejects a backup that qemu-img convert would use to open
+// another file. When qemu-img is available it also requires qcow2 and checks
+// VMDK extents; otherwise it falls back to the qcow2 header.
+func CheckDiskBackupImage(path string) error {
+	img, err := NewQemuImage(path)
+	if err == nil && img.IsValid() {
+		if img.Format != qemuimgfmt.QCOW2 {
+			return errors.Wrapf(ErrUnsupportedFormat, "disk backup format %s", img.Format)
+		}
+		return img.CheckNoBackingFile()
+	}
+	return CheckQcow2SelfContained(path)
 }
 
 func (img *SQemuImage) GetBackingChain() ([]string, error) {

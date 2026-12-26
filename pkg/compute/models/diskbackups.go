@@ -17,7 +17,9 @@ package models
 import (
 	"context"
 	"database/sql"
+	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -37,6 +39,7 @@ import (
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient"
 	"yunion.io/x/onecloud/pkg/util/logclient"
+	"yunion.io/x/onecloud/pkg/util/qemuimg"
 	"yunion.io/x/onecloud/pkg/util/stringutils2"
 )
 
@@ -838,7 +841,39 @@ func (diskBackup *SDiskBackup) DoImport(ctx context.Context, userCred mcclient.T
 	}
 	defer resp.Body.Close()
 
-	err = ibs.SaveBackupFrom(ctx, resp.Body, resp.ContentLength, diskBackup.Id, "")
+	tmpFile, err := os.CreateTemp("", "diskbackup-import-*")
+	if err != nil {
+		return errors.Wrap(err, "CreateTemp")
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+
+	_, err = io.Copy(tmpFile, resp.Body)
+	if err != nil {
+		tmpFile.Close()
+		return errors.Wrap(err, "save imported backup")
+	}
+	if err := tmpFile.Close(); err != nil {
+		return errors.Wrap(err, "close imported backup")
+	}
+
+	if diskBackup.DiskConfig == nil || diskBackup.DiskConfig.BackupAsTar == nil {
+		if err := qemuimg.CheckDiskBackupImage(tmpPath); err != nil {
+			return errors.Wrap(err, "check imported backup")
+		}
+	}
+
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		return errors.Wrapf(err, "open imported backup %s", tmpPath)
+	}
+	defer f.Close()
+	fstat, err := f.Stat()
+	if err != nil {
+		return errors.Wrapf(err, "stat imported backup %s", tmpPath)
+	}
+
+	err = ibs.SaveBackupFrom(ctx, f, fstat.Size(), diskBackup.Id, "")
 	if err != nil {
 		return errors.Wrap(err, "SaveBackupFrom")
 	}
