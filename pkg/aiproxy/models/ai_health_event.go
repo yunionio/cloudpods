@@ -83,7 +83,10 @@ func (manager *SAiHealthEventManager) FetchCustomizeColumns(
 	rows := make([]api.AiHealthEventDetails, len(objs))
 	projectIDs := make([]string, 0, len(objs))
 	keyIDs := make([]string, 0, len(objs))
+	providerIDs := make([]string, 0, len(objs))
+	modelIDs := make([]string, 0, len(objs))
 	routeIDs := make([]string, 0, len(objs))
+	targetIDs := make([]string, 0, len(objs))
 	for i := range objs {
 		event := objs[i].(*SAiHealthEvent)
 		rows[i] = api.AiHealthEventDetails{
@@ -103,20 +106,28 @@ func (manager *SAiHealthEventManager) FetchCustomizeColumns(
 			projectIDs = append(projectIDs, id)
 		}
 		scopeID := strings.TrimSpace(event.ScopeId)
+		if scopeID == "" {
+			continue
+		}
 		switch strings.TrimSpace(event.ScopeType) {
 		case HealthScopeKey:
-			if scopeID != "" {
-				keyIDs = append(keyIDs, scopeID)
-			}
-		case HealthScopeRouteStrategy:
-			if scopeID != "" {
-				routeIDs = append(routeIDs, scopeID)
-			}
+			keyIDs = append(keyIDs, scopeID)
+		case HealthScopeProvider:
+			providerIDs = append(providerIDs, scopeID)
+		case HealthScopeModel:
+			modelIDs = append(modelIDs, scopeID)
+		case HealthScopeRoute, HealthScopeRouteStrategy:
+			routeIDs = append(routeIDs, scopeID)
+		case HealthScopeRouteTarget:
+			targetIDs = append(targetIDs, scopeID)
 		}
 	}
 	projectNames := fetchHealthNameMapIncludingDeleted(db.TenantCacheManager, projectIDs)
 	keyNames := fetchHealthNameMapIncludingDeleted(AiKeyManager, keyIDs)
+	providerNames := fetchHealthNameMapIncludingDeleted(AiProviderManager, providerIDs)
+	modelNames := fetchHealthNameMapIncludingDeleted(AiModelManager, modelIDs)
 	routeNames := fetchHealthNameMapIncludingDeleted(AiRoutingManager, routeIDs)
+	targetNames := fetchHealthNameMapIncludingDeleted(AiRoutingModelManager, targetIDs)
 	for i := range rows {
 		if name := strings.TrimSpace(projectNames[rows[i].ProjectId]); name != "" {
 			rows[i].ProjectName = name
@@ -125,8 +136,14 @@ func (manager *SAiHealthEventManager) FetchCustomizeColumns(
 		switch strings.TrimSpace(rows[i].ScopeType) {
 		case HealthScopeKey:
 			rows[i].ScopeName = strings.TrimSpace(keyNames[scopeID])
-		case HealthScopeRouteStrategy:
+		case HealthScopeProvider:
+			rows[i].ScopeName = strings.TrimSpace(providerNames[scopeID])
+		case HealthScopeModel:
+			rows[i].ScopeName = strings.TrimSpace(modelNames[scopeID])
+		case HealthScopeRoute, HealthScopeRouteStrategy:
 			rows[i].ScopeName = strings.TrimSpace(routeNames[scopeID])
+		case HealthScopeRouteTarget:
+			rows[i].ScopeName = strings.TrimSpace(targetNames[scopeID])
 		}
 	}
 	return rows

@@ -25,6 +25,7 @@ type AiHealthEventListInput struct {
 
 	ProjectId    string    `json:"project_id"`
 	ProviderId   string    `json:"provider_id"`
+	ModelId      string    `json:"model_id"`
 	CredentialId string    `json:"credential_id"`
 	ScopeType    string    `json:"scope_type"`
 	ScopeId      string    `json:"scope_id"`
