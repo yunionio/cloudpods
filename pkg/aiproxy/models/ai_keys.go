@@ -358,17 +358,50 @@ func (manager *SAiKeyManager) QueryDistinctExtraField(q *sqlchemy.SQuery, field 
 }
 
 func (k *SAiKey) PerformEnable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformEnableInput) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(k, ctx, userCred, true); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, k, HealthScopeKey, k.Id, true)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if changed {
+		if err := recordKeyEnabledHealthEvent(k, true, healthActionID("en-key", userCred)); err != nil {
+			log.Errorf("record enabled health event for ai_key %s: %v", k.Id, err)
+		}
 	}
 	return nil, nil
 }
 
 func (k *SAiKey) PerformDisable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformDisableInput) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(k, ctx, userCred, false); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, k, HealthScopeKey, k.Id, false)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
 	}
+	if changed {
+		if err := recordKeyEnabledHealthEvent(k, false, healthActionID("dis-key", userCred)); err != nil {
+			log.Errorf("record disabled health event for ai_key %s: %v", k.Id, err)
+		}
+	}
 	return nil, nil
+}
+
+func (k *SAiKey) PreUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	k.SVirtualResourceBase.PreUpdate(ctx, userCred, query, data)
+	if data != nil && data.Contains("enabled") {
+		rememberResourceEnabledBeforeUpdate(HealthScopeKey, k.Id)
+	}
+}
+
+func (k *SAiKey) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	k.SVirtualResourceBase.PostUpdate(ctx, userCred, query, data)
+	if data == nil || !data.Contains("enabled") {
+		return
+	}
+	before, ok := takeResourceEnabledBeforeUpdate(HealthScopeKey, k.Id)
+	if !ok || before == k.GetEnabled() {
+		return
+	}
+	if err := recordKeyEnabledHealthEvent(k, k.GetEnabled(), healthActionID("upd-key", userCred)); err != nil {
+		log.Errorf("record updated health event for ai_key %s: %v", k.Id, err)
+	}
 }
 
 func (manager *SAiKeyManager) FetchCustomizeColumns(
