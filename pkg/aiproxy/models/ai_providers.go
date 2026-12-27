@@ -127,17 +127,50 @@ func (manager *SAiProviderManager) QueryDistinctExtraField(q *sqlchemy.SQuery, f
 }
 
 func (p *SAiProvider) PerformEnable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformEnableInput) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(p, ctx, userCred, true); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, p, HealthScopeProvider, p.Id, true)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if changed {
+		if err := recordProviderEnabledHealthEvent(p, true, healthActionID("en-provider", userCred)); err != nil {
+			log.Errorf("record enabled health event for ai_provider %s: %v", p.Id, err)
+		}
 	}
 	return nil, nil
 }
 
 func (p *SAiProvider) PerformDisable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformDisableInput) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(p, ctx, userCred, false); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, p, HealthScopeProvider, p.Id, false)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
 	}
+	if changed {
+		if err := recordProviderEnabledHealthEvent(p, false, healthActionID("dis-provider", userCred)); err != nil {
+			log.Errorf("record disabled health event for ai_provider %s: %v", p.Id, err)
+		}
+	}
 	return nil, nil
+}
+
+func (p *SAiProvider) PreUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	p.SVirtualResourceBase.PreUpdate(ctx, userCred, query, data)
+	if data != nil && data.Contains("enabled") {
+		rememberResourceEnabledBeforeUpdate(HealthScopeProvider, p.Id)
+	}
+}
+
+func (p *SAiProvider) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	p.SVirtualResourceBase.PostUpdate(ctx, userCred, query, data)
+	if data == nil || !data.Contains("enabled") {
+		return
+	}
+	before, ok := takeResourceEnabledBeforeUpdate(HealthScopeProvider, p.Id)
+	if !ok || before == p.GetEnabled() {
+		return
+	}
+	if err := recordProviderEnabledHealthEvent(p, p.GetEnabled(), healthActionID("upd-provider", userCred)); err != nil {
+		log.Errorf("record updated health event for ai_provider %s: %v", p.Id, err)
+	}
 }
 
 // PerformSetModels imports selected models. Existing model_key rows are skipped.

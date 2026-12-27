@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/sqlchemy"
@@ -30,6 +31,10 @@ import (
 
 const (
 	HealthScopeKey           = "key"
+	HealthScopeProvider      = "provider"
+	HealthScopeModel         = "model"
+	HealthScopeRoute         = "route"
+	HealthScopeRouteTarget   = "route_target"
 	HealthScopeRouteStrategy = "route_strategy"
 
 	HealthStatusActive         = "active"
@@ -107,10 +112,11 @@ func deriveAiKeyHealth(k *SAiKey) AiKeyHealthView {
 
 func sanitizeHealthReason(reason string) string {
 	reason = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(reason, "\n", " "), "\r", " "))
-	if len(reason) > healthErrorMaxLen {
-		reason = reason[:healthErrorMaxLen]
+	if utf8.RuneCountInString(reason) <= healthErrorMaxLen {
+		return reason
 	}
-	return reason
+	runes := []rune(reason)
+	return string(runes[:healthErrorMaxLen])
 }
 
 func healthEventDedupeKey(scopeType, scopeID, eventType string, until time.Time, requestID string) string {
@@ -542,10 +548,25 @@ func healthScopeProjectID(scopeType, scopeID string) string {
 		if err := AiKeyManager.Query("tenant_id").Equals("id", scopeID).First(key); err == nil {
 			return key.ProjectId
 		}
-	case HealthScopeRouteStrategy:
+	case HealthScopeProvider:
+		provider := &SAiProvider{}
+		if err := AiProviderManager.Query("tenant_id").Equals("id", scopeID).First(provider); err == nil {
+			return provider.ProjectId
+		}
+	case HealthScopeModel:
+		model := &SAiModel{}
+		if err := AiModelManager.Query("tenant_id").Equals("id", scopeID).First(model); err == nil {
+			return model.ProjectId
+		}
+	case HealthScopeRoute, HealthScopeRouteStrategy:
 		route := &SAiRouting{}
 		if err := AiRoutingManager.Query("tenant_id").Equals("id", scopeID).First(route); err == nil {
 			return route.ProjectId
+		}
+	case HealthScopeRouteTarget:
+		target := &SAiRoutingModel{}
+		if err := AiRoutingModelManager.Query("tenant_id").Equals("id", scopeID).First(target); err == nil {
+			return target.ProjectId
 		}
 	}
 	return ""
