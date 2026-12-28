@@ -29,7 +29,29 @@ func newOpenAI() models.ILLMClient {
 	return new(openai)
 }
 
+func newAiproxyHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.Error("stopped after 10 redirects")
+			}
+			if len(via) == 0 {
+				return nil
+			}
+			if strings.ToLower(req.URL.Scheme) != strings.ToLower(via[0].URL.Scheme) ||
+				!strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				return errors.Error("refusing to redirect AI gateway request to another host")
+			}
+			return nil
+		},
+	}
+}
+
 func setAiproxyRequestHeaders(ctx context.Context, httpReq *http.Request, mcpAgent *models.SMCPAgent) error {
+	if err := mcpAgent.ValidateLLMGatewayURL(ctx); err != nil {
+		return err
+	}
 	apiKey, err := mcpAgent.GetAiproxyVirtualKey(ctx)
 	if err != nil {
 		return err
@@ -301,10 +323,7 @@ func (o *openai) doChatStreamRequest(ctx context.Context, mcpAgent *models.SMCPA
 		return err
 	}
 
-	client := &http.Client{
-		// Stream request no timeout
-		Timeout: 0,
-	}
+	client := newAiproxyHTTPClient(0)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -386,9 +405,7 @@ func (o *openai) doChatRequest(ctx context.Context, mcpAgent *models.SMCPAgent, 
 		return nil, err
 	}
 
-	client := &http.Client{
-		Timeout: 300 * time.Second,
-	}
+	client := newAiproxyHTTPClient(300 * time.Second)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
