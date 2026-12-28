@@ -197,6 +197,8 @@ func (manager *SAiRoutingManager) disableLegacyRoute(id, reason string) error {
 	}); err != nil {
 		return err
 	}
+	// Legacy route migration intentionally does not emit resource health events:
+	// existing disabled resources are not backfilled on upgrade.
 	log.Warningf("ai_routing migration report: disabled route id=%s reason=%s", id, reason)
 	return nil
 }
@@ -372,8 +374,14 @@ func collectRoutingCategoriesFromEntries(entries []SAiRoutingModel, categoryByMo
 }
 
 func (routing *SAiRouting) PerformEnable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformEnableInput) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(routing, ctx, userCred, true); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, routing, HealthScopeRoute, routing.Id, true)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if changed {
+		if err := recordRoutingEnabledHealthEvent(routing, true, healthActionID("en-route", userCred)); err != nil {
+			log.Errorf("record enabled health event for ai_routing %s: %v", routing.Id, err)
+		}
 	}
 	return nil, nil
 }
@@ -432,10 +440,37 @@ func ensureUniqueAiRoutingModelKey(projectID, modelKey, excludeID string) error 
 }
 
 func (routing *SAiRouting) PerformDisable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformDisableInput) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(routing, ctx, userCred, false); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, routing, HealthScopeRoute, routing.Id, false)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
 	}
+	if changed {
+		if err := recordRoutingEnabledHealthEvent(routing, false, healthActionID("dis-route", userCred)); err != nil {
+			log.Errorf("record disabled health event for ai_routing %s: %v", routing.Id, err)
+		}
+	}
 	return nil, nil
+}
+
+func (routing *SAiRouting) PreUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	routing.SVirtualResourceBase.PreUpdate(ctx, userCred, query, data)
+	if data != nil && data.Contains("enabled") {
+		rememberResourceEnabledBeforeUpdate(HealthScopeRoute, routing.Id)
+	}
+}
+
+func (routing *SAiRouting) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	routing.SVirtualResourceBase.PostUpdate(ctx, userCred, query, data)
+	if data == nil || !data.Contains("enabled") {
+		return
+	}
+	before, ok := takeResourceEnabledBeforeUpdate(HealthScopeRoute, routing.Id)
+	if !ok || before == routing.GetEnabled() {
+		return
+	}
+	if err := recordRoutingEnabledHealthEvent(routing, routing.GetEnabled(), healthActionID("upd-route", userCred)); err != nil {
+		log.Errorf("record updated health event for ai_routing %s: %v", routing.Id, err)
+	}
 }
 
 func (routing *SAiRouting) ValidateUpdateData(

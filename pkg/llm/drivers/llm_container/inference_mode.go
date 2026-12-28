@@ -8,12 +8,18 @@ import (
 	"yunion.io/x/onecloud/pkg/llm/models"
 )
 
-// vllmRunnerMinVersion is the first vLLM release that accepts `--runner`.
-// Older images abort on unknown argparse flags, so we only inject the default
-// when the SKU declares a backend version at or above this threshold.
+// Older vLLM images abort on unknown argparse flags, so defaults are only
+// injected when the SKU declares a backend version at or above the threshold.
 // Verify against the actual image (`vllm serve --help`) before changing it.
-const vllmRunnerMinVersionMajor = 0
-const vllmRunnerMinVersionMinor = 10
+const (
+	vllmRunnerMinVersionMajor = 0
+	vllmRunnerMinVersionMinor = 10
+	vllmRunnerMinVersionPatch = 0
+
+	vllmPromptTokensDetailsMinVersionMajor = 0
+	vllmPromptTokensDetailsMinVersionMinor = 6
+	vllmPromptTokensDetailsMinVersionPatch = 4
+)
 
 // defaultServingArgs returns the backend flags required to serve a model of the
 // given categories. The returned args are prepended to the SKU's
@@ -32,19 +38,34 @@ const vllmRunnerMinVersionMinor = 10
 // vLLM: `--runner pooling` is only supported on newer builds; `--runner auto`
 // already detects most pooling models, so we inject it only when the SKU
 // declares a sufficiently new backend version. vLLM serves /metrics on the API
-// port without extra flags.
+// port without extra flags. Chat models need `--enable-prompt-tokens-details`
+// so streaming and non-streaming usage report `prompt_tokens_details.cached_tokens`;
+// without it aiproxy request records show a zero prompt-cache hit rate even when
+// prefix caching is active.
+//
+// SGLang similarly gates `prompt_tokens_details.cached_tokens` behind
+// `--enable-cache-report` (default off), so aiproxy cannot attribute prefix-cache
+// hits without it.
 //
 // vLLM-Omni: image / text_to_speech categories need `--omni`.
 func defaultServingArgs(llmType, backendVersion string, cats []string) []runtimeArg {
 	switch strings.ToLower(strings.TrimSpace(llmType)) {
 	case string(api.LLM_CONTAINER_SGLANG):
 		out := []runtimeArg{{Key: "enable-metrics"}}
+		if len(cats) == 0 || api.HasLLMModelCategory(cats, api.LLM_MODEL_CATEGORY_LLM) {
+			out = append(out, runtimeArg{Key: "enable-cache-report"})
+		}
 		if api.IsLLMEmbeddingCategory(cats) {
 			out = append(out, runtimeArg{Key: "is-embedding"})
 		}
 		return out
 	case string(api.LLM_CONTAINER_VLLM):
 		var out []runtimeArg
+		if len(cats) == 0 || api.HasLLMModelCategory(cats, api.LLM_MODEL_CATEGORY_LLM) {
+			if vllmSupportsPromptTokensDetails(backendVersion) {
+				out = append(out, runtimeArg{Key: "enable-prompt-tokens-details"})
+			}
+		}
 		if api.IsLLMOmniCategory(cats) {
 			out = append(out, runtimeArg{Key: "omni"})
 		}
@@ -62,21 +83,39 @@ func defaultServingArgs(llmType, backendVersion string, cats []string) []runtime
 // "0.9.2". Unparseable or empty versions return false so we never inject a
 // flag the image may not understand.
 func vllmSupportsRunnerFlag(version string) bool {
-	major, minor, ok := parseBackendVersion(version)
+	return backendVersionAtLeast(version, vllmRunnerMinVersionMajor, vllmRunnerMinVersionMinor, vllmRunnerMinVersionPatch)
+}
+
+// vllmSupportsPromptTokensDetails gates --enable-prompt-tokens-details, which
+// first appeared in vLLM v0.6.4.
+func vllmSupportsPromptTokensDetails(version string) bool {
+	return backendVersionAtLeast(
+		version,
+		vllmPromptTokensDetailsMinVersionMajor,
+		vllmPromptTokensDetailsMinVersionMinor,
+		vllmPromptTokensDetailsMinVersionPatch,
+	)
+}
+
+func backendVersionAtLeast(version string, minMajor, minMinor, minPatch int) bool {
+	major, minor, patch, ok := parseBackendVersion(version)
 	if !ok {
 		return false
 	}
-	if major != vllmRunnerMinVersionMajor {
-		return major > vllmRunnerMinVersionMajor
+	if major != minMajor {
+		return major > minMajor
 	}
-	return minor >= vllmRunnerMinVersionMinor
+	if minor != minMinor {
+		return minor > minMinor
+	}
+	return patch >= minPatch
 }
 
-func parseBackendVersion(version string) (major, minor int, ok bool) {
+func parseBackendVersion(version string) (major, minor, patch int, ok bool) {
 	v := strings.ToLower(strings.TrimSpace(version))
 	v = strings.TrimPrefix(v, "v")
 	if v == "" {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	// Cut pre-release/build suffixes such as "0.11.0rc1" or "0.11.0+cu124".
 	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
@@ -84,22 +123,32 @@ func parseBackendVersion(version string) (major, minor int, ok bool) {
 	}
 	parts := strings.Split(v, ".")
 	if len(parts) < 2 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	majorPart := stripNonDigits(parts[0])
 	minorPart := stripNonDigits(parts[1])
 	if majorPart == "" || minorPart == "" {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	majorVal, err := strconv.Atoi(majorPart)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	minorVal, err := strconv.Atoi(minorPart)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
-	return majorVal, minorVal, true
+	patchVal := 0
+	if len(parts) >= 3 {
+		patchPart := stripNonDigits(parts[2])
+		if patchPart != "" {
+			patchVal, err = strconv.Atoi(patchPart)
+			if err != nil {
+				return 0, 0, 0, false
+			}
+		}
+	}
+	return majorVal, minorVal, patchVal, true
 }
 
 // stripNonDigits keeps the leading digit run of s (e.g. "11rc1" → "11").
