@@ -308,17 +308,50 @@ func (manager *SAiModelManager) QueryDistinctExtraField(q *sqlchemy.SQuery, fiel
 }
 
 func (m *SAiModel) PerformEnable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformEnableInput) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(m, ctx, userCred, true); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, m, HealthScopeModel, m.Id, true)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if changed {
+		if err := recordModelEnabledHealthEvent(m, true, healthActionID("en-model", userCred)); err != nil {
+			log.Errorf("record enabled health event for ai_model %s: %v", m.Id, err)
+		}
 	}
 	return nil, nil
 }
 
 func (m *SAiModel) PerformDisable(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input apis.PerformDisableInput) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(m, ctx, userCred, false); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, m, HealthScopeModel, m.Id, false)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
 	}
+	if changed {
+		if err := recordModelEnabledHealthEvent(m, false, healthActionID("dis-model", userCred)); err != nil {
+			log.Errorf("record disabled health event for ai_model %s: %v", m.Id, err)
+		}
+	}
 	return nil, nil
+}
+
+func (m *SAiModel) PreUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	m.SVirtualResourceBase.PreUpdate(ctx, userCred, query, data)
+	if data != nil && data.Contains("enabled") {
+		rememberResourceEnabledBeforeUpdate(HealthScopeModel, m.Id)
+	}
+}
+
+func (m *SAiModel) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	m.SVirtualResourceBase.PostUpdate(ctx, userCred, query, data)
+	if data == nil || !data.Contains("enabled") {
+		return
+	}
+	before, ok := takeResourceEnabledBeforeUpdate(HealthScopeModel, m.Id)
+	if !ok || before == m.GetEnabled() {
+		return
+	}
+	if err := recordModelEnabledHealthEvent(m, m.GetEnabled(), healthActionID("upd-model", userCred)); err != nil {
+		log.Errorf("record updated health event for ai_model %s: %v", m.Id, err)
+	}
 }
 
 func resolveAiRoutingIdForListFilter(ctx context.Context, userCred mcclient.TokenCredential, idOrName string) (string, error) {

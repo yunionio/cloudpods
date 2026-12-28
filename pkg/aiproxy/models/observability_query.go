@@ -16,6 +16,7 @@ package models
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 
 	"yunion.io/x/pkg/errors"
@@ -80,36 +81,25 @@ func (manager *SAiHealthEventManager) ListItemFilter(
 		q = q.Equals("scope_type", HealthScopeKey).Equals("scope_id", credID)
 	}
 	if providerID := strings.TrimSpace(input.ProviderId); providerID != "" {
-		keyIDs, kerr := aiKeyIdsByProvider(providerID)
-		if kerr != nil {
-			return nil, kerr
+		scopes, err := healthEventScopesByProvider(providerID)
+		if err != nil {
+			return nil, err
 		}
-		if len(keyIDs) == 0 {
-			keyIDs = []string{"__no_such_ai_key__"}
+		q = filterHealthEventsByScopes(q, scopes, false)
+	}
+	if modelID := strings.TrimSpace(input.ModelId); modelID != "" {
+		scopes, err := healthEventScopesByModel(modelID)
+		if err != nil {
+			return nil, err
 		}
-		q = q.In("scope_id", keyIDs)
-		if strings.TrimSpace(input.CredentialId) == "" && strings.TrimSpace(input.ScopeType) == "" {
-			q = q.Equals("scope_type", HealthScopeKey)
-		}
+		q = filterHealthEventsByScopes(q, scopes, false)
 	}
 	if routeID := strings.TrimSpace(input.RouteId); routeID != "" {
-		keyIDs, kerr := aiKeyIdsByRoute(routeID)
-		if kerr != nil {
-			return nil, kerr
+		scopes, err := healthEventScopesByRoute(routeID)
+		if err != nil {
+			return nil, err
 		}
-		if len(keyIDs) == 0 {
-			keyIDs = []string{"__no_such_ai_key__"}
-		}
-		q = q.Filter(sqlchemy.OR(
-			sqlchemy.AND(
-				sqlchemy.Equals(q.Field("scope_type"), HealthScopeRouteStrategy),
-				sqlchemy.Equals(q.Field("scope_id"), routeID),
-			),
-			sqlchemy.AND(
-				sqlchemy.Equals(q.Field("scope_type"), HealthScopeKey),
-				sqlchemy.In(q.Field("scope_id"), keyIDs),
-			),
-		))
+		q = filterHealthEventsByScopes(q, scopes, true)
 	}
 	if !input.Since.IsZero() {
 		q = q.GE("created_at", input.Since)
@@ -239,28 +229,122 @@ func (manager *SAiUsageLatencyHistManager) ListItemFilter(
 	return q, nil
 }
 
-func aiKeyIdsByRoute(routeID string) ([]string, error) {
+type healthEventScopeIDs struct {
+	providerIDs    []string
+	modelIDs       []string
+	routeIDs       []string
+	routeTargetIDs []string
+	keyIDs         []string
+}
+
+func healthEventScopesByRoute(routeID string) (healthEventScopeIDs, error) {
 	routeID = strings.TrimSpace(routeID)
+	out := healthEventScopeIDs{routeIDs: []string{routeID}}
 	if routeID == "" {
-		return nil, nil
+		return out, nil
+	}
+	routing := &SAiRouting{}
+	routeErr := AiRoutingManager.Query("id", "strategy").Equals("id", routeID).First(routing)
+	if routeErr != nil && routeErr != sql.ErrNoRows {
+		return out, errors.Wrap(routeErr, "load ai_routing for health route filter")
 	}
 	entries, err := fetchAiRoutingModels(routeID, false)
 	if err != nil {
-		return nil, errors.Wrap(err, "list ai_routing_models for health route filter")
+		return out, errors.Wrap(err, "list ai_routing_models for health route filter")
 	}
-	modelIDs := make([]string, 0, len(entries))
+	targetIDs := make([]string, 0, len(entries))
+	modelIDs := make([]string, 0, len(entries)+1)
 	for i := range entries {
+		if id := strings.TrimSpace(entries[i].Id); id != "" {
+			targetIDs = append(targetIDs, id)
+		}
 		if id := strings.TrimSpace(entries[i].AiModelId); id != "" {
 			modelIDs = append(modelIDs, id)
 		}
 	}
+	if routeErr == nil {
+		strategy := EffectiveRouteStrategy(routing)
+		if strategy != nil && strategy.EffectiveType() == api.AiRouteStrategyTypeDecision {
+			if id := strings.TrimSpace(strategy.ModelID); id != "" {
+				modelIDs = append(modelIDs, id)
+			}
+		}
+	}
+	out.routeTargetIDs = uniqueNonEmptyStrings(targetIDs)
+	out.modelIDs = uniqueNonEmptyStrings(modelIDs)
+	providerIDs, err := aiProviderIDsByModelIDs(out.modelIDs)
+	if err != nil {
+		return out, err
+	}
+	out.providerIDs = providerIDs
+	keyIDs, err := aiKeyIDsByProviderIDs(providerIDs)
+	if err != nil {
+		return out, err
+	}
+	out.keyIDs = keyIDs
+	return out, nil
+}
+
+func healthEventScopesByProvider(providerID string) (healthEventScopeIDs, error) {
+	providerID = strings.TrimSpace(providerID)
+	out := healthEventScopeIDs{providerIDs: []string{providerID}}
+	if providerID == "" {
+		return out, nil
+	}
+	models := make([]SAiModel, 0, 8)
+	if err := AiModelManager.RawQuery("id").Equals("ai_provider_id", providerID).All(&models); err != nil {
+		return out, errors.Wrap(err, "list ai_models for health provider filter")
+	}
+	modelIDs := make([]string, 0, len(models))
+	for i := range models {
+		if id := strings.TrimSpace(models[i].Id); id != "" {
+			modelIDs = append(modelIDs, id)
+		}
+	}
+	out.modelIDs = uniqueNonEmptyStrings(modelIDs)
+	targetIDs, err := aiRoutingTargetIDsByModelIDs(out.modelIDs)
+	if err != nil {
+		return out, err
+	}
+	out.routeTargetIDs = targetIDs
+	keyIDs, err := aiKeyIDsByProviderIDs([]string{providerID})
+	if err != nil {
+		return out, err
+	}
+	out.keyIDs = keyIDs
+	return out, nil
+}
+
+func healthEventScopesByModel(modelID string) (healthEventScopeIDs, error) {
+	modelID = strings.TrimSpace(modelID)
+	out := healthEventScopeIDs{modelIDs: []string{modelID}}
+	if modelID == "" {
+		return out, nil
+	}
+	mdl := &SAiModel{}
+	err := AiModelManager.Query("id", "ai_provider_id").Equals("id", modelID).First(mdl)
+	if err != nil && err != sql.ErrNoRows {
+		return out, errors.Wrap(err, "load ai_model for health model filter")
+	}
+	if err == nil && strings.TrimSpace(mdl.AiProviderId) != "" {
+		out.providerIDs = []string{strings.TrimSpace(mdl.AiProviderId)}
+	}
+	targetIDs, err := aiRoutingTargetIDsByModelIDs(out.modelIDs)
+	if err != nil {
+		return out, err
+	}
+	out.routeTargetIDs = targetIDs
+	return out, nil
+}
+
+func aiProviderIDsByModelIDs(modelIDs []string) ([]string, error) {
 	modelIDs = uniqueNonEmptyStrings(modelIDs)
 	if len(modelIDs) == 0 {
 		return nil, nil
 	}
 	models := make([]SAiModel, 0, len(modelIDs))
 	if err := AiModelManager.RawQuery("id", "ai_provider_id").In("id", modelIDs).All(&models); err != nil {
-		return nil, errors.Wrap(err, "list ai_models for health route filter")
+		return nil, errors.Wrap(err, "list ai_models for health scope filter")
 	}
 	providerIDs := make([]string, 0, len(models))
 	for i := range models {
@@ -268,13 +352,35 @@ func aiKeyIdsByRoute(routeID string) ([]string, error) {
 			providerIDs = append(providerIDs, id)
 		}
 	}
+	return uniqueNonEmptyStrings(providerIDs), nil
+}
+
+func aiRoutingTargetIDsByModelIDs(modelIDs []string) ([]string, error) {
+	modelIDs = uniqueNonEmptyStrings(modelIDs)
+	if len(modelIDs) == 0 {
+		return nil, nil
+	}
+	entries := make([]SAiRoutingModel, 0, 8)
+	if err := AiRoutingModelManager.RawQuery("id").In("ai_model_id", modelIDs).All(&entries); err != nil {
+		return nil, errors.Wrap(err, "list ai_routing_models for health scope filter")
+	}
+	targetIDs := make([]string, 0, len(entries))
+	for i := range entries {
+		if id := strings.TrimSpace(entries[i].Id); id != "" {
+			targetIDs = append(targetIDs, id)
+		}
+	}
+	return uniqueNonEmptyStrings(targetIDs), nil
+}
+
+func aiKeyIDsByProviderIDs(providerIDs []string) ([]string, error) {
 	providerIDs = uniqueNonEmptyStrings(providerIDs)
 	if len(providerIDs) == 0 {
 		return nil, nil
 	}
 	keys := make([]SAiKey, 0, 16)
 	if err := AiKeyManager.RawQuery("id", "ai_provider_id").In("ai_provider_id", providerIDs).All(&keys); err != nil {
-		return nil, errors.Wrap(err, "list ai_keys for health route filter")
+		return nil, errors.Wrap(err, "list ai_keys for health scope filter")
 	}
 	keyIDs := make([]string, 0, len(keys))
 	for i := range keys {
@@ -285,20 +391,37 @@ func aiKeyIdsByRoute(routeID string) ([]string, error) {
 	return uniqueNonEmptyStrings(keyIDs), nil
 }
 
-func aiKeyIdsByProvider(providerID string) ([]string, error) {
-	providerID = strings.TrimSpace(providerID)
-	if providerID == "" {
-		return nil, nil
+func appendHealthScopeCondition(
+	conds []sqlchemy.ICondition,
+	q *sqlchemy.SQuery,
+	scopeType string,
+	ids []string,
+) []sqlchemy.ICondition {
+	ids = uniqueNonEmptyStrings(ids)
+	if len(ids) == 0 {
+		return conds
 	}
-	keys := make([]SAiKey, 0, 8)
-	if err := AiKeyManager.Query().Equals("ai_provider_id", providerID).All(&keys); err != nil {
-		return nil, errors.Wrap(err, "list ai_keys for health event provider filter")
+	return append(conds, sqlchemy.AND(
+		sqlchemy.Equals(q.Field("scope_type"), scopeType),
+		sqlchemy.In(q.Field("scope_id"), ids),
+	))
+}
+
+func filterHealthEventsByScopes(q *sqlchemy.SQuery, scopes healthEventScopeIDs, includeRouteStrategy bool) *sqlchemy.SQuery {
+	conds := make([]sqlchemy.ICondition, 0, 7)
+	conds = appendHealthScopeCondition(conds, q, HealthScopeProvider, scopes.providerIDs)
+	conds = appendHealthScopeCondition(conds, q, HealthScopeModel, scopes.modelIDs)
+	conds = appendHealthScopeCondition(conds, q, HealthScopeRoute, scopes.routeIDs)
+	conds = appendHealthScopeCondition(conds, q, HealthScopeRouteTarget, scopes.routeTargetIDs)
+	conds = appendHealthScopeCondition(conds, q, HealthScopeKey, scopes.keyIDs)
+	if includeRouteStrategy {
+		conds = appendHealthScopeCondition(conds, q, HealthScopeRouteStrategy, scopes.routeIDs)
 	}
-	ids := make([]string, 0, len(keys))
-	for i := range keys {
-		if id := strings.TrimSpace(keys[i].Id); id != "" {
-			ids = append(ids, id)
-		}
+	if len(conds) == 0 {
+		return q
 	}
-	return ids, nil
+	if len(conds) == 1 {
+		return q.Filter(conds[0])
+	}
+	return q.Filter(sqlchemy.OR(conds...))
 }
