@@ -290,8 +290,14 @@ func (rm *SAiRoutingModel) PerformEnable(
 	query jsonutils.JSONObject,
 	input apis.PerformEnableInput,
 ) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(rm, ctx, userCred, true); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, rm, HealthScopeRouteTarget, rm.Id, true)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
+	}
+	if changed {
+		if err := recordRoutingTargetEnabledHealthEvent(rm, true, healthActionID("en-target", userCred)); err != nil {
+			log.Errorf("record enabled health event for ai_routing_model %s: %v", rm.Id, err)
+		}
 	}
 	return nil, nil
 }
@@ -302,10 +308,37 @@ func (rm *SAiRoutingModel) PerformDisable(
 	query jsonutils.JSONObject,
 	input apis.PerformDisableInput,
 ) (jsonutils.JSONObject, error) {
-	if err := db.EnabledPerformEnable(rm, ctx, userCred, false); err != nil {
+	changed, err := setResourceEnabled(ctx, userCred, rm, HealthScopeRouteTarget, rm.Id, false)
+	if err != nil {
 		return nil, errors.Wrap(err, "EnabledPerformEnable")
 	}
+	if changed {
+		if err := recordRoutingTargetEnabledHealthEvent(rm, false, healthActionID("dis-target", userCred)); err != nil {
+			log.Errorf("record disabled health event for ai_routing_model %s: %v", rm.Id, err)
+		}
+	}
 	return nil, nil
+}
+
+func (rm *SAiRoutingModel) PreUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	rm.SVirtualResourceBase.PreUpdate(ctx, userCred, query, data)
+	if data != nil && data.Contains("enabled") {
+		rememberResourceEnabledBeforeUpdate(HealthScopeRouteTarget, rm.Id)
+	}
+}
+
+func (rm *SAiRoutingModel) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	rm.SVirtualResourceBase.PostUpdate(ctx, userCred, query, data)
+	if data == nil || !data.Contains("enabled") {
+		return
+	}
+	before, ok := takeResourceEnabledBeforeUpdate(HealthScopeRouteTarget, rm.Id)
+	if !ok || before == rm.GetEnabled() {
+		return
+	}
+	if err := recordRoutingTargetEnabledHealthEvent(rm, rm.GetEnabled(), healthActionID("upd-target", userCred)); err != nil {
+		log.Errorf("record updated health event for ai_routing_model %s: %v", rm.Id, err)
+	}
 }
 
 func (rm *SAiRoutingModel) ValidateUpdateData(
@@ -545,6 +578,7 @@ func syncAiRoutingModels(
 		}
 		if entry, ok := existingByModel[item.AiModelId]; ok {
 			entry.SetModelManager(AiRoutingModelManager, entry)
+			wasEnabled := entry.GetEnabled()
 			name := fmt.Sprintf("%s-%s-%d", routing.Name, item.AiModelId, item.Priority)
 			if _, err := db.Update(entry, func() error {
 				entry.Priority = item.Priority
@@ -554,6 +588,11 @@ func syncAiRoutingModels(
 				return nil
 			}); err != nil {
 				return errors.Wrapf(err, "update ai_routing_model[%d]", i)
+			}
+			if wasEnabled != enabled {
+				if err := recordRoutingTargetEnabledHealthEvent(entry, enabled, healthActionID("set-target", userCred)); err != nil {
+					log.Errorf("record set-models health event for ai_routing_model %s: %v", entry.Id, err)
+				}
 			}
 			continue
 		}
