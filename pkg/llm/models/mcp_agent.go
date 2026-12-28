@@ -177,20 +177,22 @@ func (mcp *SMCPAgent) PostUpdate(ctx context.Context, userCred mcclient.TokenCre
 }
 
 func (mcp *SMCPAgent) GetAiproxyVirtualKey(ctx context.Context) (string, error) {
-	id := strings.TrimSpace(mcp.AiproxyVirtualKeyId)
-	if id == "" {
-		return "", errors.Wrap(httperrors.ErrInvalidStatus, "mcp agent has no aiproxy_virtual_key_id; update the agent to bind an AI gateway API key")
+	if err := mcp.ValidateLLMGatewayURL(ctx); err != nil {
+		return "", errors.Wrap(err, "validate llm_url")
 	}
+	if err := mcp.validateBoundAiproxyResources(ctx); err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(mcp.AiproxyVirtualKeyId)
 	session := aiproxyAdminSession(ctx)
 	if session == nil {
 		return "", errors.Wrap(httperrors.ErrInvalidStatus, "aiproxy admin session is nil")
 	}
-	resp, err := apmodules.AiVirtualKeys.Get(session, id, nil)
+	resp, err := apmodules.AiVirtualKeys.PerformAction(session, id, "reveal", nil)
 	if err != nil {
-		return "", errors.Wrapf(err, "get ai_virtual_key %s", id)
+		return "", errors.Wrapf(err, "reveal ai_virtual_key %s", id)
 	}
-	key, _ := resp.GetString("virtual_key")
-	key = strings.TrimSpace(key)
+	key := virtualKeyFromRevealResponse(resp)
 	if key == "" {
 		return "", errors.Wrapf(httperrors.ErrInvalidStatus, "ai_virtual_key %s has empty virtual_key", id)
 	}
@@ -240,8 +242,20 @@ func (man *SMCPAgentManager) ValidateCreateData(ctx context.Context, userCred mc
 		return input, errors.Wrap(httperrors.ErrInputParameter, "aiproxy_virtual_key_id is required")
 	}
 
+	input.LLMUrl = strings.TrimSpace(input.LLMUrl)
 	if len(input.LLMUrl) == 0 {
 		return input, errors.Wrap(httperrors.ErrInputParameter, "llm_url is required")
+	}
+	if err := validateMCPAgentLLMURL(ctx, input.LLMUrl); err != nil {
+		return input, err
+	}
+
+	projectId := ""
+	if ownerId != nil {
+		projectId = ownerId.GetProjectId()
+	}
+	if err := validateCallerCanBindAiproxyResources(ctx, userCred, projectId, input.AiProxyRoutingId, input.AiproxyVirtualKeyId); err != nil {
+		return input, err
 	}
 
 	input.LLMDriver = strings.ToLower(strings.TrimSpace(input.LLMDriver))
@@ -267,22 +281,19 @@ func (man *SMCPAgentManager) ValidateCreateData(ctx context.Context, userCred mc
 	return input, nil
 }
 
-func (man *SMCPAgentManager) ValidateUpdateData(ctx context.Context, userCred mcclient.TokenCredential, ownerId mcclient.IIdentityProvider, query jsonutils.JSONObject, input *api.MCPAgentUpdateInput) (*api.MCPAgentUpdateInput, error) {
-	var err error
-	input.SharableVirtualResourceCreateInput, err = man.SSharableVirtualResourceBaseManager.ValidateCreateData(ctx, userCred, ownerId, query, input.SharableVirtualResourceCreateInput)
-	if err != nil {
-		return input, errors.Wrap(err, "validate SharableVirtualResourceCreateInput")
-	}
-
+func validateMCPAgentUpdateInput(ctx context.Context, userCred mcclient.TokenCredential, projectId string, input *api.MCPAgentUpdateInput) (*api.MCPAgentUpdateInput, error) {
 	input.LLMId = nil
 	input.ApiKey = nil
 
+	routingId := ""
+	virtualKeyId := ""
 	if input.AiProxyRoutingId != nil {
 		trimmed := strings.TrimSpace(*input.AiProxyRoutingId)
 		if trimmed == "" {
 			return input, errors.Wrap(httperrors.ErrInputParameter, "aiproxy_routing_id is required")
 		}
 		input.AiProxyRoutingId = &trimmed
+		routingId = trimmed
 	}
 	if input.AiproxyVirtualKeyId != nil {
 		trimmed := strings.TrimSpace(*input.AiproxyVirtualKeyId)
@@ -290,6 +301,24 @@ func (man *SMCPAgentManager) ValidateUpdateData(ctx context.Context, userCred mc
 			return input, errors.Wrap(httperrors.ErrInputParameter, "aiproxy_virtual_key_id is required")
 		}
 		input.AiproxyVirtualKeyId = &trimmed
+		virtualKeyId = trimmed
+	}
+
+	if input.LLMUrl != nil {
+		trimmed := strings.TrimSpace(*input.LLMUrl)
+		if trimmed == "" {
+			return input, errors.Wrap(httperrors.ErrInputParameter, "llm_url is required")
+		}
+		if err := validateMCPAgentLLMURL(ctx, trimmed); err != nil {
+			return input, err
+		}
+		input.LLMUrl = &trimmed
+	}
+
+	if routingId != "" || virtualKeyId != "" {
+		if err := validateCallerCanBindAiproxyResources(ctx, userCred, projectId, routingId, virtualKeyId); err != nil {
+			return input, err
+		}
 	}
 
 	if input.LLMDriver != nil {
@@ -314,6 +343,14 @@ func (man *SMCPAgentManager) ValidateUpdateData(ctx context.Context, userCred mc
 	}
 
 	return input, nil
+}
+
+func (mcp *SMCPAgent) ValidateUpdateData(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, input api.MCPAgentUpdateInput) (api.MCPAgentUpdateInput, error) {
+	validated, err := validateMCPAgentUpdateInput(ctx, userCred, mcp.ProjectId, &input)
+	if err != nil {
+		return input, err
+	}
+	return *validated, nil
 }
 
 func (man *SMCPAgentManager) ListItemFilter(
@@ -354,8 +391,20 @@ func (manager *SMCPAgentManager) FetchCustomizeColumns(
 		rows[i].SharableVirtualResourceDetails = vrows[i]
 		if i < len(agents) {
 			rows[i].AiProxyRoutingId = agents[i].AiproxyRoutingId
-			rows[i].AiproxyVirtualKeyId = agents[i].AiproxyVirtualKeyId
 			rows[i].DefaultAgent = agents[i].DefaultAgent
+			keyId := agents[i].AiproxyVirtualKeyId
+			agent := &agents[i]
+			if i < len(objs) {
+				if obj, ok := objs[i].(*SMCPAgent); ok {
+					agent = obj
+					keyId = obj.AiproxyVirtualKeyId
+				}
+			}
+			if !mcpAgentCanViewVirtualKeyId(ctx, userCred, agent) {
+				keyId = ""
+				agent.AiproxyVirtualKeyId = ""
+			}
+			rows[i].AiproxyVirtualKeyId = keyId
 		}
 	}
 
