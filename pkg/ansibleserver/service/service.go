@@ -33,7 +33,7 @@ import (
 func StartService() {
 	opts := &options.Options
 	common_options.ParseOptions(opts, os.Args, "ansibleserver.conf", "ansibleserver")
-	if err := telegraf.WriteAnsibleVars(telegraf.AnsibleVarsPath); err != nil {
+	if err := telegraf.WriteAnsibleVars(telegraf.AnsibleVarsPath, telegraf.AnsiblePackageDir); err != nil {
 		log.Fatalf("generate shared telegraf Ansible vars: %v", err)
 	}
 
