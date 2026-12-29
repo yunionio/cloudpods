@@ -581,9 +581,9 @@ func scaleUp(ctx context.Context, userCred mcclient.TokenCredential, deployment 
 	createCtx := context.WithValue(ctx, appctx.APP_CONTEXT_KEY_AUTH_TOKEN, userCred)
 	handler := db.NewModelHandler(models.GetLLMManager())
 
-	llmSpec, err := models.BuildDeploymentResolvedGpuMemoryLLMSpec(ctx, userCred, deployment, llmSku)
+	llmSpec, err := models.BuildDeploymentLaunchLLMSpec(ctx, userCred, deployment, llmSku)
 	if err != nil {
-		return fmt.Errorf("resolve GPU memory utilization: %w", err)
+		return fmt.Errorf("resolve deployment launch spec: %w", err)
 	}
 	preferHosts := models.GetDeploymentPreferHosts(deployment, llmSku)
 

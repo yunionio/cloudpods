@@ -77,7 +77,14 @@ func patchBackfillReasoningContent(body *jsonutils.JSONDict, _ bool) {
 	}
 }
 
-// New returns the DeepSeek OpenAI-compatible provider with thinking-mode fixes.
+// Provider wraps the OpenAI-compatible provider with DeepSeek-specific protocol fixes.
+type Provider struct {
+	*openai.Compat
+}
+
+// New returns the DeepSeek provider with thinking-mode fixes.
 func New() providerapi.Provider {
-	return openai.NewCompat(api.ProviderKeyDeepseek, patchBackfillReasoningContent)
+	return &Provider{
+		Compat: openai.NewCompat(api.ProviderKeyDeepseek, patchBackfillReasoningContent),
+	}
 }
