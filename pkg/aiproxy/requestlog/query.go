@@ -180,13 +180,18 @@ func Match(rec *Record, q *Query) bool {
 		return false
 	}
 	if v := strings.ToLower(strings.TrimSpace(firstNonEmpty(q.Status, q.Result))); v != "" {
+		status := rec.Status()
 		switch v {
 		case "success":
-			if !rec.Success {
+			if status != StatusSuccess {
+				return false
+			}
+		case "degraded":
+			if status != StatusDegraded {
 				return false
 			}
 		case "failure", "failed":
-			if rec.Success {
+			if status != StatusFailure {
 				return false
 			}
 		}

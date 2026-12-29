@@ -103,8 +103,78 @@ func TestBuildDeploymentResolvedGpuMemoryLLMSpecSkipsExplicitSkuArg(t *testing.T
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if spec != nil {
-		t.Fatalf("expected nil spec when SKU already sets gpu-memory-utilization, got %#v", spec)
+	if spec == nil || spec.Vllm == nil || len(spec.Vllm.CustomizedArgs) != 1 {
+		t.Fatalf("expected only default max-model-len, got %#v", spec)
+	}
+	if arg := spec.Vllm.CustomizedArgs[0]; arg.Key != "max-model-len" || arg.Value != "8192" {
+		t.Fatalf("default context arg = %#v", arg)
+	}
+}
+
+func TestBuildDeploymentResolvedGpuMemoryLLMSpecSkipsDeploymentOverride(t *testing.T) {
+	auto := true
+	deploy := &SLLMDeployment{
+		AutoGpuMemoryUtilization: &auto,
+		BackendParameters:        []string{"--gpu-memory-utilization=0.82"},
+	}
+	sku := &SLLMSku{
+		LLMType: string(api.LLM_CONTAINER_VLLM),
+	}
+	spec, err := BuildDeploymentResolvedGpuMemoryLLMSpec(context.Background(), nil, deploy, sku)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if spec == nil || spec.Vllm == nil || len(spec.Vllm.CustomizedArgs) != 1 {
+		t.Fatalf("expected only default max-model-len, got %#v", spec)
+	}
+	if arg := spec.Vllm.CustomizedArgs[0]; arg.Key != "max-model-len" || arg.Value != "8192" {
+		t.Fatalf("default context arg = %#v", arg)
+	}
+}
+
+func TestBuildDeploymentLaunchLLMSpecWithExplicitOverrideKeepsContext(t *testing.T) {
+	deploy := &SLLMDeployment{
+		BackendParameters: []string{"--gpu-memory-utilization=0.50"},
+	}
+	sku := &SLLMSku{LLMType: string(api.LLM_CONTAINER_VLLM)}
+	spec, err := BuildDeploymentLaunchLLMSpec(context.Background(), nil, deploy, sku)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if spec == nil || spec.Vllm == nil {
+		t.Fatalf("expected launch spec, got %#v", spec)
+	}
+	values := map[string]string{}
+	for _, arg := range spec.Vllm.CustomizedArgs {
+		values[arg.Key] = arg.Value
+	}
+	if values["gpu-memory-utilization"] != "0.50" || values["max-model-len"] != "8192" {
+		t.Fatalf("launch args = %#v", values)
+	}
+}
+
+func TestBuildDeploymentResolvedGpuMemoryLLMSpecExplicitFieldKeepsContext(t *testing.T) {
+	util := 0.5
+	deploy := &SLLMDeployment{GpuMemoryUtilization: &util}
+	sku := &SLLMSku{LLMType: string(api.LLM_CONTAINER_VLLM)}
+	spec, err := BuildDeploymentResolvedGpuMemoryLLMSpec(context.Background(), nil, deploy, sku)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if spec == nil || spec.Vllm == nil || len(spec.Vllm.CustomizedArgs) != 2 {
+		t.Fatalf("expected gpu util + max-model-len, got %#v", spec)
+	}
+}
+
+func TestPreviewGpuMemoryParamUsesEngineSpec(t *testing.T) {
+	if got := previewGpuMemoryParam("vllm"); got != "gpu-memory-utilization" {
+		t.Fatalf("vllm param = %q", got)
+	}
+	if got := previewGpuMemoryParam("sglang"); got != "mem-fraction-static" {
+		t.Fatalf("sglang param = %q", got)
+	}
+	if got := previewGpuMemoryParam("ollama"); got != "" {
+		t.Fatalf("ollama param = %q", got)
 	}
 }
 

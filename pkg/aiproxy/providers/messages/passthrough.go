@@ -35,9 +35,17 @@ func (passthroughAdapter) BuildUpstreamRequest(ctx *providerapi.ChatContext, bod
 	if ctx == nil {
 		return nil, fmt.Errorf("nil chat context")
 	}
-	dup := jsonutils.NewDict()
+	var dup *jsonutils.JSONDict
 	if body != nil {
-		dup = body.Copy()
+		if patcher, ok := providers.Get(ctx.ProviderKey).(providerapi.AnthropicMessagesPatcher); ok {
+			dup = patcher.PatchAnthropicMessagesRequest(ctx, body)
+		}
+		if dup == nil {
+			dup = body.Copy()
+		}
+	}
+	if dup == nil {
+		dup = jsonutils.NewDict()
 	}
 	dup.Set("model", jsonutils.NewString(ctx.UpstreamModel))
 	if stream {

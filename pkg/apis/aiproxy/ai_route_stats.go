@@ -34,6 +34,8 @@ type AiRouteTargetStat struct {
 	Weight              int     `json:"weight"`
 	ConfiguredShare     float64 `json:"configured_share"`
 	Enabled             bool    `json:"enabled"`
+	HealthStatus        string  `json:"health_status,omitempty"`
+	HealthReason        string  `json:"health_reason,omitempty"`
 	IsHistoryOnly       bool    `json:"is_history_only"`
 	Requests            int64   `json:"requests"`
 	Successes           int64   `json:"successes"`
