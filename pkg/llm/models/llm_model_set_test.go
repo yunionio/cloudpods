@@ -338,7 +338,7 @@ func TestLLMModelSetManagerDualCatalog(t *testing.T) {
 		t.Fatalf("set count mismatch: hf=%d ms=%d", hfTotal, msTotal)
 	}
 
-	// Default (no source) prefers huggingface when both are available.
+	// Default (no source) prefers model_scope when both are available.
 	defaultSets, _ := m.ListSets(api.LLMModelSetListInput{Limit: 5})
 	if len(defaultSets) == 0 {
 		t.Fatal("default ListSets returned no sets")
@@ -348,8 +348,8 @@ func TestLLMModelSetManagerDualCatalog(t *testing.T) {
 			if sp.Source == "ollama" {
 				continue
 			}
-			if sp.Source != api.LLM_MODEL_SOURCE_HUGGINGFACE {
-				t.Fatalf("default source spec %q has source %q, want huggingface", sp.Id, sp.Source)
+			if sp.Source != api.LLM_MODEL_SOURCE_MODEL_SCOPE {
+				t.Fatalf("default source spec %q has source %q, want model_scope", sp.Id, sp.Source)
 			}
 		}
 	}

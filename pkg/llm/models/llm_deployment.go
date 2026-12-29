@@ -15,6 +15,7 @@ import (
 	"yunion.io/x/onecloud/pkg/cloudcommon/db"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db/taskman"
 	"yunion.io/x/onecloud/pkg/httperrors"
+	"yunion.io/x/onecloud/pkg/llm/launchparams"
 	"yunion.io/x/onecloud/pkg/llm/options"
 	"yunion.io/x/onecloud/pkg/llm/scheduler"
 	"yunion.io/x/onecloud/pkg/mcclient"
@@ -97,6 +98,14 @@ type SLLMDeployment struct {
 	// distributed_inference (single-node pipeline parallelism).
 	PipelineParallelSize int `nullable:"false" default:"0" list:"user" create:"optional" update:"user"`
 
+	// BackendParameters stores deployment-level startup argument overrides.
+	// They are merged after SKU/model-preset parameters and before platform-owned flags.
+	BackendParameters []string `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional" update:"user"`
+
+	// BackendEnvs stores deployment-level environment variable overrides.
+	// They are merged last into the primary inference container.
+	BackendEnvs *api.Envs `charset:"utf8" nullable:"true" list:"user" create:"optional" update:"user"`
+
 	// ReconcileFailures counts consecutive distributed replica group creation
 	// failures. Automatic reconcile pauses once it reaches
 	// MaxDeploymentReconcileFailures so a broken runtime does not churn pods
@@ -146,6 +155,11 @@ type SLLMDeployment struct {
 	PDConfig *api.PDDisaggregationConfig `charset:"utf8" length:"long" nullable:"true" list:"user" create:"optional" update:"user"`
 	// Router /workers membership reconcile status for PD deployments.
 	PDMembershipStatus string `width:"32" charset:"ascii" nullable:"true" default:"disabled" list:"user"`
+
+	// pendingLaunchConfigLog carries the launch-config diff computed in
+	// PreUpdate so PostUpdate can emit one consolidated operation log after the
+	// database update succeeds.
+	pendingLaunchConfigLog string
 }
 
 // OwnerKind implements ILLMService.
@@ -249,6 +263,12 @@ func (man *SLLMDeploymentManager) ValidateCreateData(
 		return input, errors.Wrap(err, "validate VirtualResourceCreateInput")
 	}
 
+	envs, err := normalizeDeploymentBackendEnvs(input.BackendEnvs)
+	if err != nil {
+		return input, err
+	}
+	input.BackendEnvs = envs
+
 	// Validate SKU mode: exactly one of LLMSkuId or SkuSpec must be set
 	if len(input.LLMSkuId) > 0 && input.SkuSpec != nil {
 		return input, errors.Wrap(httperrors.ErrInputParameter, "llm_sku_id and sku_spec are mutually exclusive")
@@ -282,6 +302,9 @@ func (man *SLLMDeploymentManager) ValidateCreateData(
 			}
 		}
 		if err := ValidateDeploymentDevices(lSku.LLMType, lSku); err != nil {
+			return input, err
+		}
+		if err := validateDeploymentBackendParameters(lSku.LLMType, input.BackendParameters); err != nil {
 			return input, err
 		}
 		input.LLMSkuId = lSku.GetId()
@@ -335,6 +358,9 @@ func (man *SLLMDeploymentManager) ValidateCreateData(
 			}
 		}
 		if err := ValidateDeploymentDevices(input.SkuSpec.LLMType, skuInput); err != nil {
+			return input, err
+		}
+		if err := validateDeploymentBackendParameters(input.SkuSpec.LLMType, input.BackendParameters); err != nil {
 			return input, err
 		}
 		if err := validateDeploymentParallelMode(
@@ -601,6 +627,26 @@ func validateInferenceDeploymentUpdate(
 		}
 	}
 
+	if input.BackendParameters != nil {
+		llmType := ""
+		if model.LLMSkuId != "" {
+			if skuObj, err := GetLLMSkuManager().FetchById(model.LLMSkuId); err == nil {
+				llmType = skuObj.(*SLLMSku).LLMType
+			}
+		}
+		if err := validateDeploymentBackendParameters(llmType, *input.BackendParameters); err != nil {
+			return input, err
+		}
+	}
+
+	if input.BackendEnvs != nil {
+		envs, err := normalizeDeploymentBackendEnvs(*input.BackendEnvs)
+		if err != nil {
+			return input, err
+		}
+		input.BackendEnvs = &envs
+	}
+
 	if input.DistributedInference != nil && *input.DistributedInference {
 		llmType := ""
 		if model.LLMSkuId != "" {
@@ -803,6 +849,10 @@ func (man *SLLMDeploymentManager) FetchCustomizeColumns(
 		res[i].Nnodes = models[i].Nnodes
 		res[i].ParallelMode = api.NormalizeLLMDeploymentParallelMode(models[i].ParallelMode)
 		res[i].PipelineParallelSize = models[i].PipelineParallelSize
+		res[i].BackendParameters = append([]string(nil), models[i].BackendParameters...)
+		if models[i].BackendEnvs != nil {
+			res[i].BackendEnvs = append(api.Envs(nil), (*models[i].BackendEnvs)...)
+		}
 		res[i].GpuMemoryUtilization = models[i].GpuMemoryUtilization
 		res[i].AutoGpuMemoryUtilization = models[i].AutoGpuMemoryUtilization
 		res[i].RestartOnError = models[i].RestartOnError
@@ -1358,15 +1408,34 @@ func (model *SLLMDeployment) StartSyncReplicasTask(ctx context.Context, userCred
 	return task.ScheduleRun(nil)
 }
 
+// PreUpdate computes the launch-config diff before the row is updated so
+// PostUpdate can emit one consolidated operation log after success.
+func (model *SLLMDeployment) PreUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
+	model.pendingLaunchConfigLog = ""
+	if dataDict, ok := data.(*jsonutils.JSONDict); ok {
+		input := api.LLMDeploymentUpdateInput{}
+		if err := dataDict.Unmarshal(&input); err == nil {
+			model.pendingLaunchConfigLog = buildDeploymentLaunchConfigUpdateLog(model, &input)
+		}
+	}
+	model.SVirtualResourceBase.PreUpdate(ctx, userCred, query, data)
+}
+
 // PostUpdate reconciles the deployment after a user update.
 func (model *SLLMDeployment) PostUpdate(ctx context.Context, userCred mcclient.TokenCredential, query jsonutils.JSONObject, data jsonutils.JSONObject) {
 	model.SVirtualResourceBase.PostUpdate(ctx, userCred, query, data)
-	if err := inferenceDeploymentPostUpdate(ctx, userCred, model, data); err != nil {
+	launchNotes := model.pendingLaunchConfigLog
+	model.pendingLaunchConfigLog = ""
+	if launchNotes != "" {
+		db.OpsLog.LogEvent(model, db.ACT_UPDATE, launchNotes, userCred)
+		logclient.AddActionLogWithContext(ctx, model, logclient.ACT_UPDATE, launchNotes, userCred, true)
+	}
+	if err := inferenceDeploymentPostUpdate(ctx, userCred, model, data, launchNotes != ""); err != nil {
 		log.Errorf("SLLMDeployment.PostUpdate %s: %s", model.Id, err)
 	}
 }
 
-func inferenceDeploymentPostUpdate(ctx context.Context, userCred mcclient.TokenCredential, model *SLLMDeployment, data jsonutils.JSONObject) error {
+func inferenceDeploymentPostUpdate(ctx context.Context, userCred mcclient.TokenCredential, model *SLLMDeployment, data jsonutils.JSONObject, launchConfigChanged bool) error {
 	if cfg := model.GetExtendedKVCache(); cfg != nil {
 		if _, err := db.Update(model, func() error {
 			model.CacheServiceId = cfg.CacheServiceId
@@ -1395,6 +1464,11 @@ func inferenceDeploymentPostUpdate(ctx context.Context, userCred mcclient.TokenC
 		}
 		if err := model.StartRestartTask(ctx, userCred, true); err != nil {
 			log.Warningf("SLLMDeployment.PostUpdate restart for cache change: %s", err)
+		}
+	}
+	if launchConfigChanged && !data.Contains("extended_kv_cache") && jsonutils.QueryBoolean(data, "restart_instances", true) {
+		if err := model.restartAfterLaunchConfigUpdate(ctx, userCred); err != nil {
+			log.Warningf("SLLMDeployment.PostUpdate restart after launch config update: %s", err)
 		}
 	}
 	// Any placement-affecting change is an explicit retry: clear the paused
@@ -1536,16 +1610,45 @@ func (model *SLLMDeployment) PerformRestart(
 }
 
 func (model *SLLMDeployment) StartRestartTask(ctx context.Context, userCred mcclient.TokenCredential, force bool) error {
+	return model.StartRestartTaskWithReason(ctx, userCred, force, "")
+}
+
+// StartRestartTaskWithReason starts the deployment restart task and records
+// why the restart was triggered (e.g. launch_config_update).
+func (model *SLLMDeployment) StartRestartTaskWithReason(ctx context.Context, userCred mcclient.TokenCredential, force bool, reason string) error {
 	model.SetStatus(ctx, userCred, api.LLM_DEPLOYMENT_STATUS_RESTARTING, "")
 	params := jsonutils.NewDict()
 	if force {
 		params.Set("force", jsonutils.JSONTrue)
+	}
+	if reason = strings.TrimSpace(reason); reason != "" {
+		params.Set("reason", jsonutils.NewString(reason))
 	}
 	task, err := taskman.TaskManager.NewTask(ctx, "LLMDeploymentRestartTask", model, userCred, params, "", "", nil)
 	if err != nil {
 		return errors.Wrap(err, "NewTask LLMDeploymentRestartTask")
 	}
 	return task.ScheduleRun(nil)
+}
+
+// restartAfterLaunchConfigUpdate restarts existing replicas so the updated
+// launch configuration is applied, skipping deployments without restartable
+// instances (e.g. scaled to zero).
+func (model *SLLMDeployment) restartAfterLaunchConfigUpdate(ctx context.Context, userCred mcclient.TokenCredential) error {
+	input := &api.LLMDeploymentRestartInput{}
+	force := false
+	if err := model.ValidateRestartInput(ctx, userCred, input); err != nil {
+		input.Force = true
+		if forceErr := model.ValidateRestartInput(ctx, userCred, input); forceErr != nil {
+			log.Infof("SLLMDeployment: skip auto restart after launch config update for %s: %v", model.Id, err)
+			return nil
+		}
+		force = true
+	}
+	if err := model.StartRestartTaskWithReason(ctx, userCred, force, "launch_config_update"); err != nil {
+		return errors.Wrap(err, "StartRestartTaskWithReason")
+	}
+	return nil
 }
 
 // canScaleDeploymentReplicasStatus reports whether start/stop (replica scale) is allowed.
@@ -2091,6 +2194,16 @@ func (deploy *SLLMDeployment) CheckReconcileBudget() error {
 		return errors.Errorf(
 			"automatic reconcile paused after %d consecutive distributed group failures; fix the runtime issue, then restart or scale the deployment",
 			deploy.ReconcileFailures)
+	}
+	return nil
+}
+
+func validateDeploymentBackendParameters(llmType string, params []string) error {
+	if len(params) == 0 {
+		return nil
+	}
+	if err := launchparams.ValidateDeploymentParameters(llmType, params); err != nil {
+		return errors.Wrap(httperrors.ErrInputParameter, err.Error())
 	}
 	return nil
 }

@@ -26,10 +26,17 @@ func localPathTestSku() *SLLMSku {
 func TestSkuCanAutoGpuMemoryUtilizationLocalPath(t *testing.T) {
 	localSku := localPathTestSku()
 	if skuCanAutoGpuMemoryUtilization(localSku) {
-		t.Fatal("local_path SKU should not allow auto GPU util")
+		t.Fatal("uncached local_path SKU should not allow auto GPU util")
 	}
 	if !skuCanAutoGpuMemoryUtilization(nil) {
 		t.Fatal("nil sku should keep legacy default true")
+	}
+	localSku.Properties = map[string]string{
+		localModelInspectPathProperty: localSku.LocalPath,
+		localModelWeightProperty:      "1073741824",
+	}
+	if !skuCanAutoGpuMemoryUtilization(localSku) {
+		t.Fatal("cached local_path SKU should allow auto GPU util")
 	}
 }
 
@@ -52,10 +59,17 @@ func TestDisableDeploymentAutoGpuMemoryUtilizationForLocalPath(t *testing.T) {
 	}
 }
 
-func TestMaxMountedModelVramRequirementMBLocalPathRejected(t *testing.T) {
+func TestDisableDeploymentAutoGpuMemoryUtilizationForLocalPathAllowsCachedWeight(t *testing.T) {
+	input := &api.LLMDeploymentCreateInput{
+		AutoGpuMemoryUtilization: func() *bool { v := true; return &v }(),
+	}
 	sku := localPathTestSku()
-	_, err := maxMountedModelVramRequirementMB(sku)
-	if err == nil {
-		t.Fatal("expected error for local_path SKU auto GPU util")
+	sku.Properties = map[string]string{
+		localModelInspectPathProperty: sku.LocalPath,
+		localModelWeightProperty:      "1073741824",
+	}
+	disableDeploymentAutoGpuMemoryUtilizationForLocalPath(input, sku)
+	if input.AutoGpuMemoryUtilization == nil || !*input.AutoGpuMemoryUtilization {
+		t.Fatalf("expected cached local_path SKU to keep auto GPU util, got %v", input.AutoGpuMemoryUtilization)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 
+	"yunion.io/x/pkg/errors"
+
 	commonapi "yunion.io/x/onecloud/pkg/apis"
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 	"yunion.io/x/onecloud/pkg/apis/llm"
@@ -135,6 +137,12 @@ type ILLMPodProfile interface {
 	PodProfile(llm *SLLM, sku *SLLMSku) PodProfile
 }
 
+// ILLMContainerLaunchPreview is implemented by inference drivers that can
+// resolve their effective startup arguments without creating a container.
+type ILLMContainerLaunchPreview interface {
+	PreviewLaunch(ctx context.Context, userCred mcclient.TokenCredential, req *llm.LLMLaunchPreviewRequest) (*llm.LLMLaunchPreviewOutput, error)
+}
+
 type ILLMContainerMCPAgent interface {
 	GetLLMAccessUrlInfo(ctx context.Context, userCred mcclient.TokenCredential, llm *SLLM, input *LLMAccessInfoInput) (*llm.LLMAccessUrlInfo, error)
 }
@@ -184,6 +192,15 @@ func GetDriverPodContainers(ctx context.Context, drv ILLMContainerDriver, llm *S
 		}
 		AppendLLMSkuVolumeMounts(containers, llmBase, &sku.SLLMSkuBase, nil)
 		AppendLLMSkuEnvs(containers, &sku.SLLMSkuBase)
+	}
+	if llm != nil && llm.DeploymentId() != "" && !llm.IsPDRouter() {
+		depObj, err := GetLLMDeploymentManager().FetchById(llm.DeploymentId())
+		if err != nil {
+			return nil, errors.Wrap(err, "fetch deployment for backend envs")
+		}
+		if deploy, ok := depObj.(*SLLMDeployment); ok {
+			AppendDeploymentBackendEnvs(containers, deploy.BackendEnvs)
+		}
 	}
 	return containers, nil
 }
