@@ -50,7 +50,6 @@ import (
 	deployapi "yunion.io/x/onecloud/pkg/hostman/hostdeployer/apis"
 	"yunion.io/x/onecloud/pkg/hostman/hostdeployer/deployclient"
 	"yunion.io/x/onecloud/pkg/hostman/hostinfo"
-	"yunion.io/x/onecloud/pkg/hostman/hostinfo/hostbridge"
 	"yunion.io/x/onecloud/pkg/hostman/hostinfo/hostconsts"
 	"yunion.io/x/onecloud/pkg/hostman/hostutils"
 	"yunion.io/x/onecloud/pkg/hostman/isolated_device"
@@ -807,7 +806,7 @@ func (s *SKVMGuestInstance) asyncScriptStart(ctx context.Context, params interfa
 		return nil, errors.Wrap(err, "asyncScriptStart init desc")
 	}
 
-	hostbridge.CleanDeletedPorts(options.HostOptions.BridgeDriver)
+	//hostbridge.CleanDeletedPorts(options.HostOptions.BridgeDriver)
 	time.Sleep(100 * time.Millisecond)
 
 	var isStarted, tried = false, 0
@@ -2164,6 +2163,9 @@ func (s *SKVMGuestInstance) CleanDirtyGuest(ctx context.Context) error {
 		s.ForceStop()
 		time.Sleep(time.Second * 1)
 	}
+	if err := s.cleanupGuestNics(); err != nil {
+		log.Errorf("failed to clean guest nics before deleting dirty guest %s: %v", s.GetName(), err)
+	}
 	return s.Delete(ctx, false, true)
 }
 
@@ -2172,15 +2174,37 @@ func (s *SKVMGuestInstance) StartDelete(ctx context.Context, migrated bool) erro
 		s.ForceStop()
 		time.Sleep(time.Second * 1)
 	}
-	// ensure interface down
-	for i := range s.Desc.Nics {
-		scriptPath := s.getNicDownScriptPath(s.Desc.Nics[i])
-		out, err := procutils.NewRemoteCommandAsFarAsPossible("bash", scriptPath).Output()
-		if err != nil {
-			log.Errorf("failed run nic down script %s: %s", out, err)
-		}
+	if err := s.cleanupGuestNics(); err != nil {
+		log.Errorf("failed to clean guest nics before deleting guest %s: %v", s.GetName(), err)
 	}
 	return s.Delete(ctx, migrated, false)
+}
+
+// Keep the guest directory on failure so cleanup can be retried with its desc.
+func (s *SKVMGuestInstance) cleanupGuestNics() error {
+	var errs []error
+	for _, nic := range s.Desc.Nics {
+		dev := s.manager.GetHost().GetBridgeDev(nic.Bridge)
+		if dev == nil {
+			bridge := nic.Bridge
+			if nic.Vpc.Provider == api.VPC_PROVIDER_OVN {
+				bridge = options.HostOptions.OvnIntegrationBridge
+			}
+			out, err := procutils.NewRemoteCommandAsFarAsPossible(
+				"ovs-vsctl", "--", "--if-exists", "del-port", bridge, nic.Ifname,
+			).Output()
+			if err != nil {
+				errs = append(errs, errors.Wrapf(err, "remove nic %s from bridge %s: %s", nic.Ifname, bridge, out))
+			}
+			continue
+		}
+		scriptPath := s.getNicDownScriptPath(nic)
+		out, err := procutils.NewRemoteCommandAsFarAsPossible("bash", scriptPath).Output()
+		if err != nil {
+			errs = append(errs, errors.Wrapf(err, "run nic down script %s: %s", scriptPath, out))
+		}
+	}
+	return errors.NewAggregate(errs)
 }
 
 func (s *SKVMGuestInstance) ForceStop() bool {
