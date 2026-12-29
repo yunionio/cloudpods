@@ -78,6 +78,155 @@ type aiRouteAttemptAggregate struct {
 	LastErrorMessage string
 }
 
+const (
+	aiRouteHealthStatusAvailable   = "available"
+	aiRouteHealthStatusUnavailable = "unavailable"
+	aiRouteHealthMessageMaxLen     = 400
+)
+
+type aiRouteCredentialIssue struct {
+	reason   string
+	detail   string
+	priority int
+	failedAt time.Time
+}
+
+func truncateAiRouteHealthMessage(value string) string {
+	runes := []rune(strings.TrimSpace(value))
+	if len(runes) <= aiRouteHealthMessageMaxLen {
+		return string(runes)
+	}
+	return string(runes[:aiRouteHealthMessageMaxLen])
+}
+
+func formatAiRouteHealthReason(reason, detail string) string {
+	reason = strings.TrimSpace(reason)
+	detail = truncateAiRouteHealthMessage(detail)
+	if reason == "" {
+		return detail
+	}
+	if detail == "" {
+		return reason
+	}
+	return reason + ": " + detail
+}
+
+func aiRouteCredentialIssueFromKey(key *SAiKey, modelKey string, now time.Time) *aiRouteCredentialIssue {
+	if key == nil {
+		return nil
+	}
+	if !aiKeyAcceptsModel(key, modelKey) {
+		return &aiRouteCredentialIssue{reason: "no_enabled_credential", detail: "no credential allows this model", priority: 0}
+	}
+	label := strings.TrimSpace(aiKeyLabel(key))
+	if label == "?" {
+		label = ""
+	}
+	if !key.GetEnabled() || key.Weight <= 0 || strings.TrimSpace(key.GetSecret()) == "" {
+		return &aiRouteCredentialIssue{reason: "no_enabled_credential", detail: label, priority: 0}
+	}
+	health := deriveAiKeyHealth(key)
+	issue := &aiRouteCredentialIssue{failedAt: health.LastFailureAt}
+	switch health.Status {
+	case HealthStatusInvalid:
+		issue.reason = "credential_invalid"
+		issue.priority = 3
+	case HealthStatusQuotaExhausted:
+		issue.reason = "credential_quota_exhausted"
+		issue.priority = 2
+	case HealthStatusCooldown:
+		issue.reason = "credential_cooldown"
+		issue.priority = 1
+	default:
+		if !health.CooldownUntil.IsZero() && health.CooldownUntil.After(now) {
+			issue.reason = "credential_cooldown"
+			issue.priority = 1
+		} else {
+			return nil
+		}
+	}
+	parts := make([]string, 0, 2)
+	if label != "" {
+		parts = append(parts, label)
+	}
+	errorText := strings.TrimSpace(health.LastError)
+	if errorText == "" {
+		errorText = strings.TrimSpace(health.ReasonClass)
+	}
+	if health.LastStatusCode > 0 {
+		if errorText != "" {
+			parts = append(parts, fmt.Sprintf("HTTP %d: %s", health.LastStatusCode, errorText))
+		} else {
+			parts = append(parts, fmt.Sprintf("HTTP %d", health.LastStatusCode))
+		}
+	} else if errorText != "" {
+		parts = append(parts, errorText)
+	}
+	if issue.reason == "credential_cooldown" && !health.CooldownUntil.IsZero() && health.CooldownUntil.After(now) {
+		parts = append(parts, "cooldown until "+health.CooldownUntil.UTC().Format(time.RFC3339))
+	}
+	issue.detail = strings.Join(parts, ": ")
+	return issue
+}
+
+func evaluateAiRouteTargetHealth(entry *SAiRoutingModel, model *SAiModel, provider *SAiProvider, readiness *aiProviderReadiness, now time.Time) (string, string) {
+	if entry == nil || !entry.Enabled.IsTrue() {
+		return aiRouteHealthStatusUnavailable, "target_disabled"
+	}
+	if model == nil {
+		return aiRouteHealthStatusUnavailable, "target_model_missing"
+	}
+	if !model.GetEnabled() {
+		return aiRouteHealthStatusUnavailable, "target_model_disabled"
+	}
+	if provider == nil {
+		return aiRouteHealthStatusUnavailable, "target_provider_missing"
+	}
+	providerEnabled := provider.GetEnabled()
+	if readiness != nil {
+		providerEnabled = readiness.Enabled
+	}
+	if !providerEnabled {
+		return aiRouteHealthStatusUnavailable, "target_provider_disabled"
+	}
+	var keys []*SAiKey
+	if readiness != nil {
+		keys = readiness.Keys
+	}
+	if providerHasUsableCredentialFromKeys(keys, model.ModelKey, now) {
+		return aiRouteHealthStatusAvailable, ""
+	}
+	if len(keys) == 0 {
+		return aiRouteHealthStatusUnavailable, "no_enabled_credential"
+	}
+	var best *aiRouteCredentialIssue
+	hasModelRejectedKey := false
+	for _, key := range keys {
+		if key == nil {
+			continue
+		}
+		if !aiKeyAcceptsModel(key, model.ModelKey) {
+			hasModelRejectedKey = true
+			continue
+		}
+		issue := aiRouteCredentialIssueFromKey(key, model.ModelKey, now)
+		if issue == nil {
+			// A usable key should have been caught above; keep fallback for safety.
+			return aiRouteHealthStatusAvailable, ""
+		}
+		if best == nil || issue.priority > best.priority || (issue.priority == best.priority && issue.failedAt.After(best.failedAt)) {
+			best = issue
+		}
+	}
+	if best == nil {
+		if hasModelRejectedKey {
+			return aiRouteHealthStatusUnavailable, formatAiRouteHealthReason("no_enabled_credential", "no credential allows this model")
+		}
+		return aiRouteHealthStatusUnavailable, "no_enabled_credential"
+	}
+	return aiRouteHealthStatusUnavailable, formatAiRouteHealthReason(best.reason, best.detail)
+}
+
 func queryAiRouteAttemptRecords(ctx context.Context, routeID string, since, until time.Time, limit int) ([]chatlog.Record, bool, error) {
 	if limit <= 0 {
 		limit = maxAiRouteAttemptRecordScan
@@ -271,7 +420,7 @@ func fetchAiRouteStatsModels(modelIDs []string) (map[string]*SAiModel, error) {
 		return out, nil
 	}
 	rows := make([]SAiModel, 0, len(ids))
-	if err := AiModelManager.RawQuery("id", "name", "model_key", "ai_provider_id").In("id", ids).All(&rows); err != nil {
+	if err := AiModelManager.RawQuery("id", "name", "model_key", "ai_provider_id", "enabled").In("id", ids).All(&rows); err != nil {
 		return nil, errors.Wrap(err, "list ai_models for route stats")
 	}
 	for i := range rows {
@@ -287,7 +436,7 @@ func fetchAiRouteStatsProviders(providerIDs []string) (map[string]*SAiProvider, 
 		return out, nil
 	}
 	rows := make([]SAiProvider, 0, len(ids))
-	if err := AiProviderManager.RawQuery("id", "name", "provider_key").In("id", ids).All(&rows); err != nil {
+	if err := AiProviderManager.RawQuery("id", "name", "provider_key", "enabled").In("id", ids).All(&rows); err != nil {
 		return nil, errors.Wrap(err, "list ai_providers for route stats")
 	}
 	for i := range rows {
@@ -308,6 +457,7 @@ func buildAiRouteTargetStats(
 	entries []SAiRoutingModel,
 	modelsById map[string]*SAiModel,
 	providersById map[string]*SAiProvider,
+	providerReadiness map[string]*aiProviderReadiness,
 	rollups []aiRouteTargetRollupRow,
 	attemptAggs []aiRouteAttemptAggregate,
 	since, until time.Time,
@@ -323,6 +473,7 @@ func buildAiRouteTargetStats(
 		out.ModelKey = routing.ModelKey
 	}
 
+	now := time.Now().UTC()
 	accumByKey := make(map[string]*aiRouteTargetAccum, len(entries)+len(rollups))
 	tierWeightSums := make(map[int]int)
 	for i := range entries {
@@ -354,10 +505,14 @@ func buildAiRouteTargetStats(
 			stat.ModelKey = strings.TrimSpace(mdl.ModelKey)
 			stat.ModelName = strings.TrimSpace(mdl.Name)
 		}
-		if prov := providersById[providerID]; prov != nil {
+		prov := providersById[providerID]
+		if prov != nil {
 			stat.ProviderKey = strings.TrimSpace(prov.ProviderKey)
 			stat.ProviderName = strings.TrimSpace(prov.Name)
 		}
+		healthStatus, healthReason := evaluateAiRouteTargetHealth(entry, mdl, prov, providerReadiness[providerID], now)
+		stat.HealthStatus = healthStatus
+		stat.HealthReason = healthReason
 		accumByKey[key] = &aiRouteTargetAccum{stat: stat}
 		if enabled {
 			tierWeightSums[entry.Priority] += weight
@@ -610,7 +765,11 @@ func (routing *SAiRouting) PerformTargetStats(
 	if err != nil {
 		return nil, err
 	}
-	out := buildAiRouteTargetStats(routing, entries, modelsById, providersById, rollups, attemptAggs, since, until)
+	providerReadiness, err := buildAiProviderReadinessMap(providerIDs)
+	if err != nil {
+		return nil, errors.Wrap(err, "build provider readiness for route stats")
+	}
+	out := buildAiRouteTargetStats(routing, entries, modelsById, providersById, providerReadiness, rollups, attemptAggs, since, until)
 	out.Truncated = truncated
 	return jsonutils.Marshal(out), nil
 }

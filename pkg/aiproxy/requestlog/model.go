@@ -168,6 +168,52 @@ type Record struct {
 	Attempts []AttemptRecord `json:"attempts,omitempty"`
 }
 
+const (
+	StatusSuccess  = "success"
+	StatusDegraded = "degraded"
+	StatusFailure  = "failure"
+)
+
+// HasFailedBusinessAttempt reports whether the request had a failed business
+// attempt before eventually succeeding through retry/fallback.
+func (r *Record) HasFailedBusinessAttempt() bool {
+	if r == nil {
+		return false
+	}
+	for i := range r.Attempts {
+		att := &r.Attempts[i]
+		if strings.EqualFold(strings.TrimSpace(att.Stage), "resolve") {
+			continue
+		}
+		outcome := strings.ToLower(strings.TrimSpace(att.Outcome))
+		if outcome == "skipped" {
+			continue
+		}
+		if outcome == "failure" {
+			return true
+		}
+		if outcome == "" && (att.ErrorCode != "" || att.ErrorClass != "" || att.HttpStatus >= 400) {
+			return true
+		}
+	}
+	return false
+}
+
+// Status derives the user-visible request status from the final outcome and
+// attempt history: degraded means the request succeeded after retry/failover.
+func (r *Record) Status() string {
+	if r == nil {
+		return StatusFailure
+	}
+	if !r.Success {
+		return StatusFailure
+	}
+	if r.HasFallback || r.FallbackCount > 0 || r.HasFailedBusinessAttempt() {
+		return StatusDegraded
+	}
+	return StatusSuccess
+}
+
 // Normalize sets defaults required before a record is persisted.
 func (r *Record) Normalize() {
 	if r == nil {

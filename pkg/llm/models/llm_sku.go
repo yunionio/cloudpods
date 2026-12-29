@@ -279,6 +279,7 @@ func (man *SLLMSkuManager) ValidateCreateData(ctx context.Context, userCred mccl
 		return input, errors.Wrapf(httperrors.ErrMissingParameter,
 			"volumes (data disk) is required for llm_type %q", input.LLMType)
 	}
+	sanitizeLocalModelWeightCacheProperties(input.Properties)
 	applySkuCgroupLimitDefaults(input)
 
 	drv, err := GetLLMContainerDriverWithError(api.LLMContainerType(input.LLMType))
@@ -338,6 +339,11 @@ func (sku *SLLMSku) CustomizeCreate(ctx context.Context, userCred mcclient.Token
 
 func (sku *SLLMSku) PostCreate(ctx context.Context, userCred mcclient.TokenCredential, ownerId mcclient.IIdentityProvider, query jsonutils.JSONObject, data jsonutils.JSONObject) {
 	sku.SSharableVirtualResourceBase.PostCreate(ctx, userCred, ownerId, query, data)
+	if SkuHasLocalHostPathModel(sku) {
+		// Inspecting a host-mounted local model directory can be slow; keep it
+		// out of the create request path and publish the result asynchronously.
+		go inspectLocalModelWeightAsync(sku.Id)
+	}
 	input := api.LLMSkuCreateInput{}
 	if data == nil || data.Unmarshal(&input) != nil || input.ModelSpec == nil {
 		return
@@ -891,6 +897,7 @@ func (sku *SLLMSku) ValidateUpdateData(ctx context.Context, userCred mcclient.To
 	if err := validateLocalPathSkuUpdatePreferHosts(ctx, userCred, sku, &input); err != nil {
 		return input, err
 	}
+	sanitizeLocalModelWeightCacheForUpdate(sku, &input)
 
 	if input.Categories != nil {
 		if err := api.ValidateLLMModelCategories(*input.Categories); err != nil {

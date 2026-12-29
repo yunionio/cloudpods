@@ -34,7 +34,20 @@ const (
 	maxAiKeyGenerateBaseLen = maxAiKeyNameLen - 8
 )
 
-func normalizeProviderCreateKey(key *api.AiProviderCreateKeyInput) (*api.AiProviderCreateKeyInput, error) {
+func providerDefaultCredentialName(providerName string) string {
+	name := strings.TrimSpace(providerName)
+	if name == "" {
+		return ""
+	}
+	suffix := "-key"
+	maxBaseLen := maxAiKeyGenerateBaseLen - len(suffix)
+	if len(name) > maxBaseLen {
+		name = name[:maxBaseLen]
+	}
+	return name + suffix
+}
+
+func normalizeProviderCreateKey(key *api.AiProviderCreateKeyInput, defaultName string) (*api.AiProviderCreateKeyInput, error) {
 	if key == nil {
 		return nil, nil
 	}
@@ -43,6 +56,9 @@ func normalizeProviderCreateKey(key *api.AiProviderCreateKeyInput) (*api.AiProvi
 		return nil, errors.Wrap(httperrors.ErrInputParameter, "key.secret is required")
 	}
 	name := strings.TrimSpace(key.Name)
+	if name == "" {
+		name = strings.TrimSpace(defaultName)
+	}
 	if name == "" {
 		name = "default"
 	}
@@ -97,7 +113,7 @@ func normalizeProviderCreateBundleInput(input *api.AiProviderCreateInput) (*api.
 		out.Key = &api.AiProviderCreateKeyInput{Secret: out.Secret}
 	}
 	if out.Key != nil {
-		key, err := normalizeProviderCreateKey(out.Key)
+		key, err := normalizeProviderCreateKey(out.Key, providerDefaultCredentialName(out.GenerateName))
 		if err != nil {
 			return nil, err
 		}
