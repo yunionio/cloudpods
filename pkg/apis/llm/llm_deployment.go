@@ -258,6 +258,12 @@ type LLMDeploymentCreateInput struct {
 	// Overrides the SKU backend parameters; valid without
 	// distributed_inference (single-node pipeline parallelism).
 	PipelineParallelSize int `json:"pipeline_parallel_size,omitempty"`
+	// Deployment-level backend startup parameter overrides (e.g. --max-model-len=8192).
+	// Values are merged after the SKU/catalog preset and before platform-owned flags.
+	BackendParameters []string `json:"backend_parameters,omitempty"`
+	// Deployment-level environment variable overrides applied last to the
+	// primary engine container.
+	BackendEnvs Envs `json:"backend_envs,omitempty"`
 	// Manual GPU selection (JSON)
 	GpuSelector *GpuSelector `json:"gpu_selector"`
 	// Explicit GPU memory utilization fraction for inference backend.
@@ -291,15 +297,20 @@ type LLMDeploymentUpdateInput struct {
 	apis.VirtualResourceBaseUpdateInput
 	LLMServiceUpdateBase
 
-	Replicas                 *int                       `json:"replicas,omitempty"`
-	PlacementStrategy        *string                    `json:"placement_strategy,omitempty"`
-	PlacementMode            *string                    `json:"placement_mode,omitempty"`
-	ManualUnits              *ManualUnits               `json:"manual_units,omitempty"`
-	CpuOffloading            *bool                      `json:"cpu_offloading,omitempty"`
-	DistributedInference     *bool                      `json:"distributed_inference,omitempty"`
-	Nnodes                   *int                       `json:"nnodes,omitempty"`
-	ParallelMode             *string                    `json:"parallel_mode,omitempty"`
-	PipelineParallelSize     *int                       `json:"pipeline_parallel_size,omitempty"`
+	Replicas             *int         `json:"replicas,omitempty"`
+	PlacementStrategy    *string      `json:"placement_strategy,omitempty"`
+	PlacementMode        *string      `json:"placement_mode,omitempty"`
+	ManualUnits          *ManualUnits `json:"manual_units,omitempty"`
+	CpuOffloading        *bool        `json:"cpu_offloading,omitempty"`
+	DistributedInference *bool        `json:"distributed_inference,omitempty"`
+	Nnodes               *int         `json:"nnodes,omitempty"`
+	ParallelMode         *string      `json:"parallel_mode,omitempty"`
+	PipelineParallelSize *int         `json:"pipeline_parallel_size,omitempty"`
+	BackendParameters    *[]string    `json:"backend_parameters,omitempty"`
+	BackendEnvs          *Envs        `json:"backend_envs,omitempty"`
+	// RestartInstances controls whether launch config updates restart existing
+	// replicas. Defaults to true when omitted.
+	RestartInstances         *bool                      `json:"restart_instances,omitempty"`
 	GpuSelector              *GpuSelector               `json:"gpu_selector,omitempty"`
 	GpuMemoryUtilization     *float64                   `json:"gpu_memory_utilization,omitempty"`
 	AutoGpuMemoryUtilization *bool                      `json:"auto_gpu_memory_utilization,omitempty"`
@@ -382,6 +393,8 @@ type LLMDeploymentDetails struct {
 	Nnodes               int         `json:"nnodes"`
 	ParallelMode         string      `json:"parallel_mode"`
 	PipelineParallelSize int         `json:"pipeline_parallel_size"`
+	BackendParameters    []string    `json:"backend_parameters,omitempty"`
+	BackendEnvs          Envs        `json:"backend_envs,omitempty"`
 	GpuMemoryUtilization *float64    `json:"gpu_memory_utilization,omitempty"`
 
 	// Derived parallel layout of the deployment. Empty for single-host

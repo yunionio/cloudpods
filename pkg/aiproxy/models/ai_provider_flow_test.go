@@ -64,14 +64,14 @@ func TestNormalizeProviderCreateModelsOnlySelected(t *testing.T) {
 }
 
 func TestNormalizeProviderCreateKeyDefaultsAndValidation(t *testing.T) {
-	if got, err := normalizeProviderCreateKey(nil); err != nil || got != nil {
+	if got, err := normalizeProviderCreateKey(nil, ""); err != nil || got != nil {
 		t.Fatalf("nil key = %v err=%v", got, err)
 	}
 	key, err := normalizeProviderCreateKey(&api.AiProviderCreateKeyInput{
 		Secret:           " sk-test ",
 		AllowedModelKeys: []string{"m1", " M1 ", "m2"},
 		BlockedModelKeys: []string{"bad"},
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("normalize key: %v", err)
 	}
@@ -93,13 +93,42 @@ func TestNormalizeProviderCreateKeyDefaultsAndValidation(t *testing.T) {
 		{Secret: "sk", Weight: 101},
 	}
 	for _, c := range cases {
-		if _, err := normalizeProviderCreateKey(&c); err == nil {
+		if _, err := normalizeProviderCreateKey(&c, ""); err == nil {
 			t.Fatalf("expected invalid key error for %+v", c)
 		}
 	}
-	ok, err := normalizeProviderCreateKey(&api.AiProviderCreateKeyInput{Secret: "sk", Priority: 1, Weight: 100})
+	ok, err := normalizeProviderCreateKey(&api.AiProviderCreateKeyInput{Secret: "sk", Priority: 1, Weight: 100}, "")
 	if err != nil || ok.Priority != 1 || ok.Weight != 100 {
 		t.Fatalf("boundary key = %+v err=%v", ok, err)
+	}
+}
+
+func TestNormalizeProviderCreateKeyUsesProviderNameDefault(t *testing.T) {
+	key, err := normalizeProviderCreateKey(&api.AiProviderCreateKeyInput{Secret: "sk-test"}, providerDefaultCredentialName("deepseek-prod"))
+	if err != nil {
+		t.Fatalf("normalize key: %v", err)
+	}
+	if key.Name != "deepseek-prod-key" {
+		t.Fatalf("default key name = %q, want deepseek-prod-key", key.Name)
+	}
+	custom, err := normalizeProviderCreateKey(&api.AiProviderCreateKeyInput{Name: "primary", Secret: "sk-test"}, providerDefaultCredentialName("deepseek-prod"))
+	if err != nil {
+		t.Fatalf("normalize explicit key: %v", err)
+	}
+	if custom.Name != "primary" {
+		t.Fatalf("explicit key name = %q, want primary", custom.Name)
+	}
+	createInput := &api.AiProviderCreateInput{
+		ProviderKey: "openai",
+		Key:         &api.AiProviderCreateKeyInput{Secret: "sk-test"},
+	}
+	createInput.GenerateName = "openai-prod"
+	bundle, err := normalizeProviderCreateBundleInput(createInput)
+	if err != nil {
+		t.Fatalf("normalize bundle: %v", err)
+	}
+	if bundle.Key == nil || bundle.Key.Name != "openai-prod-key" {
+		t.Fatalf("bundle default key = %+v", bundle.Key)
 	}
 }
 
@@ -111,7 +140,7 @@ func TestProviderInitialKeyCreateData(t *testing.T) {
 		Weight:           80,
 		AllowedModelKeys: []string{"m1"},
 		BlockedModelKeys: []string{"m2"},
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("normalize key: %v", err)
 	}

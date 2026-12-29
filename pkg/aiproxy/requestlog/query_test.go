@@ -86,6 +86,37 @@ func TestMatchTypedFilters(t *testing.T) {
 	}
 }
 
+func TestMatchDegradedStatus(t *testing.T) {
+	rec := &Record{
+		Success:       true,
+		FallbackCount: 1,
+		Attempts: []AttemptRecord{
+			{Seq: 1, Stage: "business", Outcome: "failure", HttpStatus: 502},
+			{Seq: 2, Stage: "business", Outcome: "success"},
+		},
+	}
+	if got := rec.Status(); got != StatusDegraded {
+		t.Fatalf("status = %q, want degraded", got)
+	}
+	if !Match(rec, &Query{Status: "degraded"}) {
+		t.Fatal("degraded record should match status=degraded")
+	}
+	if Match(rec, &Query{Status: "success"}) {
+		t.Fatal("degraded record must not match status=success")
+	}
+	if Match(rec, &Query{Status: "failure"}) {
+		t.Fatal("degraded record must not match status=failure")
+	}
+	clean := &Record{Success: true}
+	if clean.Status() != StatusSuccess || Match(clean, &Query{Status: "degraded"}) || !Match(clean, &Query{Status: "success"}) {
+		t.Fatalf("clean status = %q", clean.Status())
+	}
+	legacyFallback := &Record{Success: true, FallbackCount: 1}
+	if legacyFallback.Status() != StatusDegraded {
+		t.Fatalf("legacy fallback status = %q, want degraded", legacyFallback.Status())
+	}
+}
+
 func TestStripPayloadRemovesHeavyFields(t *testing.T) {
 	rec := Record{
 		RequestID:        "req-1",

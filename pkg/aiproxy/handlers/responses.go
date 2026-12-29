@@ -483,8 +483,7 @@ func writeResponsesPassthroughStream(ctx context.Context, w http.ResponseWriter,
 		if responsesStreamEventIsFailed(evt.Event, evt.Data) {
 			dbg.Error("upstream stream failed event: %s", truncateLogBytes(evt.Data, proxyDebugLogMax))
 			streamOK = false
-			rec.Success = false
-			rec.ErrorCode, rec.ErrorMessage = parseResponsesStreamFailure(evt.Data)
+			recordUpstreamStreamError(rec, evt.Event, evt.Data)
 			if aiKeyId != "" {
 				models.RecordAiKeyFailureWithReason(aiKeyId, 0, rec.RequestID, rec.ErrorMessage)
 			}
@@ -552,8 +551,7 @@ func writeResponsesTranslatedStream(
 		if isResponsesUpstreamErrorChunk(chunk.Data) {
 			dbg.Error("upstream stream error chunk: %s", truncateLogBytes(chunk.Data, proxyDebugLogMax))
 			streamOK = false
-			rec.Success = false
-			rec.ErrorCode, rec.ErrorMessage = parseUpstreamErrorInfo(chunk.Data)
+			recordUpstreamStreamError(rec, "", chunk.Data)
 			if aiKeyId != "" {
 				models.RecordAiKeyFailureWithReason(aiKeyId, parseUpstreamErrorStatus(chunk.Data), rec.RequestID, rec.ErrorMessage)
 			}
