@@ -1042,6 +1042,18 @@ func AppendLLMSkuEnvs(containers []*computeapi.PodContainerCreateInput, skuBase 
 	containers[0].Envs = mergeContainerEnvs(containers[0].Envs, *skuBase.Envs)
 }
 
+// AppendDeploymentBackendEnvs merges deployment-level env overrides into the
+// primary container (index 0) after SKU envs so they win on the same key.
+func AppendDeploymentBackendEnvs(containers []*computeapi.PodContainerCreateInput, envs *api.Envs) {
+	if envs == nil || envs.IsZero() {
+		return
+	}
+	if len(containers) == 0 || containers[0] == nil {
+		return
+	}
+	containers[0].Envs = mergeContainerEnvs(containers[0].Envs, *envs)
+}
+
 func mergeContainerEnvs(existing []*apis.ContainerKeyValue, skuEnvs api.Envs) []*apis.ContainerKeyValue {
 	indexByKey := make(map[string]int, len(existing))
 	out := make([]*apis.ContainerKeyValue, 0, len(existing)+len(skuEnvs))

@@ -391,7 +391,7 @@ func (m *SLLMModelSetManager) recordSlotErr(key, source string, err error) {
 // when dual-mode is off (custom ModelCatalogURL). When both hubs are
 // reachable, both sources are returned; otherwise only the reachable side.
 // If neither hub is reachable but catalogs are loaded, falls back to the
-// HuggingFace slot (matching the historical default preference).
+// ModelScope slot first (then HuggingFace).
 func (m *SLLMModelSetManager) AvailableSources() []string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -402,9 +402,8 @@ func (m *SLLMModelSetManager) availableSourcesLocked() []string {
 	if !m.dualMode {
 		return nil
 	}
-	// ModelScope is listed before Hugging Face so the catalog source picker
-	// shows it first. Unspecified catalog reads still prefer Hugging Face
-	// via resolveSlotKey.
+	// ModelScope is listed before Hugging Face so both the catalog source
+	// picker and unspecified catalog reads default to ModelScope.
 	var out []string
 	if m.msReachable && m.slotHasSets(api.LLM_MODEL_SOURCE_MODEL_SCOPE) {
 		out = append(out, api.LLM_MODEL_SOURCE_MODEL_SCOPE)
@@ -449,7 +448,7 @@ func (m *SLLMModelSetManager) resolveSlotKey(requested string) string {
 			return req
 		}
 	}
-	for _, preferred := range []string{api.LLM_MODEL_SOURCE_HUGGINGFACE, api.LLM_MODEL_SOURCE_MODEL_SCOPE} {
+	for _, preferred := range []string{api.LLM_MODEL_SOURCE_MODEL_SCOPE, api.LLM_MODEL_SOURCE_HUGGINGFACE} {
 		for _, s := range available {
 			if s == preferred {
 				return preferred
@@ -459,11 +458,11 @@ func (m *SLLMModelSetManager) resolveSlotKey(requested string) string {
 	if len(available) > 0 {
 		return available[0]
 	}
-	if m.slotHasSets(api.LLM_MODEL_SOURCE_HUGGINGFACE) {
-		return api.LLM_MODEL_SOURCE_HUGGINGFACE
-	}
 	if m.slotHasSets(api.LLM_MODEL_SOURCE_MODEL_SCOPE) {
 		return api.LLM_MODEL_SOURCE_MODEL_SCOPE
+	}
+	if m.slotHasSets(api.LLM_MODEL_SOURCE_HUGGINGFACE) {
+		return api.LLM_MODEL_SOURCE_HUGGINGFACE
 	}
 	return catalogSlotDefault
 }

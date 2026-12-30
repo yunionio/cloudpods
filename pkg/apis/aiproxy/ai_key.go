@@ -87,3 +87,15 @@ type AiKeyRecoverOutput struct {
 	Id           string `json:"id"`
 	HealthStatus string `json:"health_status"`
 }
+
+// AiKeyRevealInput is the empty body for the audited credential secret reveal action.
+type AiKeyRevealInput struct{}
+
+// AiKeyRevealOutput returns the decrypted upstream credential secret for an
+// authorized reveal request. list/get never return this field.
+type AiKeyRevealOutput struct {
+	Id           string `json:"id"`
+	Name         string `json:"name"`
+	AiProviderId string `json:"ai_provider_id,omitempty"`
+	Secret       string `json:"secret"`
+}
