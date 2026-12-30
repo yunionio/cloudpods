@@ -55,7 +55,11 @@ func (m *tHeadPPUManager) NewDevices(dev *isolated_device.ContainerDevice) ([]is
 }
 
 func (m *tHeadPPUManager) NewContainerDevices(input *hostapi.ContainerCreateInput, dev *hostapi.ContainerDevice) ([]*runtimeapi.Device, []*runtimeapi.Device, error) {
-	if dev.IsolatedDevice == nil {
+	return newTHeadPpuContainerDevices(dev)
+}
+
+func newTHeadPpuContainerDevices(dev *hostapi.ContainerDevice) ([]*runtimeapi.Device, []*runtimeapi.Device, error) {
+	if dev == nil || dev.IsolatedDevice == nil {
 		return nil, nil, errors.Errorf("isolated device is nil")
 	}
 	iDev := hostinfo.Instance().IsolatedDeviceMan.GetDeviceByCloudId(dev.IsolatedDevice.Id)
@@ -199,6 +203,10 @@ func collectTHeadPpuVisibleIndices(devs []*hostapi.ContainerDevice) []string {
 }
 
 func getTHeadPPUs(manager isolated_device.IContainerDeviceManager) ([]isolated_device.IDevice, error) {
+	return probeTHeadPPUs(manager, computeapi.DEVICE_SHARING_MODE_EXCLUSIVE)
+}
+
+func probeTHeadPPUs(manager isolated_device.IContainerDeviceManager, sharingMode string) ([]isolated_device.IDevice, error) {
 	smiPath := tHeadPpuSmiPath()
 	if !hygonPathExists(smiPath) {
 		log.Infof("t-head ppu probe skipped: ppu-smi not found at %s", smiPath)
@@ -243,7 +251,7 @@ func getTHeadPPUs(manager isolated_device.IContainerDeviceManager) ([]isolated_d
 		}
 		dev := &tHeadPPU{
 			manager:    manager,
-			BaseDevice: NewBaseDevice(pciDev, computeapi.GPU_TYPE, indexStr, computeapi.DEVICE_SHARING_MODE_EXCLUSIVE, 1),
+			BaseDevice: NewBaseDevice(pciDev, computeapi.GPU_TYPE, indexStr, sharingMode, 1),
 			memSize:    gpu.MemorySizeMB,
 			gpuIndex:   gpu.Index,
 			uuid:       gpu.UUID,

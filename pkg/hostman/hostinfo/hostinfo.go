@@ -2414,6 +2414,7 @@ func (h *SHostInfo) probeSyncIsolatedDevices() (*jsonutils.JSONArray, error) {
 		EnableContainerHygonDCUHAMI:    options.HostOptions.EnableContainerHygonDCUHami,
 		EnableContainerIluvatarGPU:     options.HostOptions.EnableContainerIluvatarGPU,
 		EnableContainerTHeadPPU:        options.HostOptions.EnableContainerTHeadPPU,
+		EnableContainerTHeadPPUHami:    options.HostOptions.EnableContainerTHeadPPUHami,
 		EnableContainerKunlunxinXPU:    options.HostOptions.EnableContainerKunlunxinXPU,
 		EnableContainerMthreadsGPU:     options.HostOptions.EnableContainerMthreadsGPU,
 		EnableContainerMthreadsGPUHami: options.HostOptions.EnableContainerMthreadsGPUHami,

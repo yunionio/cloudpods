@@ -177,6 +177,11 @@ func normalizeLLMSkuDevice(dev *api.Device) {
 		if dev.SharingMode == "" {
 			dev.SharingMode = computeapi.DEVICE_SHARING_MODE_EXCLUSIVE
 		}
+	case computeapi.CONTAINER_DEV_THEAD_PPU_HAMI:
+		dev.DevType = computeapi.GPU_TYPE
+		if dev.SharingMode == "" {
+			dev.SharingMode = computeapi.DEVICE_SHARING_MODE_HAMI
+		}
 	case computeapi.CONTAINER_DEV_KUNLUNXIN_XPU:
 		dev.DevType = computeapi.GPU_TYPE
 		if dev.SharingMode == "" {
@@ -207,7 +212,7 @@ func normalizeLLMSkuDevice(dev *api.Device) {
 			dev.Vendor = computeapi.GPU_VENDOR_ASCEND
 		case computeapi.CONTAINER_DEV_ILUVATAR_GPU:
 			dev.Vendor = computeapi.GPU_VENDOR_ILUVATAR
-		case computeapi.CONTAINER_DEV_THEAD_PPU:
+		case computeapi.CONTAINER_DEV_THEAD_PPU, computeapi.CONTAINER_DEV_THEAD_PPU_HAMI:
 			dev.Vendor = computeapi.GPU_VENDOR_THEAD
 		case computeapi.CONTAINER_DEV_KUNLUNXIN_XPU:
 			dev.Vendor = computeapi.GPU_VENDOR_KUNLUNXIN
