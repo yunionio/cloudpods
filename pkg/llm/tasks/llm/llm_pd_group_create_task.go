@@ -64,9 +64,9 @@ func (task *LLMPDGroupCreateTask) OnInit(ctx context.Context, obj db.IStandalone
 		return
 	}
 
-	llmSpec, err := models.BuildDeploymentResolvedGpuMemoryLLMSpec(ctx, task.UserCred, deploy, sku)
+	llmSpec, err := models.BuildDeploymentLaunchLLMSpec(ctx, task.UserCred, deploy, sku)
 	if err != nil {
-		task.taskFailed(ctx, deploy, errors.Wrap(err, "resolve GPU memory utilization"))
+		task.taskFailed(ctx, deploy, errors.Wrap(err, "resolve deployment launch spec"))
 		return
 	}
 

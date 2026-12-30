@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"yunion.io/x/jsonutils"
+	"yunion.io/x/log"
 
 	api "yunion.io/x/onecloud/pkg/apis/llm"
 	"yunion.io/x/onecloud/pkg/appsrv"
@@ -228,6 +230,73 @@ func lastPathSegment(path string) string {
 	return path
 }
 
+func decodeLLMDeploymentLaunchPreviewInput(body []byte) (*api.LLMDeploymentLaunchPreviewInput, []string, bool, error) {
+	if len(body) == 0 {
+		return nil, nil, false, fmt.Errorf("empty request body")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, nil, false, fmt.Errorf("invalid JSON body: %w", err)
+	}
+	keys := make([]string, 0, len(raw))
+	for key := range raw {
+		keys = append(keys, key)
+	}
+	target := json.RawMessage(body)
+	wrapped := false
+	for _, key := range []string{"llm_deployments", "llm_deployment"} {
+		if inner, ok := raw[key]; ok && len(inner) > 0 {
+			target = inner
+			wrapped = true
+			break
+		}
+	}
+	input := &api.LLMDeploymentLaunchPreviewInput{}
+	if err := json.Unmarshal(target, input); err != nil {
+		return nil, keys, wrapped, fmt.Errorf("decode launch preview input: %w", err)
+	}
+	if strings.TrimSpace(input.LLMDeploymentId) == "" && strings.TrimSpace(input.LLMSkuId) == "" &&
+		(input.SkuSpec == nil || strings.TrimSpace(input.SkuSpec.LLMType) == "") {
+		return input, keys, wrapped, fmt.Errorf("either llm_deployment_id, llm_sku_id or sku_spec.llm_type is required")
+	}
+	return input, keys, wrapped, nil
+}
+
+// handleLLMDeploymentLaunchPreview resolves the effective startup arguments
+// for a deployment draft without creating any resources.
+func handleLLMDeploymentLaunchPreview(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	userCred := auth.FetchUserCredential(ctx, policy.FilterPolicyCredential)
+	if userCred == nil {
+		httperrors.UnauthorizedError(ctx, w, "Unauthorized")
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		httperrors.InvalidInputError(ctx, w, "read body: %v", err)
+		return
+	}
+	input, keys, wrapped, err := decodeLLMDeploymentLaunchPreviewInput(body)
+	if err != nil {
+		log.Warningf("invalid llm deployment launch preview request keys=%v: %v", keys, err)
+		httperrors.InvalidInputError(ctx, w, "%v", err)
+		return
+	}
+	out, err := models.PreviewDeploymentLaunch(ctx, userCred, input)
+	if err != nil {
+		httperrors.GeneralServerError(ctx, w, err)
+		return
+	}
+	resp := jsonutils.Marshal(out)
+	if wrapped {
+		// mcclient.PerformClassAction sends the body wrapped under the plural
+		// resource keyword and unwraps the response by the same keyword.
+		envelope := jsonutils.NewDict()
+		envelope.Set("llm_deployments", resp)
+		resp = envelope
+	}
+	appsrv.SendJSON(w, resp)
+}
+
 func AddAvailableNetworkHandler(prefix string, app *appsrv.Application) {
 	app.AddHandler2("GET", fmt.Sprintf("%s/available-network", prefix), auth.Authenticate(handleLLMAvailableNetwork), nil, "get_llm_available_network", nil)
 }
@@ -412,6 +481,7 @@ func InitHandlers(app *appsrv.Application, isSlave bool) {
 
 	app.AddHandler2("GET", "/llm_images_catalogs", auth.Authenticate(handleLLMImagesCatalogList), nil, "llm_images_catalog_list", nil)
 	app.AddHandler2("POST", "/llm_images_catalogs/refresh", auth.Authenticate(handleLLMImagesCatalogRefresh), nil, "llm_images_catalog_refresh", nil)
+	app.AddHandler2("POST", "/llm_deployments/launch-preview", auth.Authenticate(handleLLMDeploymentLaunchPreview), nil, "llm_deployment_launch_preview", nil)
 	app.AddHandler2("GET", "/llm_images_catalogs/<id>", auth.Authenticate(handleLLMImagesCatalogShow), nil, "llm_images_catalog_show", nil)
 
 	AddAvailableNetworkHandler(models.GetLLMManager().KeywordPlural(), app)

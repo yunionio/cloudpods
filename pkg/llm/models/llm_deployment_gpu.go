@@ -24,15 +24,9 @@ import (
 )
 
 const (
-	autoGpuMemoryUtilizationSafetyFactor = 1.10
-	autoGpuMemoryUtilizationMin          = 0.05
-	autoGpuMemoryUtilizationMax          = 1.0
-
 	// defaultGpuMemoryUtilization is the vLLM selector default when the flag
 	// is omitted. KV cache is whatever remains inside this fraction of each card.
 	defaultGpuMemoryUtilization = 0.9
-
-	sglangAutoGpuMemoryMetadataReserveMB = 512
 
 	// Omni TTS (qwen3_tts) two-stage shared-GPU auto stage-overrides.
 	ttsStageOverridesLargeGpuMB   = 24 * 1024
@@ -84,9 +78,14 @@ func defaultDeploymentAutoGpuMemoryUtilization(input *api.LLMDeploymentCreateInp
 	input.AutoGpuMemoryUtilization = &enabled
 }
 
-// disableDeploymentAutoGpuMemoryUtilizationForLocalPath forces auto GPU memory utilization off for host-mounted SKUs.
+// disableDeploymentAutoGpuMemoryUtilizationForLocalPath disables auto GPU
+// memory utilization for host-mounted SKUs unless the backend already knows
+// their scanned weight size.
 func disableDeploymentAutoGpuMemoryUtilizationForLocalPath(input *api.LLMDeploymentCreateInput, sku *SLLMSku) {
 	if input == nil || sku == nil || !SkuHasLocalHostPathModel(sku) {
+		return
+	}
+	if skuCanAutoGpuMemoryUtilization(sku) {
 		return
 	}
 	disabled := false
@@ -94,12 +93,15 @@ func disableDeploymentAutoGpuMemoryUtilizationForLocalPath(input *api.LLMDeploym
 }
 
 // skuCanAutoGpuMemoryUtilization reports whether auto GPU memory utilization can be derived for sku.
-// Host-mounted local_path SKUs always opt out; use gpu_memory_utilization manually when needed.
 func skuCanAutoGpuMemoryUtilization(sku *SLLMSku) bool {
 	if sku == nil {
 		return true
 	}
-	return !SkuHasLocalHostPathModel(sku)
+	if SkuHasLocalHostPathModel(sku) {
+		_, ok := localModelCachedWeightBytes(sku)
+		return ok
+	}
+	return true
 }
 
 func validateDeploymentGpuMemoryUtilization(util *float64, auto *bool, llmType string) error {
@@ -224,28 +226,6 @@ func parseGpuMemoryUtilizationValue(value string) (float64, bool) {
 	return v, true
 }
 
-func calculateAutoGpuMemoryUtilization(requiredVramMB int64, gpuMemoryMB int64, tensorParallelSize int) (float64, error) {
-	if requiredVramMB <= 0 {
-		return 0, errors.Wrap(httperrors.ErrInputParameter, "mounted model gpu_memory_required is empty")
-	}
-	return calculateAutoGpuMemoryUtilizationFromPerGPURequired(
-		float64(requiredVramMB)/float64(normalizeTensorParallelSize(tensorParallelSize)),
-		gpuMemoryMB,
-		false,
-	)
-}
-
-func calculateAutoGpuMemoryUtilizationClampMax(requiredVramMB int64, gpuMemoryMB int64, tensorParallelSize int) (float64, error) {
-	if requiredVramMB <= 0 {
-		return 0, errors.Wrap(httperrors.ErrInputParameter, "mounted model gpu_memory_required is empty")
-	}
-	return calculateAutoGpuMemoryUtilizationFromPerGPURequired(
-		float64(requiredVramMB)/float64(normalizeTensorParallelSize(tensorParallelSize)),
-		gpuMemoryMB,
-		true,
-	)
-}
-
 func instantModelEstimatedVramRequirementMB(model *SInstantModel) int64 {
 	if model == nil {
 		return 0
@@ -287,6 +267,19 @@ func skuHasExplicitGpuMemoryUtilization(sku *SLLMSku) bool {
 		return false
 	}
 	return runtimeHasExplicitArg(sku, []string{key})
+}
+
+// deploymentHasExplicitGpuMemoryUtilization reports whether the deployment
+// overrides the backend GPU memory fraction through backend_parameters.
+func deploymentHasExplicitGpuMemoryUtilization(deploy *SLLMDeployment, sku *SLLMSku) bool {
+	if deploy == nil || sku == nil {
+		return false
+	}
+	key, ok := gpuMemoryUtilizationRuntimeArgKey(sku.LLMType)
+	if !ok {
+		return false
+	}
+	return backendParametersContainRuntimeArg(deploy.BackendParameters, []string{key})
 }
 
 func runtimeHasExplicitArg(sku *SLLMSku, keys []string) bool {
@@ -425,30 +418,6 @@ func parseTokenLimitValue(value string) (int64, bool) {
 	return int64(math.Ceil(parsed * multiplier)), true
 }
 
-func calculateAutoGpuMemoryUtilizationFromPerGPURequired(perGPURequiredMB float64, gpuMemoryMB int64, clampToMax bool) (float64, error) {
-	if gpuMemoryMB <= 0 {
-		return 0, errors.Wrap(httperrors.ErrInputParameter, "gpu memory_mb is empty")
-	}
-	raw := perGPURequiredMB * autoGpuMemoryUtilizationSafetyFactor / float64(gpuMemoryMB)
-	log.Infof("auto gpu_memory_utilization calc: perGPURequiredMB=%.2f gpuMemoryMB=%d safetyFactor=%.2f raw=%.4f clampToMax=%v max=%.2f min=%.2f",
-		perGPURequiredMB, gpuMemoryMB, autoGpuMemoryUtilizationSafetyFactor, raw, clampToMax, autoGpuMemoryUtilizationMax, autoGpuMemoryUtilizationMin)
-	if raw > autoGpuMemoryUtilizationMax {
-		if clampToMax {
-			log.Infof("auto gpu_memory_utilization clamp: raw=%.4f -> %.2f", raw, autoGpuMemoryUtilizationMax)
-			return autoGpuMemoryUtilizationMax, nil
-		}
-		return 0, errors.Wrapf(httperrors.ErrInputParameter,
-			"model requires %.2f GPU memory utilization, exceeds max %.2f", raw, autoGpuMemoryUtilizationMax)
-	}
-	if raw < autoGpuMemoryUtilizationMin {
-		log.Infof("auto gpu_memory_utilization raise: raw=%.4f -> %.2f", raw, autoGpuMemoryUtilizationMin)
-		raw = autoGpuMemoryUtilizationMin
-	}
-	result := math.Ceil(raw*100) / 100
-	log.Infof("auto gpu_memory_utilization result: %.2f", result)
-	return result, nil
-}
-
 // skuDevicesHaveHami reports whether any SKU device uses HAMI sharing after normalization.
 func skuDevicesHaveHami(sku *SLLMSku) bool {
 	if sku == nil || sku.Devices == nil {
@@ -502,103 +471,6 @@ func resolveHamiAllocatedMemoryMBWithClaim(sku *SLLMSku, claimMb int) (int64, er
 		}
 	}
 	return minMem, nil
-}
-
-func calculateDeploymentAutoGpuMemoryUtilization(sku *SLLMSku, requiredVramMB int64, gpuMemoryMB int64, tensorParallelSize int) (float64, error) {
-	// HAMI visible memory is the slice (MemoryRequest / CUDA_DEVICE_MEMORY_LIMIT),
-	// not the physical card. Caller must pass allocated slice as gpuMemoryMB.
-	// When required ≈ allocated, safety factor may exceed 1.0 — clamp instead of error.
-	if skuDevicesHaveHami(sku) {
-		return calculateAutoGpuMemoryUtilizationClampMax(requiredVramMB, gpuMemoryMB, tensorParallelSize)
-	}
-	if sku != nil && api.LLMContainerType(sku.LLMType) == api.LLM_CONTAINER_SGLANG {
-		return calculateSGLangAutoGpuMemoryUtilization(sku, requiredVramMB, gpuMemoryMB, tensorParallelSize)
-	}
-	return calculateAutoGpuMemoryUtilization(requiredVramMB, gpuMemoryMB, tensorParallelSize)
-}
-
-func calculateSGLangAutoGpuMemoryUtilization(sku *SLLMSku, requiredVramMB int64, gpuMemoryMB int64, tensorParallelSize int) (float64, error) {
-	modelUtilization, err := calculateAutoGpuMemoryUtilization(requiredVramMB, gpuMemoryMB, tensorParallelSize)
-	if err != nil {
-		return 0, err
-	}
-	runtimeUtilization, err := calculateSGLangMemFractionStatic(sku, gpuMemoryMB, tensorParallelSize)
-	if err != nil {
-		return 0, err
-	}
-	if runtimeUtilization > modelUtilization {
-		return runtimeUtilization, nil
-	}
-	return modelUtilization, nil
-}
-
-func calculateSGLangMemFractionStatic(sku *SLLMSku, gpuMemoryMB int64, tensorParallelSize int) (float64, error) {
-	if gpuMemoryMB <= 0 {
-		return 0, errors.Wrap(httperrors.ErrInputParameter, "gpu memory_mb is empty")
-	}
-	tpSize := int64(normalizeTensorParallelSize(tensorParallelSize))
-	if val, ok := sglangRuntimeIntArg(sku, []string{"tp-size", "tensor-parallel-size"}); ok && val > 0 {
-		tpSize = val
-	}
-	ppSize := int64(1)
-	if val, ok := sglangRuntimeIntArg(sku, []string{"pp-size", "pipeline-parallel-size"}); ok && val > 0 {
-		ppSize = val
-	}
-	chunkedPrefillSize, cudaGraphMaxBS := sglangRuntimeReserveDefaults(gpuMemoryMB, tpSize)
-	if val, ok := sglangRuntimeIntArg(sku, []string{"chunked-prefill-size"}); ok {
-		chunkedPrefillSize = val
-	}
-	if val, ok := sglangRuntimeIntArg(sku, []string{"cuda-graph-max-bs", "cuda-graph-max-bs-decode"}); ok && val > 0 {
-		cudaGraphMaxBS = val
-	}
-
-	reservedMemMB := float64(sglangAutoGpuMemoryMetadataReserveMB)
-	if chunkedPrefillSize > 0 {
-		reservedMemMB += float64(maxInt64(chunkedPrefillSize, 2048)) * 1.5
-	} else if maxPrefillTokens, ok := sglangRuntimeIntArg(sku, []string{"max-prefill-tokens"}); ok && maxPrefillTokens > 0 {
-		reservedMemMB += float64(maxInt64(maxPrefillTokens, 2048)) * 1.5
-	} else {
-		reservedMemMB += 2048 * 1.5
-	}
-	reservedMemMB += float64(cudaGraphMaxBS) * 2
-	reservedMemMB += float64(tpSize*ppSize) / 8 * 1024
-	if gpuMemoryMB > 60*1024 && reservedMemMB < 10*1024 {
-		reservedMemMB = 10 * 1024
-	}
-
-	utilization := (float64(gpuMemoryMB) - reservedMemMB) / float64(gpuMemoryMB)
-	if utilization > autoGpuMemoryUtilizationMax {
-		utilization = autoGpuMemoryUtilizationMax
-	}
-	if utilization < autoGpuMemoryUtilizationMin {
-		utilization = autoGpuMemoryUtilizationMin
-	}
-	return math.Round(utilization*1000) / 1000, nil
-}
-
-func sglangRuntimeReserveDefaults(gpuMemoryMB int64, tpSize int64) (int64, int64) {
-	if gpuMemoryMB < 20*1024 {
-		return 2048, 8
-	}
-	if gpuMemoryMB < 35*1024 {
-		if tpSize < 4 {
-			return 2048, 24
-		}
-		return 2048, 80
-	}
-	if gpuMemoryMB < 60*1024 {
-		if tpSize < 4 {
-			return 4096, 32
-		}
-		return 4096, 160
-	}
-	if gpuMemoryMB < 160*1024 {
-		if tpSize < 4 {
-			return 8192, 256
-		}
-		return 8192, 512
-	}
-	return 16384, 512
 }
 
 func sglangRuntimeIntArg(sku *SLLMSku, keys []string) (int64, bool) {
@@ -671,20 +543,7 @@ func buildAutoGpuMemoryUtilizationLLMSpec(sku *SLLMSku, utilization float64) (*a
 	if sku == nil {
 		return nil, nil
 	}
-	spec, err := buildGpuMemoryUtilizationLLMSpec(sku.LLMType, utilization)
-	if err != nil {
-		return nil, err
-	}
-	switch api.LLMContainerType(sku.LLMType) {
-	case api.LLM_CONTAINER_VLLM:
-		if spec != nil && spec.Vllm != nil && !runtimeHasExplicitTokenLimit(sku) {
-			spec.Vllm.CustomizedArgs = append(spec.Vllm.CustomizedArgs, &api.VllmCustomizedArg{
-				Key:   "max-model-len",
-				Value: strconv.FormatInt(api.LLM_DEFAULT_CONTEXT_TOKENS, 10),
-			})
-		}
-	}
-	return spec, nil
+	return buildGpuMemoryUtilizationLLMSpec(sku.LLMType, utilization)
 }
 
 func formatGpuMemoryUtilization(v float64) string {
@@ -905,6 +764,41 @@ func buildDeploymentOmniImageStageOverridesLLMSpec(deploy *SLLMDeployment, sku *
 	return buildImageStageOverridesLLMSpec(overridesJSON), nil
 }
 
+func deploymentHasExplicitTokenLimit(deploy *SLLMDeployment, sku *SLLMSku) bool {
+	if runtimeHasExplicitTokenLimit(sku) {
+		return true
+	}
+	return deploy != nil && backendParametersContainRuntimeArg(deploy.BackendParameters, []string{"max-model-len"})
+}
+
+// applyDefaultDeploymentMaxModelLen guarantees a default vLLM context limit
+// even when GPU memory utilization is explicit or auto calculation is off, so
+// vLLM does not pick a larger native max_model_len that cannot fit the slice.
+func applyDefaultDeploymentMaxModelLen(spec *api.LLMSpec, deploy *SLLMDeployment, sku *SLLMSku) *api.LLMSpec {
+	if sku == nil || api.LLMContainerType(sku.LLMType) != api.LLM_CONTAINER_VLLM {
+		return spec
+	}
+	if api.IsLLMOmniCategory(sku.Categories) || deploymentHasExplicitTokenLimit(deploy, sku) {
+		return spec
+	}
+	if spec == nil {
+		spec = &api.LLMSpec{}
+	}
+	if spec.Vllm == nil {
+		spec.Vllm = &api.LLMSpecVllm{}
+	}
+	for _, arg := range spec.Vllm.CustomizedArgs {
+		if arg != nil && runtimeArgKeyIn(arg.Key, []string{"max-model-len"}) {
+			return spec
+		}
+	}
+	spec.Vllm.CustomizedArgs = append(spec.Vllm.CustomizedArgs, &api.VllmCustomizedArg{
+		Key:   "max-model-len",
+		Value: strconv.FormatInt(api.LLM_DEFAULT_CONTEXT_TOKENS, 10),
+	})
+	return spec
+}
+
 func BuildDeploymentResolvedGpuMemoryLLMSpec(ctx context.Context, userCred mcclient.TokenCredential, deploy *SLLMDeployment, sku *SLLMSku) (*api.LLMSpec, error) {
 	if deploy == nil || sku == nil {
 		return nil, nil
@@ -922,40 +816,46 @@ func BuildDeploymentResolvedGpuMemoryLLMSpec(ctx context.Context, userCred mccli
 		}
 		return nil, nil
 	}
-	if deploy.GpuMemoryUtilization != nil {
-		return buildDeploymentGpuMemoryLLMSpec(deploy, sku)
-	}
-	if skuHasExplicitGpuMemoryUtilization(sku) {
+	var spec *api.LLMSpec
+	var err error
+	switch {
+	case deploy.GpuMemoryUtilization != nil:
+		spec, err = buildDeploymentGpuMemoryLLMSpec(deploy, sku)
+	case skuHasExplicitGpuMemoryUtilization(sku):
 		key, _ := gpuMemoryUtilizationRuntimeArgKey(sku.LLMType)
 		log.Infof("skip auto gpu_memory_utilization: sku=%s already has explicit %s", sku.Id, key)
-		return nil, nil
+	case deploymentHasExplicitGpuMemoryUtilization(deploy, sku):
+		key, _ := gpuMemoryUtilizationRuntimeArgKey(sku.LLMType)
+		log.Infof("skip auto gpu_memory_utilization: deploy=%s already overrides %s", deploy.Id, key)
+	case !skuCanAutoGpuMemoryUtilization(sku):
+	case !deploymentAutoGpuMemoryUtilizationEnabled(deploy.AutoGpuMemoryUtilization, sku.LLMType):
+	default:
+		tensorParallelSize := 1
+		if sku.Devices != nil && len(*sku.Devices) > 0 {
+			tensorParallelSize = len(*sku.Devices)
+		}
+		weightBytes, weightErr := autoGpuMemoryUtilizationModelWeightBytes(ctx, userCred, sku)
+		if weightErr != nil {
+			return nil, weightErr
+		}
+		gpuMemoryMB, memErr := resolveSkuGpuMemoryMB(ctx, userCred, sku)
+		if memErr != nil {
+			return nil, memErr
+		}
+		maxModelLen := effectiveMaxModelLenForDeployment(deploy, sku)
+		log.Infof("auto gpu_memory_utilization resolve: deploy=%s sku=%s/%s llmType=%s hami=%v weightBytes=%d gpuMemoryMB=%d tensorParallelSize=%d maxModelLen=%d",
+			deploy.Id, sku.Id, sku.Name, sku.LLMType, skuDevicesHaveHami(sku), weightBytes, gpuMemoryMB, tensorParallelSize, maxModelLen)
+		utilization, calcErr := calculateAutoGpuMemoryUtilization(sku, weightBytes, gpuMemoryMB, tensorParallelSize, maxModelLen)
+		if calcErr != nil {
+			return nil, calcErr
+		}
+		log.Infof("auto gpu_memory_utilization final: deploy=%s sku=%s utilization=%.2f", deploy.Id, sku.Id, utilization)
+		spec, err = buildAutoGpuMemoryUtilizationLLMSpec(sku, utilization)
 	}
-	if !skuCanAutoGpuMemoryUtilization(sku) {
-		return nil, nil
-	}
-	if !deploymentAutoGpuMemoryUtilizationEnabled(deploy.AutoGpuMemoryUtilization, sku.LLMType) {
-		return nil, nil
-	}
-	tensorParallelSize := 1
-	if sku.Devices != nil && len(*sku.Devices) > 0 {
-		tensorParallelSize = len(*sku.Devices)
-	}
-	requiredVramMB, err := maxMountedModelVramRequirementMB(sku)
 	if err != nil {
 		return nil, err
 	}
-	gpuMemoryMB, err := resolveSkuGpuMemoryMB(ctx, userCred, sku)
-	if err != nil {
-		return nil, err
-	}
-	log.Infof("auto gpu_memory_utilization resolve: deploy=%s sku=%s/%s llmType=%s hami=%v requiredModelVramMB=%d (no KV) gpuMemoryMB=%d tensorParallelSize=%d",
-		deploy.Id, sku.Id, sku.Name, sku.LLMType, skuDevicesHaveHami(sku), requiredVramMB, gpuMemoryMB, tensorParallelSize)
-	utilization, err := calculateDeploymentAutoGpuMemoryUtilization(sku, requiredVramMB, gpuMemoryMB, tensorParallelSize)
-	if err != nil {
-		return nil, err
-	}
-	log.Infof("auto gpu_memory_utilization final: deploy=%s sku=%s utilization=%.2f", deploy.Id, sku.Id, utilization)
-	return buildAutoGpuMemoryUtilizationLLMSpec(sku, utilization)
+	return applyDefaultDeploymentMaxModelLen(spec, deploy, sku), nil
 }
 
 func cloneLLMSpec(spec *api.LLMSpec) *api.LLMSpec {
@@ -1072,6 +972,53 @@ func applyResolvedGpuMemoryLLMSpec(current *api.LLMSpec, resolved *api.LLMSpec, 
 	return out
 }
 
+func clearLLMSpecCustomizedArgs(spec *api.LLMSpec, llmType string) {
+	if spec == nil {
+		return
+	}
+	switch api.LLMContainerType(llmType) {
+	case api.LLM_CONTAINER_VLLM:
+		if spec.Vllm == nil {
+			return
+		}
+		spec.Vllm.CustomizedArgs = nil
+		if spec.Vllm.IsZero() {
+			spec.Vllm = nil
+		}
+	case api.LLM_CONTAINER_SGLANG:
+		if spec.SGLang == nil {
+			return
+		}
+		spec.SGLang.CustomizedArgs = nil
+		if spec.SGLang.IsZero() {
+			spec.SGLang = nil
+		}
+	}
+}
+
+// applyDeploymentLaunchLLMSpec replaces the deployment-managed customized args
+// on an instance spec with the freshly resolved deployment launch spec while
+// preserving instance membership/preferred model fields. Rebuilding (rather
+// than merging) ensures removed overrides fall back to SKU/engine defaults.
+func applyDeploymentLaunchLLMSpec(current *api.LLMSpec, resolved *api.LLMSpec, llmType string, isOmni bool) *api.LLMSpec {
+	out := cloneLLMSpec(current)
+	if out == nil {
+		out = &api.LLMSpec{}
+	}
+	clearLLMSpecCustomizedArgs(out, llmType)
+	if resolved != nil {
+		mergeLLMSpecCustomizedArgs(out, resolved, llmType)
+	}
+	if isOmni {
+		stripLLMSpecCustomizedArg(out, llmType, "max-model-len")
+		stripLLMSpecCustomizedArg(out, llmType, "gpu-memory-utilization")
+	}
+	if out.IsZero() {
+		return nil
+	}
+	return out
+}
+
 // llmRestartRequiresDeployment reports inference backends whose restart must
 // resolve the linked deployment. A missing row fails the restart.
 func llmRestartRequiresDeployment(llmType string) bool {
@@ -1083,8 +1030,9 @@ func llmRestartRequiresDeployment(llmType string) bool {
 	}
 }
 
-// RefreshLLMGpuMemorySpecFromDeployment rewrites instance LLMSpec GPU util args from the
-// current deployment+SKU rules so restart applies the latest SKU backend parameters.
+// RefreshLLMGpuMemorySpecFromDeployment rewrites instance launch args and GPU
+// util args from the current deployment+SKU rules so restart applies the latest
+// deployment backend parameters, environment variables and GPU config.
 // vLLM, Ollama and SGLang fail when the linked deployment is missing.
 // Other types, such as hermes-agent, skip this step.
 func RefreshLLMGpuMemorySpecFromDeployment(ctx context.Context, userCred mcclient.TokenCredential, llm *SLLM, sku *SLLMSku) error {
@@ -1106,51 +1054,22 @@ func RefreshLLMGpuMemorySpecFromDeployment(ctx context.Context, userCred mcclien
 		return errors.Wrap(err, "fetch deployment")
 	}
 	deploy := depObj.(*SLLMDeployment)
-	resolved, err := BuildDeploymentResolvedGpuMemoryLLMSpec(ctx, userCred, deploy, sku)
+	resolved, err := BuildDeploymentLaunchLLMSpec(ctx, userCred, deploy, sku)
 	if err != nil {
 		return err
 	}
-	next := applyResolvedGpuMemoryLLMSpec(llm.LLMSpec, resolved, sku.LLMType)
-	// Omni skips auto GMU/max-model-len; also drop a stale max-model-len left by
-	// older auto injection so restart does not re-emit a global stage flag.
-	if api.IsLLMOmniCategory(sku.Categories) {
-		if next == nil {
-			next = cloneLLMSpec(llm.LLMSpec)
-		}
-		stripLLMSpecCustomizedArg(next, sku.LLMType, "max-model-len")
-		stripLLMSpecCustomizedArg(next, sku.LLMType, "gpu-memory-utilization")
-		if next != nil && next.IsZero() {
-			next = nil
-		}
-	}
+	next := applyDeploymentLaunchLLMSpec(llm.LLMSpec, resolved, sku.LLMType, api.IsLLMOmniCategory(sku.Categories))
 	_, err = db.Update(llm, func() error {
 		llm.LLMSpec = next
 		return nil
 	})
 	if err != nil {
-		return errors.Wrap(err, "update llm_spec gpu memory args")
+		return errors.Wrap(err, "update llm_spec launch args")
 	}
 	if err := SyncLLMSpecIndex(ctx, llm); err != nil {
-		log.Warningf("refresh gpu memory spec index %s: %s", llm.Id, err)
+		log.Warningf("refresh llm deployment launch spec index %s: %s", llm.Id, err)
 	}
 	return nil
-}
-
-func maxMountedModelVramRequirementMB(sku *SLLMSku) (int64, error) {
-	if sku != nil && SkuHasLocalHostPathModel(sku) {
-		return 0, httperrors.NewInputParameterError(
-			"auto_gpu_memory_utilization is not supported for local_path SKU: set gpu_memory_utilization manually or omit both")
-	}
-	modelIds := sku.GetMountedModels()
-	if len(modelIds) == 0 {
-		return 0, httperrors.NewInputParameterError("auto_gpu_memory_utilization requires mounted models: configure mounted_models on the LLM SKU")
-	}
-	// Model weights + framework only; KV headroom belongs in HAMI slice (EstimateVramClaimMb), not util numerator.
-	requiredVramMB := int64(sku.EstimateModelVramMb())
-	if requiredVramMB <= 0 {
-		return 0, errors.Wrap(httperrors.ErrInputParameter, "mounted model vram requirement is empty")
-	}
-	return requiredVramMB, nil
 }
 
 func minGpuMemoryMB(ctx context.Context, userCred mcclient.TokenCredential, devices *api.Devices) (int64, error) {
