@@ -367,10 +367,20 @@ func writeAnthropicPassthroughStream(ctx context.Context, w http.ResponseWriter,
 
 	streamOK := true
 	sawUsage := false
+	recordedError := false
 	seq := 0
 	for evt := range ch {
 		seq++
 		dbg.ClientStreamSSE(seq, evt.Event, evt.Data)
+		if !recordedError && (evt.Event == "error" || isAnthropicUpstreamErrorChunk(evt.Data)) {
+			dbg.Error("upstream stream error event=%s data=%s", evt.Event, truncateLogBytes(evt.Data, proxyDebugLogMax))
+			recordUpstreamStreamError(rec, evt.Event, evt.Data)
+			streamOK = false
+			recordedError = true
+			if aiKeyId != "" {
+				models.RecordAiKeyFailureWithReason(aiKeyId, http.StatusBadGateway, rec.RequestID, rec.ErrorMessage)
+			}
+		}
 		if len(evt.Data) > 0 && bytes.Contains(evt.Data, []byte(`"usage"`)) {
 			noteStreamUsage(rec, evt.Data, &sawUsage)
 		}
@@ -437,8 +447,7 @@ func writeAnthropicTranslatedStream(
 		if isAnthropicUpstreamErrorChunk(chunk.Data) {
 			dbg.Error("upstream stream error chunk: %s", truncateLogBytes(chunk.Data, proxyDebugLogMax))
 			streamOK = false
-			rec.Success = false
-			rec.ErrorCode, rec.ErrorMessage = parseUpstreamErrorInfo(chunk.Data)
+			recordUpstreamStreamError(rec, "", chunk.Data)
 			if aiKeyId != "" {
 				models.RecordAiKeyFailureWithReason(aiKeyId, parseUpstreamErrorStatus(chunk.Data), rec.RequestID, rec.ErrorMessage)
 			}

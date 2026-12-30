@@ -147,6 +147,13 @@ type MessagesAdapter interface {
 	ConvertStreamPayload(state interface{}, payload []byte, endOfStream bool) ([]AnthropicStreamChunk, error)
 }
 
+// AnthropicMessagesPatcher optionally rewrites an Anthropic Messages request body
+// before passthrough forwarding. Implementations must return a body that does not
+// share mutable state with the input.
+type AnthropicMessagesPatcher interface {
+	PatchAnthropicMessagesRequest(ctx *ChatContext, body *jsonutils.JSONDict) *jsonutils.JSONDict
+}
+
 // ResponsesStreamChunk is one OpenAI Responses API SSE event.
 type ResponsesStreamChunk struct {
 	Event string

@@ -104,6 +104,102 @@ func TestGetAdapterDeepseekAnthropicPassthrough(t *testing.T) {
 	}
 }
 
+func TestGetAdapterDeepseekAnthropicNormalizesToolThinkingHistory(t *testing.T) {
+	adapter, err := GetAdapter("deepseek", "anthropic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := jsonutils.Parse([]byte(`{
+		"model": "deepseek-flash",
+		"max_tokens": 100,
+		"messages": [{
+			"role": "assistant",
+			"content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}]
+		}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := obj.(*jsonutils.JSONDict)
+	req, err := adapter.BuildUpstreamRequest(testChatCtx("deepseek", "https://api.deepseek.com", "ds-key", "deepseek-flash"), body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Messages []struct {
+			Content []map[string]interface{} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(req.Body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Messages) != 1 || len(wire.Messages[0].Content) != 2 {
+		t.Fatalf("expected injected thinking block, got %s", string(req.Body))
+	}
+	if wire.Messages[0].Content[0]["type"] != "thinking" {
+		t.Fatalf("first block = %#v, want thinking", wire.Messages[0].Content[0])
+	}
+	origMsgs, err := body.GetArray("messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(origMsgs) != 1 {
+		t.Fatalf("messages = %d", len(origMsgs))
+	}
+	origMsg, ok := origMsgs[0].(*jsonutils.JSONDict)
+	if !ok {
+		t.Fatalf("message type = %T", origMsgs[0])
+	}
+	origContent, err := origMsg.Get("content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origArr, ok := origContent.(*jsonutils.JSONArray)
+	if !ok {
+		t.Fatalf("content type = %T", origContent)
+	}
+	origBlocks, err := origArr.GetArray()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(origBlocks) != 1 {
+		t.Fatalf("original request body was mutated: %d blocks", len(origBlocks))
+	}
+}
+
+func TestPassthroughDoesNotNormalizeNonDeepseekHistory(t *testing.T) {
+	adapter, err := GetAdapter("anthropic", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := jsonutils.Parse([]byte(`{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 100,
+		"messages": [{
+			"role": "assistant",
+			"content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}]
+		}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := adapter.BuildUpstreamRequest(testChatCtx("anthropic", "https://api.anthropic.com", "sk-ant", "claude-sonnet-4-5"), obj.(*jsonutils.JSONDict), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Messages []struct {
+			Content []map[string]interface{} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(req.Body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Messages) != 1 || len(wire.Messages[0].Content) != 1 {
+		t.Fatalf("non-deepseek body should not be normalized: %s", string(req.Body))
+	}
+}
+
 func TestGetAdapterDeepseekIgnoresAPIModeForPassthrough(t *testing.T) {
 	for _, mode := range []string{"openai", "anthropic"} {
 		adapter, err := GetAdapter("deepseek", mode)
