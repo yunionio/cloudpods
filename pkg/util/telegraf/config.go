@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"text/template"
@@ -82,6 +83,8 @@ func RenderConfig(config Config) (string, error) {
 
 // AnsibleVarsPath is the shared vars-file path inside the ansibleserver image.
 const AnsibleVarsPath = "/opt/yunion/playbook/monitor-agent/cloudpods-telegraf-vars.json"
+
+const AnsiblePackageDir = "/opt/yunion/ansible-install-pkg"
 
 type Plugin struct {
 	Plugin string   `json:"plugin"`
@@ -283,8 +286,15 @@ func AnsibleVars() map[string]interface{} {
 }
 
 // WriteAnsibleVars writes the generated configuration atomically.
-func WriteAnsibleVars(path string) error {
-	b, err := json.MarshalIndent(AnsibleVars(), "", "  ")
+func WriteAnsibleVars(path string, packageDir string) error {
+	version, patch, err := ansiblePackageVersion(packageDir)
+	if err != nil {
+		return err
+	}
+	vars := AnsibleVars()
+	vars["telegraf_agent_version"] = version
+	vars["telegraf_agent_version_patch"] = patch
+	b, err := json.MarshalIndent(vars, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal telegraf ansible vars: %w", err)
 	}
@@ -300,6 +310,32 @@ func WriteAnsibleVars(path string) error {
 		return fmt.Errorf("install telegraf ansible vars: %w", err)
 	}
 	return nil
+}
+
+func ansiblePackageVersion(packageDir string) (string, string, error) {
+	entries, err := os.ReadDir(packageDir)
+	if err != nil {
+		return "", "", fmt.Errorf("read telegraf package directory: %w", err)
+	}
+	pattern := regexp.MustCompile(`^telegraf[-_]([0-9]+\.[0-9]+\.[0-9]+[^~]*)~([[:alnum:]]+)(-[0-9]+\.[^.]+\.rpm|-[0-9]+_[^.]+\.deb|_windows_[^.]+\.zip)$`)
+	var version, patch string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		match := pattern.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		if version != "" && (version != match[1] || patch != match[2]) {
+			return "", "", fmt.Errorf("inconsistent telegraf package versions in %s: %s~%s and %s~%s", packageDir, version, patch, match[1], match[2])
+		}
+		version, patch = match[1], match[2]
+	}
+	if version == "" {
+		return "", "", fmt.Errorf("no versioned telegraf packages found in %s", packageDir)
+	}
+	return version, patch, nil
 }
 
 // Render generates the same profile configuration for region-side deployment.
