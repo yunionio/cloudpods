@@ -16,7 +16,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -41,15 +40,8 @@ func extractUpstreamErrorCode(body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
-	var wrap struct {
-		Error struct {
-			Code interface{} `json:"code"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &wrap) != nil || wrap.Error.Code == nil {
-		return ""
-	}
-	return strings.TrimSpace(fmt.Sprint(wrap.Error.Code))
+	detail := parseUpstreamErrorDetail(body)
+	return firstNonEmptyStr(detail.Code, detail.Type)
 }
 
 func classifyAttemptStatus(status int) string {

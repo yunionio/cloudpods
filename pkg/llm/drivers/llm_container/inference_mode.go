@@ -1,24 +1,9 @@
 package llm_container
 
 import (
-	"strconv"
-	"strings"
-
 	api "yunion.io/x/onecloud/pkg/apis/llm"
+	"yunion.io/x/onecloud/pkg/llm/launchparams"
 	"yunion.io/x/onecloud/pkg/llm/models"
-)
-
-// Older vLLM images abort on unknown argparse flags, so defaults are only
-// injected when the SKU declares a backend version at or above the threshold.
-// Verify against the actual image (`vllm serve --help`) before changing it.
-const (
-	vllmRunnerMinVersionMajor = 0
-	vllmRunnerMinVersionMinor = 10
-	vllmRunnerMinVersionPatch = 0
-
-	vllmPromptTokensDetailsMinVersionMajor = 0
-	vllmPromptTokensDetailsMinVersionMinor = 6
-	vllmPromptTokensDetailsMinVersionPatch = 4
 )
 
 // defaultServingArgs returns the backend flags required to serve a model of the
@@ -49,115 +34,12 @@ const (
 //
 // vLLM-Omni: image / text_to_speech categories need `--omni`.
 func defaultServingArgs(llmType, backendVersion string, cats []string) []runtimeArg {
-	switch strings.ToLower(strings.TrimSpace(llmType)) {
-	case string(api.LLM_CONTAINER_SGLANG):
-		out := []runtimeArg{{Key: "enable-metrics"}}
-		if len(cats) == 0 || api.HasLLMModelCategory(cats, api.LLM_MODEL_CATEGORY_LLM) {
-			out = append(out, runtimeArg{Key: "enable-cache-report"})
-		}
-		if api.IsLLMEmbeddingCategory(cats) {
-			out = append(out, runtimeArg{Key: "is-embedding"})
-		}
-		return out
-	case string(api.LLM_CONTAINER_VLLM):
-		var out []runtimeArg
-		if len(cats) == 0 || api.HasLLMModelCategory(cats, api.LLM_MODEL_CATEGORY_LLM) {
-			if vllmSupportsPromptTokensDetails(backendVersion) {
-				out = append(out, runtimeArg{Key: "enable-prompt-tokens-details"})
-			}
-		}
-		if api.IsLLMOmniCategory(cats) {
-			out = append(out, runtimeArg{Key: "omni"})
-		}
-		if api.IsLLMEmbeddingCategory(cats) || api.IsLLMRerankerCategory(cats) {
-			if vllmSupportsRunnerFlag(backendVersion) {
-				out = append(out, runtimeArg{Key: "runner", Value: "pooling"})
-			}
-		}
-		return out
+	defs := launchparams.EngineDefaults(llmType, backendVersion, cats)
+	out := make([]runtimeArg, 0, len(defs))
+	for _, item := range defs {
+		out = append(out, runtimeArg{Key: item.Key, Value: item.Value})
 	}
-	return nil
-}
-
-// vllmSupportsRunnerFlag parses versions like "0.11.0", "v0.11.0", "0.10",
-// "0.9.2". Unparseable or empty versions return false so we never inject a
-// flag the image may not understand.
-func vllmSupportsRunnerFlag(version string) bool {
-	return backendVersionAtLeast(version, vllmRunnerMinVersionMajor, vllmRunnerMinVersionMinor, vllmRunnerMinVersionPatch)
-}
-
-// vllmSupportsPromptTokensDetails gates --enable-prompt-tokens-details, which
-// first appeared in vLLM v0.6.4.
-func vllmSupportsPromptTokensDetails(version string) bool {
-	return backendVersionAtLeast(
-		version,
-		vllmPromptTokensDetailsMinVersionMajor,
-		vllmPromptTokensDetailsMinVersionMinor,
-		vllmPromptTokensDetailsMinVersionPatch,
-	)
-}
-
-func backendVersionAtLeast(version string, minMajor, minMinor, minPatch int) bool {
-	major, minor, patch, ok := parseBackendVersion(version)
-	if !ok {
-		return false
-	}
-	if major != minMajor {
-		return major > minMajor
-	}
-	if minor != minMinor {
-		return minor > minMinor
-	}
-	return patch >= minPatch
-}
-
-func parseBackendVersion(version string) (major, minor, patch int, ok bool) {
-	v := strings.ToLower(strings.TrimSpace(version))
-	v = strings.TrimPrefix(v, "v")
-	if v == "" {
-		return 0, 0, 0, false
-	}
-	// Cut pre-release/build suffixes such as "0.11.0rc1" or "0.11.0+cu124".
-	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
-		v = v[:idx]
-	}
-	parts := strings.Split(v, ".")
-	if len(parts) < 2 {
-		return 0, 0, 0, false
-	}
-	majorPart := stripNonDigits(parts[0])
-	minorPart := stripNonDigits(parts[1])
-	if majorPart == "" || minorPart == "" {
-		return 0, 0, 0, false
-	}
-	majorVal, err := strconv.Atoi(majorPart)
-	if err != nil {
-		return 0, 0, 0, false
-	}
-	minorVal, err := strconv.Atoi(minorPart)
-	if err != nil {
-		return 0, 0, 0, false
-	}
-	patchVal := 0
-	if len(parts) >= 3 {
-		patchPart := stripNonDigits(parts[2])
-		if patchPart != "" {
-			patchVal, err = strconv.Atoi(patchPart)
-			if err != nil {
-				return 0, 0, 0, false
-			}
-		}
-	}
-	return majorVal, minorVal, patchVal, true
-}
-
-// stripNonDigits keeps the leading digit run of s (e.g. "11rc1" → "11").
-func stripNonDigits(s string) string {
-	end := 0
-	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
-		end++
-	}
-	return s[:end]
+	return out
 }
 
 // prependDefaultServingArgs puts category-derived flags in front of the user's

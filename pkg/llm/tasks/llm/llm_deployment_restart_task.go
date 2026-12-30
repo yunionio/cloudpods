@@ -2,6 +2,8 @@ package llm
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/log"
@@ -30,12 +32,32 @@ func init() {
 	taskman.RegisterTask(LLMDeploymentRestartTask{})
 }
 
+func (task *LLMDeploymentRestartTask) restartReason() string {
+	if task.GetParams() == nil {
+		return ""
+	}
+	reason, _ := task.GetParams().GetString("reason")
+	return strings.TrimSpace(reason)
+}
+
+func (task *LLMDeploymentRestartTask) restartLogNotes(base interface{}) interface{} {
+	reason := task.restartReason()
+	if reason == "" {
+		return base
+	}
+	if base == nil {
+		return "restart reason: " + reason
+	}
+	return fmt.Sprintf("%v (reason: %s)", base, reason)
+}
+
 func (task *LLMDeploymentRestartTask) taskFailed(ctx context.Context, model *models.SLLMDeployment, err error) {
 	if syncErr := model.SyncReadyReplicas(ctx, task.UserCred, models.SyncReadyReplicasOptions{ForceHealthStatus: true}); syncErr != nil {
 		log.Warningf("LLMDeploymentRestartTask: SyncReadyReplicas for %s: %s", model.Name, syncErr)
 	}
-	db.OpsLog.LogEvent(model, "restart", err, task.UserCred)
-	logclient.AddActionLogWithStartable(task, model, logclient.ACT_VM_RESTART, err, task.UserCred, false)
+	notes := task.restartLogNotes(err)
+	db.OpsLog.LogEvent(model, "restart", notes, task.UserCred)
+	logclient.AddActionLogWithStartable(task, model, logclient.ACT_VM_RESTART, notes, task.UserCred, false)
 	task.SetStageFailed(ctx, jsonutils.NewString(err.Error()))
 }
 
@@ -87,8 +109,9 @@ func (task *LLMDeploymentRestartTask) OnInstancesRestarted(ctx context.Context, 
 	if err := model.SyncReadyReplicas(ctx, task.UserCred, models.SyncReadyReplicasOptions{ForceHealthStatus: true}); err != nil {
 		log.Warningf("LLMDeploymentRestartTask: SyncReadyReplicas for %s: %s", model.Name, err)
 	}
-	db.OpsLog.LogEvent(model, "restart", nil, task.UserCred)
-	logclient.AddActionLogWithStartable(task, model, logclient.ACT_VM_RESTART, nil, task.UserCred, true)
+	notes := task.restartLogNotes(nil)
+	db.OpsLog.LogEvent(model, "restart", notes, task.UserCred)
+	logclient.AddActionLogWithStartable(task, model, logclient.ACT_VM_RESTART, notes, task.UserCred, true)
 	task.SetStageComplete(ctx, nil)
 }
 
@@ -98,7 +121,8 @@ func (task *LLMDeploymentRestartTask) OnInstancesRestartedFailed(ctx context.Con
 	if err := model.SyncReadyReplicas(ctx, task.UserCred, models.SyncReadyReplicasOptions{ForceHealthStatus: true}); err != nil {
 		log.Warningf("LLMDeploymentRestartTask: SyncReadyReplicas for %s: %s", model.Name, err)
 	}
-	db.OpsLog.LogEvent(model, "restart", body, task.UserCred)
-	logclient.AddActionLogWithStartable(task, model, logclient.ACT_VM_RESTART, body, task.UserCred, false)
+	notes := task.restartLogNotes(body)
+	db.OpsLog.LogEvent(model, "restart", notes, task.UserCred)
+	logclient.AddActionLogWithStartable(task, model, logclient.ACT_VM_RESTART, notes, task.UserCred, false)
 	task.SetStageComplete(ctx, nil)
 }
