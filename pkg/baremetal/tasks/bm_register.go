@@ -333,7 +333,7 @@ func (s *sBaremetalRegisterTask) initBaremetalServer(ctx context.Context, cli *s
 
 	if data, err := s.baremetal.InitializeServer(s.getSession(), params); err != nil {
 		return fmt.Errorf("Baremteal Create Server Failed %s", err)
-	} else {
+	} else if fsDriver != nil {
 		adminPubKey, _ := data.GetString("admin_public_key")
 		projPubKey, _ := data.GetString("project_public_key")
 		pubkeys := &deployapi.SSHKeys{
