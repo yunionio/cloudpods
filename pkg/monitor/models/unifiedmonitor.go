@@ -23,14 +23,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/influxdata/promql/v2/pkg/labels"
-	"github.com/zexi/influxql-to-metricsql/converter/translator"
-
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
 	"yunion.io/x/pkg/util/httputils"
 	"yunion.io/x/pkg/util/rbacscope"
+	"yunion.io/x/pkg/util/sets"
 
 	"yunion.io/x/onecloud/pkg/apis/monitor"
 	"yunion.io/x/onecloud/pkg/appsrv"
@@ -305,7 +303,13 @@ func (self *SUnifiedMonitorManager) performQuery(ctx context.Context, userCred m
 		}
 	}
 
-	fillSerieTags(&rtn.Series)
+	measurements := sets.NewString()
+	for _, query := range inputQuery.MetricQuery {
+		if query.Model.Measurement != "" {
+			measurements.Insert(query.Model.Measurement)
+		}
+	}
+	fillSerieTags(&rtn.Series, measurements)
 	return rtn, nil
 }
 
@@ -564,7 +568,7 @@ func checkQueryGroupBy(query *monitor.AlertQuery, inputQuery *monitor.MetricQuer
 	query = drv.FillGroupBy(query, inputQuery, tagId, isAlert)
 }
 
-func fillSerieTags(series *monitor.TimeSeriesSlice) {
+func fillSerieTags(series *monitor.TimeSeriesSlice, measurements sets.String) {
 	for i, serie := range *series {
 		for _, tag := range []string{"brand", "platform", "hypervisor"} {
 			if val, ok := serie.Tags[tag]; ok {
@@ -572,16 +576,7 @@ func fillSerieTags(series *monitor.TimeSeriesSlice) {
 				break
 			}
 		}
-		for _, tag := range []string{
-			"source", "status", hostconsts.TELEGRAF_TAG_KEY_HOST_TYPE,
-			hostconsts.TELEGRAF_TAG_KEY_RES_TYPE,
-			"is_vm", "os_type", "domain_name", "region",
-			labels.MetricName, translator.UNION_RESULT_NAME,
-		} {
-			if _, ok := serie.Tags[tag]; ok {
-				delete(serie.Tags, tag)
-			}
-		}
+		filterSeriesTagKeys(serie, measurements)
 		if val, ok := serie.Tags[VICTORIA_METRICS_DB_TAG_KEY]; ok {
 			if val == VICTORIA_METRICS_DB_TAG_VAL_TELEGRAF {
 				delete(serie.Tags, VICTORIA_METRICS_DB_TAG_KEY)

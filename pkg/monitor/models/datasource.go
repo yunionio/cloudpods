@@ -24,8 +24,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/influxdata/promql/v2/pkg/labels"
-	"github.com/zexi/influxql-to-metricsql/converter/translator"
 	"golang.org/x/sync/errgroup"
 
 	"yunion.io/x/jsonutils"
@@ -52,6 +50,8 @@ import (
 const (
 	VICTORIA_METRICS_DB_TAG_KEY          = "db"
 	VICTORIA_METRICS_DB_TAG_VAL_TELEGRAF = "telegraf"
+
+	tagValuesLookbackWindow = "10m"
 )
 
 var (
@@ -501,16 +501,7 @@ func (m *SDataSourceManager) filterRtnTags(output *monitor.InfluxMeasurement) {
 			break
 		}
 	}
-	for _, tag := range []string{
-		"source", hostconsts.TELEGRAF_TAG_KEY_HOST_TYPE, hostconsts.TELEGRAF_TAG_KEY_RES_TYPE,
-		"is_vm", "os_type", hostconsts.TELEGRAF_TAG_KEY_PLATFORM, hostconsts.TELEGRAF_TAG_KEY_HYPERVISOR,
-		"domain_name", "region", "ips", "vip", "vip_eip", "eip", "eip_mode",
-		labels.MetricName, translator.UNION_RESULT_NAME,
-	} {
-		if _, ok := output.TagValue[tag]; ok {
-			delete(output.TagValue, tag)
-		}
-	}
+	filterMeasurementTagKeys(output)
 	// hide VictoriaMetrics telegraf db tag
 	if val, ok := output.TagValue[VICTORIA_METRICS_DB_TAG_KEY]; ok {
 		if len(val) == 1 && val[0] == VICTORIA_METRICS_DB_TAG_VAL_TELEGRAF {
@@ -753,6 +744,16 @@ func getTagValues(userCred mcclient.TokenCredential, output *monitor.InfluxMeasu
 			{
 				Type:   "field",
 				Params: []string{"*"},
+			},
+			{
+				// VictoriaMetrics adapter derives the lookbehind window of
+				// aggregate functions from GROUP BY time(...) and defaults to
+				// 1m when it is absent. Sparse metrics such as
+				// cloudaccount_balance (reported every ~6m) can miss all
+				// evaluation points with a 1m window, resulting in empty tags.
+				// Use a window larger than the 3m query interval for tag discovery.
+				Type:   "time",
+				Params: []string{tagValuesLookbackWindow},
 			},
 		},
 	}
