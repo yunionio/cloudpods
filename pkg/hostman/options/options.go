@@ -304,9 +304,11 @@ type SHostOptions struct {
 	EnableContainerIluvatarGPU bool   `help:"enable container iluvatar gpu" default:"true"`
 	IluvatarIxsmiPath          string `help:"iluvatar ixsmi path" default:"/usr/local/bin/ixsmi"`
 
-	EnableContainerTHeadPPU bool   `help:"enable container t-head ppu" default:"true"`
-	THeadPpuSdkHome         string `help:"t-head ppu sdk home" default:"/usr/local/PPU_SDK"`
-	THeadPpuSmiPath         string `help:"t-head ppu-smi path" default:"/usr/local/bin/ppu-smi"`
+	EnableContainerTHeadPPU     bool   `help:"enable container t-head ppu" default:"true"`
+	EnableContainerTHeadPPUHami bool   `help:"enable container t-head ppu hami" default:"false"`
+	THeadPpuHamiLibDir          string `help:"t-head ppu slicing shim library directory" default:"/opt/cloud/hami/thead"`
+	THeadPpuSdkHome             string `help:"t-head ppu sdk home" default:"/usr/local/PPU_SDK"`
+	THeadPpuSmiPath             string `help:"t-head ppu-smi path" default:"/usr/local/bin/ppu-smi"`
 
 	EnableContainerKunlunxinXPU bool   `help:"enable container kunlunxin xpu" default:"true"`
 	KunlunxinXreHome            string `help:"kunlunxin xre home" default:"/usr/local/xpu"`
