@@ -268,8 +268,7 @@ func chatCompletionsHandler(ctx context.Context, w http.ResponseWriter, r *http.
 		if isUpstreamErrorChunk(chunk.Data) {
 			dbg.Error("upstream stream error chunk: %s", truncateLogBytes(chunk.Data, proxyDebugLogMax))
 			streamOK = false
-			rec.Success = false
-			rec.ErrorCode, rec.ErrorMessage = parseUpstreamErrorInfo(chunk.Data)
+			recordUpstreamStreamError(rec, "", chunk.Data)
 			models.RecordAiKeyFailureWithReason(up.AiKeyId, parseUpstreamErrorStatus(chunk.Data), rec.RequestID, rec.ErrorMessage)
 			clientSeq++
 			dbg.ClientStreamData(clientSeq, chunk.Data)
@@ -329,20 +328,16 @@ func recordUpstreamError(rec *chatlog.Record, uerr *upstream.Error) {
 }
 
 func parseUpstreamErrorInfo(data []byte) (string, string) {
-	var wrap struct {
-		Error struct {
-			Code    interface{} `json:"code"`
-			Message string      `json:"message"`
-		} `json:"error"`
+	detail := parseUpstreamErrorDetail(data)
+	code := firstNonEmptyStr(detail.Code, detail.Type)
+	if code == "" {
+		code = "upstream_error"
 	}
-	if json.Unmarshal(data, &wrap) != nil {
-		return "upstream_error", strings.TrimSpace(string(data))
+	message := strings.TrimSpace(detail.Message)
+	if message == "" {
+		message = strings.TrimSpace(string(data))
 	}
-	code := "upstream_error"
-	if wrap.Error.Code != nil {
-		code = fmt.Sprint(wrap.Error.Code)
-	}
-	return code, wrap.Error.Message
+	return code, message
 }
 
 func isUpstreamErrorChunk(data []byte) bool {

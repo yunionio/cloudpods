@@ -16,6 +16,7 @@ package models
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,24 @@ import (
 	"yunion.io/x/onecloud/pkg/aiproxy/chatlog"
 	api "yunion.io/x/onecloud/pkg/apis/aiproxy"
 )
+
+func testAiRouteStatsUsableKey(providerID string) *SAiKey {
+	key := &SAiKey{AiProviderId: providerID, Secret: "test-secret", Weight: 1}
+	key.Name = "test-key-" + providerID
+	key.SetEnabled(true)
+	return key
+}
+
+func testAiRouteStatsReadiness(providerIDs ...string) map[string]*aiProviderReadiness {
+	out := make(map[string]*aiProviderReadiness, len(providerIDs))
+	for _, providerID := range providerIDs {
+		out[providerID] = &aiProviderReadiness{
+			Enabled: true,
+			Keys:    []*SAiKey{testAiRouteStatsUsableKey(providerID)},
+		}
+	}
+	return out
+}
 
 func TestNormalizeAiRouteTargetStatsWindow(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 34, 56, 0, time.UTC)
@@ -77,6 +96,9 @@ func TestBuildAiRouteTargetStats(t *testing.T) {
 	m4.Name = "Disabled"
 	m5 := &SAiModel{ModelKey: "removed-model", AiProviderId: "prov-vllm"}
 	m5.Name = "Removed"
+	for _, mdl := range []*SAiModel{m1, m2, m3, m4, m5} {
+		mdl.SetEnabled(true)
+	}
 	modelsById := map[string]*SAiModel{
 		"m-qwen": m1,
 		"m-moon": m2,
@@ -132,7 +154,7 @@ func TestBuildAiRouteTargetStats(t *testing.T) {
 
 	since := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	until := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
-	out := buildAiRouteTargetStats(routing, entries, modelsById, providersById, rollups, nil, since, until)
+	out := buildAiRouteTargetStats(routing, entries, modelsById, providersById, testAiRouteStatsReadiness("prov-vllm", "prov-moon"), rollups, nil, since, until)
 
 	if out.RouteId != "route-1" || out.RouteName != "test-refactor" || out.ModelKey != "refact" {
 		t.Fatalf("route meta = %#v", out)
@@ -155,6 +177,9 @@ func TestBuildAiRouteTargetStats(t *testing.T) {
 	if qwen.ModelKey != "Qwen3-0.6B" || qwen.ProviderName != "vllm" || !qwen.Enabled {
 		t.Fatalf("qwen meta = %#v", qwen)
 	}
+	if qwen.HealthStatus != aiRouteHealthStatusAvailable || qwen.HealthReason != "" {
+		t.Fatalf("qwen health = %s/%s", qwen.HealthStatus, qwen.HealthReason)
+	}
 	if math.Abs(qwen.ConfiguredShare-50) > 0.001 || math.Abs(qwen.Share-50) > 0.001 {
 		t.Fatalf("qwen shares configured=%v actual=%v", qwen.ConfiguredShare, qwen.Share)
 	}
@@ -174,6 +199,9 @@ func TestBuildAiRouteTargetStats(t *testing.T) {
 	if disabled.ConfiguredShare != 0 || disabled.Enabled {
 		t.Fatalf("disabled = %#v", disabled)
 	}
+	if disabled.HealthStatus != aiRouteHealthStatusUnavailable || disabled.HealthReason != "target_disabled" {
+		t.Fatalf("disabled health = %s/%s", disabled.HealthStatus, disabled.HealthReason)
+	}
 	history := byTarget["target-history"]
 	if !history.IsHistoryOnly || history.Requests != 2 || math.Abs(history.Share-(200.0/12.0)) > 0.001 {
 		t.Fatalf("history = %#v", history)
@@ -188,8 +216,11 @@ func TestBuildAiRouteTargetStatsMergesRecreatedTargetByModelProvider(t *testing.
 	routing.Id = "route-1"
 	routing.Name = "test-refactor"
 	m1 := &SAiModel{ModelKey: "Qwen3-0.6B", AiProviderId: "prov-vllm"}
+	m1.SetEnabled(true)
 	modelsById := map[string]*SAiModel{"m-qwen": m1}
-	providersById := map[string]*SAiProvider{"prov-vllm": {ProviderKey: "vllm"}}
+	p1 := &SAiProvider{ProviderKey: "vllm"}
+	p1.SetEnabled(true)
+	providersById := map[string]*SAiProvider{"prov-vllm": p1}
 	e1 := SAiRoutingModel{AiModelId: "m-qwen", Priority: 100, Weight: 1}
 	e1.Id = "target-current"
 	e1.Enabled = tristate.True
@@ -201,7 +232,7 @@ func TestBuildAiRouteTargetStatsMergesRecreatedTargetByModelProvider(t *testing.
 	}
 	since := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
 	until := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
-	out := buildAiRouteTargetStats(routing, []SAiRoutingModel{e1}, modelsById, providersById, rollups, attemptAggs, since, until)
+	out := buildAiRouteTargetStats(routing, []SAiRoutingModel{e1}, modelsById, providersById, testAiRouteStatsReadiness("prov-vllm"), rollups, attemptAggs, since, until)
 	if len(out.Targets) != 1 {
 		t.Fatalf("targets = %#v, want old target merged into current target", out.Targets)
 	}
@@ -234,20 +265,28 @@ func TestAggregateAiRouteAttemptsAndMergeIntoStats(t *testing.T) {
 	e2 := SAiRoutingModel{AiModelId: "m-moon", Priority: 100, Weight: 1}
 	e2.Id = "target-moonshot"
 	e2.Enabled = tristate.True
+	mqwen := &SAiModel{ModelKey: "Qwen3-0.6B", AiProviderId: "prov-vllm"}
+	mqwen.SetEnabled(true)
+	mmoon := &SAiModel{ModelKey: "moonshot-v1-128k", AiProviderId: "prov-moon"}
+	mmoon.SetEnabled(true)
 	modelsById := map[string]*SAiModel{
-		"m-qwen": {ModelKey: "Qwen3-0.6B", AiProviderId: "prov-vllm"},
-		"m-moon": {ModelKey: "moonshot-v1-128k", AiProviderId: "prov-moon"},
+		"m-qwen": mqwen,
+		"m-moon": mmoon,
 	}
+	pvllm := &SAiProvider{ProviderKey: "vllm"}
+	pvllm.SetEnabled(true)
+	pmoonshot := &SAiProvider{ProviderKey: "moonshot"}
+	pmoonshot.SetEnabled(true)
 	providersById := map[string]*SAiProvider{
-		"prov-vllm": {ProviderKey: "vllm"},
-		"prov-moon": {ProviderKey: "moonshot"},
+		"prov-vllm": pvllm,
+		"prov-moon": pmoonshot,
 	}
 	rollups := []aiRouteTargetRollupRow{
 		{TargetId: "target-qwen", ModelId: "m-qwen", ProviderId: "prov-vllm", Requests: 1, Successes: 1, Attempts: 2, FallbackCount: 1},
 	}
 	since := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
 	until := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
-	out := buildAiRouteTargetStats(routing, []SAiRoutingModel{e1, e2}, modelsById, providersById, rollups, aggs, since, until)
+	out := buildAiRouteTargetStats(routing, []SAiRoutingModel{e1, e2}, modelsById, providersById, testAiRouteStatsReadiness("prov-vllm", "prov-moon"), rollups, aggs, since, until)
 	rowByTarget := map[string]api.AiRouteTargetStat{}
 	for _, st := range out.Targets {
 		rowByTarget[st.TargetId] = st
@@ -265,5 +304,79 @@ func TestAggregateAiRouteAttemptsAndMergeIntoStats(t *testing.T) {
 	}
 	if out.TotalAttempts != 2 || out.TotalAttemptFailures != 1 || out.TotalAttemptSuccesses != 1 || out.TotalSkippedCount != 1 || out.TotalFallbackCount != 1 {
 		t.Fatalf("totals = %#v", out)
+	}
+}
+
+func TestEvaluateAiRouteTargetHealth(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	entry := &SAiRoutingModel{AiModelId: "m1"}
+	entry.Enabled = tristate.True
+	model := &SAiModel{ModelKey: "m1", AiProviderId: "p1"}
+	model.SetEnabled(true)
+	provider := &SAiProvider{ProviderKey: "openai"}
+	provider.SetEnabled(true)
+	usable := aiProviderReadiness{Enabled: true, Keys: []*SAiKey{testAiRouteStatsUsableKey("p1")}}
+
+	tests := []struct {
+		name       string
+		entry      *SAiRoutingModel
+		model      *SAiModel
+		provider   *SAiProvider
+		readiness  *aiProviderReadiness
+		wantStatus string
+		wantReason string
+		contains   []string
+	}{
+		{name: "available", entry: entry, model: model, provider: provider, readiness: &usable, wantStatus: aiRouteHealthStatusAvailable},
+		{name: "target disabled", entry: func() *SAiRoutingModel { e := *entry; e.Enabled = tristate.False; return &e }(), model: model, provider: provider, readiness: &usable, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "target_disabled"},
+		{name: "model missing", entry: entry, model: nil, provider: provider, readiness: &usable, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "target_model_missing"},
+		{name: "model disabled", entry: entry, model: func() *SAiModel { m := *model; m.SetEnabled(false); return &m }(), provider: provider, readiness: &usable, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "target_model_disabled"},
+		{name: "provider missing", entry: entry, model: model, provider: nil, readiness: &usable, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "target_provider_missing"},
+		{name: "provider disabled", entry: entry, model: model, provider: provider, readiness: &aiProviderReadiness{Enabled: false, Keys: usable.Keys}, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "target_provider_disabled"},
+		{name: "no enabled credential", entry: entry, model: model, provider: provider, readiness: &aiProviderReadiness{Enabled: true}, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "no_enabled_credential"},
+		{name: "credential invalid", entry: entry, model: model, provider: provider, readiness: &aiProviderReadiness{Enabled: true, Keys: []*SAiKey{func() *SAiKey {
+			k := testAiRouteStatsUsableKey("p1")
+			k.HealthStatus = HealthStatusInvalid
+			k.HealthReasonClass = "invalid_api_key"
+			k.LastStatusCode = 401
+			k.LastError = "invalid api key"
+			return k
+		}()}}, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "credential_invalid: ", contains: []string{"HTTP 401", "invalid api key"}},
+		{name: "credential quota exhausted", entry: entry, model: model, provider: provider, readiness: &aiProviderReadiness{Enabled: true, Keys: []*SAiKey{func() *SAiKey {
+			k := testAiRouteStatsUsableKey("p1")
+			k.HealthStatus = HealthStatusQuotaExhausted
+			k.LastStatusCode = 403
+			k.LastError = "quota exceeded"
+			return k
+		}()}}, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "credential_quota_exhausted: ", contains: []string{"HTTP 403", "quota exceeded"}},
+		{name: "credential cooldown", entry: entry, model: model, provider: provider, readiness: &aiProviderReadiness{Enabled: true, Keys: []*SAiKey{func() *SAiKey {
+			k := testAiRouteStatsUsableKey("p1")
+			k.HealthStatus = HealthStatusCooldown
+			k.CooldownUntil = now.Add(time.Hour)
+			k.LastStatusCode = 429
+			k.LastError = "rate limit exceeded"
+			return k
+		}()}}, wantStatus: aiRouteHealthStatusUnavailable, wantReason: "credential_cooldown: ", contains: []string{"HTTP 429", "rate limit exceeded", "cooldown until"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, reason := evaluateAiRouteTargetHealth(tt.entry, tt.model, tt.provider, tt.readiness, now)
+			if status != tt.wantStatus {
+				t.Fatalf("status = %q, want %q (reason %q)", status, tt.wantStatus, reason)
+			}
+			if tt.wantReason != "" {
+				if tt.contains == nil && reason != tt.wantReason {
+					t.Fatalf("reason = %q, want %q", reason, tt.wantReason)
+				}
+				if tt.contains != nil && !strings.HasPrefix(reason, tt.wantReason) {
+					t.Fatalf("reason = %q, want prefix %q", reason, tt.wantReason)
+				}
+			}
+			for _, part := range tt.contains {
+				if !strings.Contains(reason, part) {
+					t.Fatalf("reason = %q, want contains %q", reason, part)
+				}
+			}
+		})
 	}
 }

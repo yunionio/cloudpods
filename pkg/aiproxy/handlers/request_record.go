@@ -273,10 +273,14 @@ func requestRecordAttemptsJSON(rec *chatlog.Record, status string) string {
 	if rec == nil {
 		return "[]"
 	}
+	synthOutcome := status
+	if synthOutcome == requestlog.StatusDegraded {
+		synthOutcome = "success"
+	}
 	attempts := []chatlog.AttemptRecord{{
 		Seq:                1,
 		Stage:              "business",
-		Outcome:            status,
+		Outcome:            synthOutcome,
 		TargetId:           rec.TargetId,
 		ModelId:            rec.AiModelId,
 		ModelKey:           rec.ModelFinal,
@@ -334,10 +338,7 @@ func flattenRequestRecord(
 ) map[string]interface{} {
 	enriched := *rec
 	enriched.EnrichDerived()
-	status := "failure"
-	if enriched.Success {
-		status = "success"
-	}
+	status := enriched.Status()
 	apiKeyName := firstNonEmptyStr(
 		enriched.ApiKeyName,
 		names.VirtualKeys[enriched.VirtualKey],
