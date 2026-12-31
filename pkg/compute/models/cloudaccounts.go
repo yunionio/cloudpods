@@ -365,6 +365,7 @@ func (acnt *SCloudaccount) ValidateUpdateData(
 				DefaultRegion: defaultRegion,
 				ProxyFunc:     proxyFunc,
 
+				AdminProjectId:         auth.GetAdminSession(ctx, options.Options.Region).GetProjectId(),
 				AliyunResourceGroupIds: options.Options.AliyunResourceGroups,
 
 				Options: input.Options,
@@ -726,6 +727,7 @@ func (acnt *SCloudaccount) PerformTestConnectivity(ctx context.Context, userCred
 
 		DefaultRegion: defaultRegion,
 
+		AdminProjectId:         auth.GetAdminSession(ctx, options.Options.Region).GetProjectId(),
 		AliyunResourceGroupIds: options.Options.AliyunResourceGroups,
 
 		ReadOnly: acnt.ReadOnly,
@@ -813,6 +815,7 @@ func (acnt *SCloudaccount) PerformUpdateCredential(
 		Options:       acnt.Options,
 		DefaultRegion: defaultRegion,
 
+		AdminProjectId:         auth.GetAdminSession(ctx, options.Options.Region).GetProjectId(),
 		AliyunResourceGroupIds: options.Options.AliyunResourceGroups,
 
 		ReadOnly: acnt.ReadOnly,
@@ -1069,6 +1072,7 @@ func (acnt *SCloudaccount) getProviderInternal(ctx context.Context) (cloudprovid
 		DefaultRegion: defaultRegion,
 		ProxyFunc:     acnt.proxyFunc(),
 
+		AdminProjectId:         auth.GetAdminSession(ctx, options.Options.Region).GetProjectId(),
 		ReadOnly:               acnt.ReadOnly,
 		AliyunResourceGroupIds: options.Options.AliyunResourceGroups,
 

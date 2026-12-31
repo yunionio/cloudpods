@@ -908,6 +908,7 @@ func (cprvd *SCloudprovider) GetProvider(ctx context.Context) (cloudprovider.ICl
 		Secret:    passwd,
 		ProxyFunc: account.proxyFunc(),
 
+		AdminProjectId:         auth.GetAdminSession(ctx, options.Options.Region).GetProjectId(),
 		AliyunResourceGroupIds: options.Options.AliyunResourceGroups,
 
 		ReadOnly: account.ReadOnly,
