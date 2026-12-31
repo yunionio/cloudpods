@@ -336,15 +336,17 @@ type appTask struct {
 
 func (t *appTask) Run() {
 	if t.ctx.Err() == nil {
-		t.ctx = context.WithValue(t.ctx, appctx.APP_CONTEXT_KEY_REQUEST_ID, t.rid)
-		t.ctx = context.WithValue(t.ctx, appctx.APP_CONTEXT_KEY_CUR_ROOT, t.hand.path)
-		t.ctx = context.WithValue(t.ctx, appctx.APP_CONTEXT_KEY_CUR_PATH, t.segs[len(t.hand.path):])
-		t.ctx = context.WithValue(t.ctx, appctx.APP_CONTEXT_KEY_PARAMS, t.params)
-		t.ctx = context.WithValue(t.ctx, appctx.APP_CONTEXT_KEY_START_TIME, time.Now().UTC())
+		// work on a local copy: the request goroutine still reads t.ctx while this task runs
+		ctx := t.ctx
+		ctx = context.WithValue(ctx, appctx.APP_CONTEXT_KEY_REQUEST_ID, t.rid)
+		ctx = context.WithValue(ctx, appctx.APP_CONTEXT_KEY_CUR_ROOT, t.hand.path)
+		ctx = context.WithValue(ctx, appctx.APP_CONTEXT_KEY_CUR_PATH, t.segs[len(t.hand.path):])
+		ctx = context.WithValue(ctx, appctx.APP_CONTEXT_KEY_PARAMS, t.params)
+		ctx = context.WithValue(ctx, appctx.APP_CONTEXT_KEY_START_TIME, time.Now().UTC())
 		if t.hand.metadata != nil {
-			t.ctx = context.WithValue(t.ctx, appctx.APP_CONTEXT_KEY_METADATA, t.hand.metadata)
+			ctx = context.WithValue(ctx, appctx.APP_CONTEXT_KEY_METADATA, t.hand.metadata)
 		}
-		t.ctx = context.WithValue(t.ctx, APP_CONTEXT_KEY_APP_PARAMS, t.appParams)
+		ctx = context.WithValue(ctx, APP_CONTEXT_KEY_APP_PARAMS, t.appParams)
 		func() {
 			span := trace.StartServerTrace(&t.fw, t.r, t.appParams.Name, t.app.GetName(), t.hand.GetTags())
 			defer func() {
@@ -352,8 +354,8 @@ func (t *appTask) Run() {
 					span.EndTrace()
 				}
 			}()
-			t.ctx = context.WithValue(t.ctx, appctx.APP_CONTEXT_KEY_TRACE, span)
-			t.hand.handler(t.ctx, &t.fw, t.r)
+			ctx = context.WithValue(ctx, appctx.APP_CONTEXT_KEY_TRACE, span)
+			t.hand.handler(ctx, &t.fw, t.r)
 		}()
 	} // otherwise, the task has been timeout
 	t.fw.closeChannels()
