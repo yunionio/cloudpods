@@ -85,6 +85,7 @@ func (cfg *CloudpodsClientConfig) Debug(debug bool) *CloudpodsClientConfig {
 
 func (cfg *CloudpodsClientConfig) CloudproviderConfig(cpcfg cloudprovider.ProviderConfig) *CloudpodsClientConfig {
 	cfg.cpcfg = cpcfg
+	cfg.adminProjectId = cpcfg.AdminProjectId
 	return cfg
 }
 
@@ -132,7 +133,7 @@ func (self *SCloudpodsClient) auth() error {
 	if !self.s.GetToken().HasSystemAdminPrivilege() {
 		return fmt.Errorf("no system admin privilege")
 	}
-	if self.s.GetProjectId() == self.adminProjectId {
+	if len(self.adminProjectId) > 0 && self.s.GetProjectId() == self.adminProjectId {
 		return fmt.Errorf("You can't manage yourself environment")
 	}
 	return nil
